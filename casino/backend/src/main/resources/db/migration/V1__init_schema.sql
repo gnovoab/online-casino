@@ -16,6 +16,8 @@ CREATE TABLE players (
     last_login_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL
 );
+CREATE UNIQUE INDEX uq_players_email_lower ON players (LOWER(email));
+CREATE UNIQUE INDEX uq_players_username_lower ON players (LOWER(username));
 
 CREATE TABLE refresh_tokens (
     id UUID PRIMARY KEY,
@@ -27,6 +29,7 @@ CREATE TABLE refresh_tokens (
     created_at TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX idx_refresh_tokens_player_id ON refresh_tokens (player_id);
+CREATE INDEX idx_refresh_tokens_family_id ON refresh_tokens (family_id);
 
 CREATE TABLE self_exclusions (
     id UUID PRIMARY KEY,
@@ -41,6 +44,7 @@ CREATE TABLE self_exclusions (
 );
 CREATE INDEX idx_self_exclusions_email ON self_exclusions (email_normalized);
 CREATE INDEX idx_self_exclusions_identity_hash ON self_exclusions (identity_hash);
+CREATE UNIQUE INDEX uq_self_exclusions_active_player ON self_exclusions (player_id) WHERE active = TRUE;
 
 CREATE TABLE compliance_audit_logs (
     id UUID PRIMARY KEY,
@@ -64,10 +68,11 @@ CREATE TABLE ledger_entries (
     id UUID PRIMARY KEY,
     wallet_id UUID NOT NULL REFERENCES wallets (id),
     type VARCHAR(24) NOT NULL,
-    amount NUMERIC(19, 2) NOT NULL,
-    balance_after NUMERIC(19, 2) NOT NULL,
+    amount NUMERIC(19, 2) NOT NULL CHECK (amount > 0),
+    balance_after NUMERIC(19, 2) NOT NULL CHECK (balance_after >= 0),
     idempotency_key VARCHAR(128) NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL
+    created_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (wallet_id, idempotency_key)
 );
 CREATE INDEX idx_ledger_entries_wallet_created ON ledger_entries (wallet_id, created_at DESC);
 

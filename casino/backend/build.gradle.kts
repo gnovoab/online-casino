@@ -72,10 +72,6 @@ tasks.withType<JavaCompile>().configureEach {
     }
 }
 
-tasks.named<JavaCompile>("compileTestJava") {
-    options.errorprone.enabled.set(false)
-}
-
 spotless {
     java {
         googleJavaFormat()

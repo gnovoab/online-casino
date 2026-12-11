@@ -2,6 +2,10 @@ spring:
   output:
     ansi:
       enabled: always
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/casino}
+    username: ${DB_USER:casino}
+    password: ${DB_PASSWORD:casino}
 
 management:
   endpoints:

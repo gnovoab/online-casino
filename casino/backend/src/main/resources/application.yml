@@ -8,9 +8,9 @@ spring:
   flyway:
     enabled: true
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/casino}
-    username: ${DB_USER:casino}
-    password: ${DB_PASSWORD:casino}
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
 
 server:
   shutdown: graceful
