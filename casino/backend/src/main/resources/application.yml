@@ -1,0 +1,44 @@
+spring:
+  application:
+    name: casino
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/casino}
+    username: ${DB_USER:casino}
+    password: ${DB_PASSWORD:casino}
+
+server:
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  tracing:
+    sampling:
+      probability: 1.0
+
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    root: INFO
+    com.gnovoab.casino: INFO
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

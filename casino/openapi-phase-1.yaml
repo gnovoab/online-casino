@@ -1,0 +1,834 @@
+openapi: 3.1.0
+info:
+  title: Online Casino — Core Platform API (Phase 1)
+  version: 1.0.0
+  description: |
+    Play-money core platform API for `online-casino` covering Player registration,
+    authentication, profile, Wallet balance, idempotent deposits/withdrawals,
+    and paginated transaction history. No real money or payment rails.
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+    description: Player registration and authentication
+  - name: Lobby
+    description: Public site game catalog (no authentication required)
+  - name: Players
+    description: Authenticated player profile
+  - name: Wallets
+    description: Play-money wallet balance, deposits, withdrawals, and ledger history
+
+paths:
+  /v1/lobby/games:
+    get:
+      tags: [Lobby]
+      operationId: listLobbyGames
+      summary: List public casino and virtual-sports game catalog
+      description: Publicly accessible endpoint returning all games and their availability status for both Guests and Logged-In Players.
+      security: []
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/GameCategory'
+      responses:
+        '200':
+          description: Game catalog returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameCatalogResponse'
+  /v1/auth/register:
+    post:
+      tags: [Auth]
+      operationId: registerPlayer
+      summary: Register a new player account
+      description: |
+        Validates applicant identity, enforces the 18+ age check, checks internal
+        self-exclusion and GAMSTOP (fail-closed), and on success creates an ACTIVE
+        player account with an automatically provisioned play-money wallet (0.00).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterPlayerRequest'
+      responses:
+        '201':
+          description: Player registered (ACTIVE) and wallet provisioned
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnderageApplicant'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ComplianceUnavailable'
+
+  /v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: loginPlayer
+      summary: Authenticate a player
+      description: |
+        Validates credentials (email or username + password), enforces 5-attempt
+        brute-force lockout, runs internal self-exclusion and GAMSTOP checks
+        (fail-closed), and returns a short-lived RS256 JWT + rotating refresh token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authentication succeeded
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '423':
+          $ref: '#/components/responses/AccountLocked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ComplianceUnavailable'
+
+  /v1/auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshAuthToken
+      summary: Rotate refresh token and issue a new access token
+      description: Rotates a valid refresh token. Presenting a previously revoked token revokes all active sessions for the player.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: New access and refresh tokens issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logoutPlayer
+      summary: Revoke refresh token and end session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '204':
+          description: Session revoked
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/players/me:
+    get:
+      tags: [Players]
+      operationId: getCurrentPlayer
+      summary: Get authenticated player profile
+      responses:
+        '200':
+          description: Current player profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerProfileResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+
+  /v1/players/me/self-exclusions:
+    post:
+      tags: [Players]
+      operationId: selfExcludePlayer
+      summary: Self-exclude the authenticated player
+      description: |
+        Irreversibly self-excludes the authenticated ACTIVE player for the chosen
+        duration (6 months to permanent), immediately revoking all active sessions.
+        Requires re-entering the player's current password for confirmation.
+        No PATCH, PUT, or DELETE endpoints exist for self-exclusions (AC-SE-7).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelfExclusionRequest'
+      responses:
+        '201':
+          description: Self-exclusion activated and all active sessions revoked
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelfExclusionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /v1/wallets/me:
+    get:
+      tags: [Wallets]
+      operationId: getMyWallet
+      summary: Get authenticated player's play-money wallet
+      responses:
+        '200':
+          description: Current wallet balance
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+
+  /v1/wallets/me/deposits:
+    post:
+      tags: [Wallets]
+      operationId: depositFunds
+      summary: Deposit play-money into wallet
+      description: Credits play-money to the authenticated player's wallet. Requires an Idempotency-Key header.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletMutationRequest'
+      responses:
+        '200':
+          description: Deposit applied (or replayed idempotently)
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletTransactionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /v1/wallets/me/withdrawals:
+    post:
+      tags: [Wallets]
+      operationId: withdrawFunds
+      summary: Withdraw play-money from wallet
+      description: Debits play-money from the authenticated player's wallet. Requires an Idempotency-Key header and sufficient balance.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletMutationRequest'
+      responses:
+        '200':
+          description: Withdrawal applied (or replayed idempotently)
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletTransactionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InsufficientFunds'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /v1/wallets/me/transactions:
+    get:
+      tags: [Wallets]
+      operationId: listMyTransactions
+      summary: List paginated wallet transaction history
+      description: Returns the authenticated player's immutable ledger entries ordered newest-first, with optional type and UTC date range filters.
+      parameters:
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/TransactionType'
+        - name: from
+          in: query
+          required: false
+          description: Inclusive start timestamp (ISO-8601 UTC)
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Inclusive end timestamp (ISO-8601 UTC)
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Paginated list of wallet transactions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Client-generated unique key (e.g., UUID) ensuring at-most-once execution for retries.
+        Retained for 24 hours; reusing a non-expired key with a different operation or amount returns 409 Conflict.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        example: 550e8400-e29b-41d4-a716-446655440000
+
+  headers:
+    RateLimitLimit:
+      description: Maximum requests allowed in the current window
+      schema:
+        type: integer
+    RateLimitRemaining:
+      description: Remaining requests in the current window
+      schema:
+        type: integer
+    RateLimitReset:
+      description: Seconds until the rate-limit window resets
+      schema:
+        type: integer
+    RetryAfter:
+      description: Seconds to wait before retrying
+      schema:
+        type: integer
+
+  schemas:
+    GameCategory:
+      type: string
+      enum: [CASINO_GAME, VIRTUAL_SPORT]
+
+    GameAvailabilityStatus:
+      type: string
+      enum: [AVAILABLE, COMING_SOON]
+
+    GameCatalogItem:
+      type: object
+      required: [gameId, name, category, status, description]
+      properties:
+        gameId:
+          type: string
+          example: hi-low
+        name:
+          type: string
+          example: Hi-Lo Card Game
+        category:
+          $ref: '#/components/schemas/GameCategory'
+        status:
+          $ref: '#/components/schemas/GameAvailabilityStatus'
+        description:
+          type: string
+          example: Guess whether the next card is higher or lower than the current card.
+
+    GameCatalogResponse:
+      type: object
+      required: [games]
+      properties:
+        games:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameCatalogItem'
+
+    RegisterPlayerRequest:
+      type: object
+      required:
+        - firstName
+        - lastName
+        - dateOfBirth
+        - addressLine1
+        - city
+        - postcode
+        - country
+        - email
+        - username
+        - password
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: Jane
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: Doe
+        dateOfBirth:
+          type: string
+          format: date
+          description: ISO-8601 date of birth; applicant must be at least 18 years old.
+          example: '1992-05-14'
+        addressLine1:
+          type: string
+          minLength: 1
+          maxLength: 128
+          example: 10 Downing Street
+        city:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: London
+        postcode:
+          type: string
+          minLength: 2
+          maxLength: 16
+          example: SW1A 2AA
+        country:
+          type: string
+          minLength: 2
+          maxLength: 2
+          pattern: '^[A-Z]{2}$'
+          description: ISO 3166-1 alpha-2 country code
+          example: GB
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          example: player1@example.com
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+          pattern: '^[a-zA-Z0-9_]+$'
+          example: lucky_player
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+          example: StrongPass123!
+
+    LoginRequest:
+      type: object
+      required: [identifier, password]
+      properties:
+        identifier:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: Registered email address or username
+          example: lucky_player
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+          example: StrongPass123!
+
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          minLength: 32
+          maxLength: 256
+          example: rt_01JFD3K8N2X9P4Q7V5W6Y8Z0A1B2C3D4
+
+    AuthTokenResponse:
+      type: object
+      required: [accessToken, tokenType, expiresInSeconds, refreshToken]
+      properties:
+        accessToken:
+          type: string
+          example: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
+        tokenType:
+          type: string
+          enum: [Bearer]
+          example: Bearer
+        expiresInSeconds:
+          type: integer
+          example: 900
+        refreshToken:
+          type: string
+          example: rt_01JFD3K8N2X9P4Q7V5W6Y8Z0A1B2C3D4
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: '2026-12-10T21:45:00Z'
+
+    PlayerStatus:
+      type: string
+      enum: [ACTIVE, SELF_EXCLUDED]
+
+    SelfExclusionDuration:
+      type: string
+      enum: [SIX_MONTHS, ONE_YEAR, TWO_YEARS, FIVE_YEARS, PERMANENT]
+
+    SelfExclusionRequest:
+      type: object
+      required: [duration, currentPassword]
+      properties:
+        duration:
+          $ref: '#/components/schemas/SelfExclusionDuration'
+        currentPassword:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+          example: StrongPass123!
+
+    SelfExclusionResponse:
+      type: object
+      required: [selfExclusionId, duration, startsAt]
+      properties:
+        selfExclusionId:
+          type: string
+          format: uuid
+        duration:
+          $ref: '#/components/schemas/SelfExclusionDuration'
+        startsAt:
+          type: string
+          format: date-time
+          example: '2026-12-11T10:35:00Z'
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null for PERMANENT self-exclusion.
+          example: '2027-06-11T10:35:00Z'
+
+    PlayerProfileResponse:
+      type: object
+      required: [playerId, email, username, firstName, lastName, status, createdAt]
+      properties:
+        playerId:
+          type: string
+          format: uuid
+          example: 8f9c2a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b
+        email:
+          type: string
+          format: email
+          example: player1@example.com
+        username:
+          type: string
+          example: lucky_player
+        firstName:
+          type: string
+          example: Jane
+        lastName:
+          type: string
+          example: Doe
+        status:
+          $ref: '#/components/schemas/PlayerStatus'
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-11T10:15:00Z'
+
+    WalletResponse:
+      type: object
+      required: [walletId, playerId, balance, currency, updatedAt]
+      properties:
+        walletId:
+          type: string
+          format: uuid
+        playerId:
+          type: string
+          format: uuid
+        balance:
+          type: number
+          format: decimal
+          minimum: 0
+          example: 250.00
+        currency:
+          type: string
+          enum: [PLAY]
+          example: PLAY
+        updatedAt:
+          type: string
+          format: date-time
+          example: '2026-12-11T10:20:00Z'
+
+    WalletMutationRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          type: number
+          format: decimal
+          minimum: 1.00
+          maximum: 10000.00
+          multipleOf: 0.01
+          example: 250.00
+
+    TransactionType:
+      type: string
+      enum: [DEPOSIT, WITHDRAWAL]
+
+    WalletTransactionResponse:
+      type: object
+      required: [transactionId, walletId, type, amount, balanceAfter, createdAt]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+        walletId:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/TransactionType'
+        amount:
+          type: number
+          format: decimal
+          example: 250.00
+        balanceAfter:
+          type: number
+          format: decimal
+          example: 350.00
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-11T10:20:00Z'
+
+    TransactionPageResponse:
+      type: object
+      required: [items, page, pageSize, totalItems, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WalletTransactionResponse'
+        page:
+          type: integer
+          example: 0
+        pageSize:
+          type: integer
+          example: 20
+        totalItems:
+          type: integer
+          example: 5
+        totalPages:
+          type: integer
+          example: 1
+
+    ProblemDetail:
+      type: object
+      required: [type, title, status, detail, errorCode]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://casino.gnovoab.com/errors/insufficient-funds
+        title:
+          type: string
+          example: Insufficient Funds
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: string
+          example: Requested withdrawal exceeds available play-money balance.
+        errorCode:
+          type: string
+          example: INSUFFICIENT_FUNDS
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    Unauthorized:
+      description: Missing, invalid, or expired authentication credentials
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    Conflict:
+      description: Resource conflict (e.g., duplicate email/username or Idempotency-Key reused with different payload)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    InsufficientFunds:
+      description: Withdrawal amount exceeds available wallet balance
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    SelfExcluded:
+      description: Applicant is blocked due to internal self-exclusion (SELF_EXCLUDED) or GAMSTOP exclusion (GAMSTOP_EXCLUDED)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    UnderageApplicant:
+      description: Applicant does not meet the minimum 18+ age requirement (UNDERAGE_APPLICANT)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ComplianceUnavailable:
+      description: External compliance check (e.g., GAMSTOP) is unavailable; operation fails closed (COMPLIANCE_CHECK_UNAVAILABLE)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    AccountLocked:
+      description: Account is temporarily locked after repeated failed login attempts (ACCOUNT_LOCKED)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    TooManyRequests:
+      description: Rate limit exceeded (RATE_LIMIT_EXCEEDED)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'

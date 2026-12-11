@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: casino-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-casino}
+      POSTGRES_USER: ${DB_USER:-casino}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-casino}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-casino} -d ${DB_NAME:-casino}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

@@ -1,0 +1,59 @@
+name: Casino Phase 1 CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["feature/*", "fix/*", "chore/*"]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: casino/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Run Gradle check (Spotless, Error Prone, NullAway, ArchUnit, Tests, JaCoCo)
+        run: ./gradlew check --no-daemon
+      - name: Run Pitest mutation testing
+        run: ./gradlew pitest --no-daemon
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: casino/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: casino/frontend/package-lock.json
+      - run: npm ci
+      - run: npm run api:gen && git diff --exit-code src/api/schema.d.ts
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Secrets scan (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & Trivy scan backend image
+        run: docker build -t casino-backend:ci casino/backend
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: casino-backend:ci
+          severity: CRITICAL,HIGH
+          exit-code: "1"
