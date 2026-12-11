@@ -52,7 +52,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build & Trivy scan backend image
         run: docker build -t casino-backend:ci casino/backend
-      - uses: aquasecurity/trivy-action@0.28.0
+      - uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: casino-backend:ci
           severity: CRITICAL,HIGH
