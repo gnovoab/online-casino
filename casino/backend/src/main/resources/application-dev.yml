@@ -26,6 +26,11 @@ logging:
     root: INFO
     com.gnovoab.casino: DEBUG
 
+casino:
+  security:
+    jwt:
+      allow-ephemeral-keys: true
+
 springdoc:
   api-docs:
     enabled: true

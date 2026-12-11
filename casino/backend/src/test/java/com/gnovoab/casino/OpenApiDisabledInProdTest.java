@@ -14,7 +14,8 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-@SpringBootTest
+// Runs without the dev profile, so ephemeral JWT keys must be opted into explicitly for this test.
+@SpringBootTest(properties = "casino.security.jwt.allow-ephemeral-keys=true")
 @AutoConfigureMockMvc
 @Testcontainers
 @DisplayName("Production Hygiene — Swagger & OpenAPI Disabled Outside Dev Profile")

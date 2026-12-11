@@ -1,0 +1,331 @@
+package com.gnovoab.casino.player.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.gnovoab.casino.player.compliance.GamstopOutcome;
+import com.gnovoab.casino.player.compliance.GamstopPort;
+import com.gnovoab.casino.player.domain.AuthTokenResponse;
+import com.gnovoab.casino.player.domain.ComplianceCheckType;
+import com.gnovoab.casino.player.domain.ComplianceOutcome;
+import com.gnovoab.casino.player.domain.LoginRequest;
+import com.gnovoab.casino.player.domain.Player;
+import com.gnovoab.casino.player.domain.PlayerStatus;
+import com.gnovoab.casino.player.domain.RefreshTokenRequest;
+import com.gnovoab.casino.shared.error.CasinoException;
+import com.gnovoab.casino.shared.security.JwtService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+
+@DisplayName("AuthService Unit Tests")
+class AuthServiceTest {
+
+  private static final Instant FIXED_NOW = Instant.parse("2026-12-11T12:00:00Z");
+
+  private AuthTransactionService txService;
+  private GamstopPort gamstopPort;
+  private PasswordEncoder passwordEncoder;
+  private JwtService jwtService;
+  private TokenHashService tokenHashService;
+  private AuthService authService;
+
+  @BeforeEach
+  void setUp() {
+    txService = mock(AuthTransactionService.class);
+    gamstopPort = mock(GamstopPort.class);
+    passwordEncoder = spy(new BCryptPasswordEncoder(4));
+    jwtService = mock(JwtService.class);
+    tokenHashService = new TokenHashService();
+    Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+
+    when(jwtService.accessTokenTtlSeconds()).thenReturn(900L);
+    when(jwtService.refreshTokenTtlDays()).thenReturn(7L);
+    // Defaults: attempts are allowed and commits succeed. Individual tests override these.
+    when(txService.reserveLoginAttempt(any(), any()))
+        .thenReturn(new AuthTransactionService.AttemptReservation(true, null));
+    when(txService.commitLogin(any(), any(), any(), any()))
+        .thenReturn(new AuthTransactionService.LoginCommit.Issued(null));
+
+    authService =
+        new AuthService(
+            txService,
+            gamstopPort,
+            passwordEncoder,
+            jwtService,
+            tokenHashService,
+            clock,
+            new SimpleMeterRegistry());
+  }
+
+  @Test
+  @DisplayName("login succeeds for ACTIVE player when GAMSTOP returns NOT_EXCLUDED")
+  void loginValidCredentialsNotExcludedReturnsTokens() {
+    Player player = activePlayer("player1@example.com", "lucky_player", "StrongPass123!");
+    Instant previousLogin = FIXED_NOW.minusSeconds(3600);
+    when(txService.findPlayerByIdentifier("lucky_player")).thenReturn(Optional.of(player));
+    when(txService.hasActiveInternalSelfExclusion(player.getId(), player.getEmail()))
+        .thenReturn(false);
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.NOT_EXCLUDED);
+    when(txService.commitLogin(eq(player.getId()), any(), any(), any()))
+        .thenReturn(new AuthTransactionService.LoginCommit.Issued(previousLogin));
+    when(jwtService.issueAccessToken(player.getId(), "lucky_player")).thenReturn("jwt-token");
+
+    AuthTokenResponse response =
+        authService.login(new LoginRequest("  lucky_player  ", "StrongPass123!"));
+
+    assertThat(response.accessToken()).isEqualTo("jwt-token");
+    assertThat(response.tokenType()).isEqualTo("Bearer");
+    assertThat(response.expiresInSeconds()).isEqualTo(900L);
+    assertThat(response.refreshToken()).startsWith("rt_");
+    assertThat(response.lastLoginAt()).isEqualTo(previousLogin);
+    verify(txService).clearFailedLogins(player.getId());
+    verify(txService)
+        .recordComplianceAudit(
+            any(),
+            eq(ComplianceCheckType.GAMSTOP),
+            eq(ComplianceOutcome.NOT_EXCLUDED),
+            eq(player.getId()));
+  }
+
+  @Test
+  @DisplayName("login succeeds when GAMSTOP returns PREVIOUSLY_EXCLUDED")
+  void loginGamstopPreviouslyExcludedSucceeds() {
+    Player player = activePlayer("prev@example.com", "prev_player", "StrongPass123!");
+    when(txService.findPlayerByIdentifier("prev@example.com")).thenReturn(Optional.of(player));
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.PREVIOUSLY_EXCLUDED);
+    when(jwtService.issueAccessToken(player.getId(), "prev_player")).thenReturn("jwt-prev");
+
+    AuthTokenResponse response =
+        authService.login(new LoginRequest("prev@example.com", "StrongPass123!"));
+
+    assertThat(response.accessToken()).isEqualTo("jwt-prev");
+    verify(txService)
+        .recordComplianceAudit(
+            any(),
+            eq(ComplianceCheckType.GAMSTOP),
+            eq(ComplianceOutcome.PREVIOUSLY_EXCLUDED),
+            eq(player.getId()));
+  }
+
+  @Test
+  @DisplayName("login with unknown identifier throws 401 INVALID_CREDENTIALS")
+  void loginUnknownIdentifierThrowsUnauthorized() {
+    when(txService.findPlayerByIdentifier("ghost")).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("ghost", "WrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("INVALID_CREDENTIALS");
+        });
+  }
+
+  @Test
+  @DisplayName(
+      "login on locked account executes dummy BCrypt parity check and throws 423 ACCOUNT_LOCKED")
+  void loginLockedAccountThrowsLocked() {
+    Player player = activePlayer("locked@example.com", "locked_player", "StrongPass123!");
+    when(txService.findPlayerByIdentifier("locked_player")).thenReturn(Optional.of(player));
+    when(txService.reserveLoginAttempt(eq(player.getId()), any()))
+        .thenReturn(
+            new AuthTransactionService.AttemptReservation(false, FIXED_NOW.plusSeconds(600)));
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("locked_player", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.LOCKED);
+          assertThat(ce.getErrorCode()).isEqualTo("ACCOUNT_LOCKED");
+          assertThat(ce.getRetryAfterSeconds()).isEqualTo(600L);
+        });
+
+    // H3: dummy BCrypt runs on locked path; stored password hash is never tested while locked.
+    verify(passwordEncoder).matches(eq("StrongPass123!"), any());
+    verify(passwordEncoder, never()).matches(any(), eq(player.getPasswordHash()));
+  }
+
+  @Test
+  @DisplayName("login with wrong password reserves the attempt and throws 401 INVALID_CREDENTIALS")
+  void loginWrongPasswordReservesAttemptAndThrowsUnauthorized() {
+    Player player = activePlayer("p@example.com", "player_one", "StrongPass123!");
+    when(txService.findPlayerByIdentifier("player_one")).thenReturn(Optional.of(player));
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("player_one", "BadPassword1!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("INVALID_CREDENTIALS");
+        });
+
+    verify(txService).reserveLoginAttempt(eq(player.getId()), any());
+    verify(txService, never()).clearFailedLogins(any());
+  }
+
+  @Test
+  @DisplayName(
+      "login is rejected with 403 and no tokens when the commit sees a concurrent exclusion")
+  void loginExcludedAtCommitIssuesNoTokens() {
+    Player player = activePlayer("race@example.com", "race_player", "StrongPass123!");
+    when(txService.findPlayerByIdentifier("race_player")).thenReturn(Optional.of(player));
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.NOT_EXCLUDED);
+    when(txService.commitLogin(eq(player.getId()), any(), any(), any()))
+        .thenReturn(new AuthTransactionService.LoginCommit.Excluded());
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("race_player", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
+        });
+
+    verify(jwtService, never()).issueAccessToken(any(), any());
+  }
+
+  @Test
+  @DisplayName("login for SELF_EXCLUDED player throws 403 SELF_EXCLUDED")
+  void loginSelfExcludedStatusThrowsForbidden() {
+    Player player = activePlayer("se@example.com", "se_player", "StrongPass123!");
+    player.setStatus(PlayerStatus.SELF_EXCLUDED);
+    when(txService.findPlayerByIdentifier("se_player")).thenReturn(Optional.of(player));
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("se_player", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
+        });
+  }
+
+  @Test
+  @DisplayName("login when GAMSTOP returns EXCLUDED transitions account and throws 403")
+  void loginGamstopExcludedTransitionsAccountAndThrowsForbidden() {
+    Player player = activePlayer("gs@example.com", "gs_player", "StrongPass123!");
+    when(txService.findPlayerByIdentifier("gs_player")).thenReturn(Optional.of(player));
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.EXCLUDED);
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("gs_player", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("GAMSTOP_EXCLUDED");
+        });
+
+    verify(txService)
+        .transitionToSelfExcludedAndRevokeTokens(
+            eq(player.getId()),
+            any(),
+            eq(ComplianceCheckType.GAMSTOP),
+            eq(ComplianceOutcome.EXCLUDED));
+  }
+
+  @Test
+  @DisplayName("login fails closed with 503 when GAMSTOP throws runtime exception")
+  void loginGamstopThrowsExceptionFailsClosedWith503() {
+    Player player = activePlayer("err@example.com", "err_player", "StrongPass123!");
+    when(txService.findPlayerByIdentifier("err_player")).thenReturn(Optional.of(player));
+    when(gamstopPort.check(any())).thenThrow(new RuntimeException("timeout"));
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("err_player", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+          assertThat(ce.getErrorCode()).isEqualTo("COMPLIANCE_CHECK_UNAVAILABLE");
+        });
+  }
+
+  @Test
+  @DisplayName("refresh rotates token and returns new pair")
+  void refreshValidTokenRotatesAndReturnsPair() {
+    UUID playerId = UUID.randomUUID();
+    when(txService.rotateRefreshToken(any(), any(), any()))
+        .thenReturn(
+            new AuthTransactionService.RefreshRotationResult.Rotated(
+                playerId, "lucky_player", FIXED_NOW));
+    when(jwtService.issueAccessToken(playerId, "lucky_player")).thenReturn("new-jwt");
+
+    AuthTokenResponse response =
+        authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901"));
+
+    assertThat(response.accessToken()).isEqualTo("new-jwt");
+    assertThat(response.refreshToken()).startsWith("rt_");
+  }
+
+  @Test
+  @DisplayName("refresh rejects reused token with 401 INVALID_REFRESH_TOKEN")
+  void refreshReusedTokenThrowsUnauthorized() {
+    when(txService.rotateRefreshToken(any(), any(), any()))
+        .thenReturn(
+            new AuthTransactionService.RefreshRotationResult.ReuseDetected(UUID.randomUUID()));
+
+    assertThatThrownBy(() ->
+            authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex ->
+            assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+  }
+
+  @Test
+  @DisplayName("refresh rejects excluded player with 403 SELF_EXCLUDED")
+  void refreshExcludedPlayerThrowsForbidden() {
+    when(txService.rotateRefreshToken(any(), any(), any()))
+        .thenReturn(new AuthTransactionService.RefreshRotationResult.PlayerExcluded());
+
+    assertThatThrownBy(() ->
+            authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(
+            ex -> assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+  }
+
+  @Test
+  @DisplayName("logout revokes hashed refresh token")
+  void logoutValidRequestRevokesToken() {
+    UUID playerId = UUID.randomUUID();
+    String rawToken = "rt_01234567890123456789012345678901";
+
+    authService.logout(playerId, new RefreshTokenRequest(rawToken));
+
+    verify(txService).revokeRefreshToken(playerId, tokenHashService.sha256Hex(rawToken));
+  }
+
+  private Player activePlayer(String email, String username, String rawPassword) {
+    return new Player(
+        UUID.randomUUID(),
+        "Jane",
+        "Doe",
+        LocalDate.of(1992, 5, 14),
+        "10 Downing Street",
+        "London",
+        "SW1A 2AA",
+        "GB",
+        email,
+        username,
+        java.util.Objects.requireNonNull(passwordEncoder.encode(rawPassword)),
+        PlayerStatus.ACTIVE,
+        FIXED_NOW.minusSeconds(86400));
+  }
+}

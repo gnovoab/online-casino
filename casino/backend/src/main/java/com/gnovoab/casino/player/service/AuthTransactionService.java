@@ -1,0 +1,258 @@
+package com.gnovoab.casino.player.service;
+
+import com.gnovoab.casino.player.domain.ComplianceAuditLog;
+import com.gnovoab.casino.player.domain.ComplianceCheckType;
+import com.gnovoab.casino.player.domain.ComplianceOutcome;
+import com.gnovoab.casino.player.domain.Player;
+import com.gnovoab.casino.player.domain.PlayerStatus;
+import com.gnovoab.casino.player.domain.RefreshToken;
+import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
+import com.gnovoab.casino.player.repository.PlayerRepository;
+import com.gnovoab.casino.player.repository.RefreshTokenRepository;
+import com.gnovoab.casino.player.repository.SelfExclusionRepository;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Handles all transactional database operations for authentication and session management.
+ * Intentionally has zero dependency on external compliance adapters (enforced by ArchUnit).
+ *
+ * <p>Lock order across flows: the {@code players} row is always locked before any {@code
+ * refresh_tokens} rows. Login, refresh, and self-exclusion all follow this order.
+ */
+@Service
+public class AuthTransactionService {
+
+  public static final int MAX_FAILED_ATTEMPTS = 5;
+  public static final Duration LOCKOUT_DURATION = Duration.ofMinutes(15);
+
+  private final PlayerRepository playerRepository;
+  private final RefreshTokenRepository refreshTokenRepository;
+  private final SelfExclusionRepository selfExclusionRepository;
+  private final ComplianceAuditLogRepository complianceAuditLogRepository;
+  private final Clock clock;
+
+  public AuthTransactionService(
+      PlayerRepository playerRepository,
+      RefreshTokenRepository refreshTokenRepository,
+      SelfExclusionRepository selfExclusionRepository,
+      ComplianceAuditLogRepository complianceAuditLogRepository,
+      Clock clock) {
+    this.playerRepository = playerRepository;
+    this.refreshTokenRepository = refreshTokenRepository;
+    this.selfExclusionRepository = selfExclusionRepository;
+    this.complianceAuditLogRepository = complianceAuditLogRepository;
+    this.clock = clock;
+  }
+
+  /**
+   * Outcome of reserving one login attempt. When {@code allowed} is false, the account is locked.
+   */
+  public record AttemptReservation(boolean allowed, @Nullable Instant lockedUntil) {}
+
+  /** Outcome of committing a successful login under the player lock. */
+  public sealed interface LoginCommit {
+    record Issued(@Nullable Instant previousLastLoginAt) implements LoginCommit {}
+
+    record Excluded() implements LoginCommit {}
+  }
+
+  @Transactional(readOnly = true)
+  public Optional<Player> findPlayerByIdentifier(String identifier) {
+    return playerRepository.findByEmailOrUsernameIgnoreCase(identifier);
+  }
+
+  /**
+   * Reserves one login attempt under the player row lock, before the password is verified. The lock
+   * decision is made here rather than on a stale snapshot, so parallel guesses cannot exceed the
+   * threshold. The 5th attempt is allowed through and locks the account for subsequent attempts. A
+   * successful login clears the counter via {@link #clearFailedLogins}.
+   */
+  @Transactional
+  public AttemptReservation reserveLoginAttempt(UUID playerId, Instant now) {
+    Player player =
+        playerRepository
+            .findByIdForUpdate(playerId)
+            .orElseThrow(() -> new IllegalStateException("Player not found: " + playerId));
+
+    Instant lockedUntil = player.getLockedUntil();
+    if (lockedUntil != null && lockedUntil.isAfter(now)) {
+      return new AttemptReservation(false, lockedUntil);
+    }
+    if (lockedUntil != null) {
+      // Lock expired: start a fresh window instead of re-locking on the next failure (M4).
+      player.setFailedLoginAttempts(0);
+      player.setLockedUntil(null);
+    }
+
+    int attempts = player.getFailedLoginAttempts() + 1;
+    player.setFailedLoginAttempts(attempts);
+    if (attempts >= MAX_FAILED_ATTEMPTS) {
+      player.setLockedUntil(now.plus(LOCKOUT_DURATION));
+    }
+    playerRepository.save(player);
+    return new AttemptReservation(true, null);
+  }
+
+  @Transactional
+  public void clearFailedLogins(UUID playerId) {
+    // Row lock prevents erasing a lock set by a concurrent reservation (lost update).
+    playerRepository
+        .findByIdForUpdate(playerId)
+        .ifPresent(player -> {
+          if (player.getFailedLoginAttempts() > 0 || player.getLockedUntil() != null) {
+            player.setFailedLoginAttempts(0);
+            player.setLockedUntil(null);
+            playerRepository.save(player);
+          }
+        });
+  }
+
+  @Transactional(readOnly = true)
+  public boolean hasActiveInternalSelfExclusion(UUID playerId, String email) {
+    return selfExclusionRepository.existsActiveForPlayer(
+        playerId, email.toLowerCase(Locale.ROOT), clock.instant());
+  }
+
+  @Transactional
+  public void recordComplianceAudit(
+      String correlationId,
+      ComplianceCheckType checkType,
+      ComplianceOutcome outcome,
+      @Nullable UUID playerId) {
+    complianceAuditLogRepository.save(
+        new ComplianceAuditLog(
+            UUID.randomUUID(), correlationId, checkType, outcome, playerId, clock.instant()));
+  }
+
+  @Transactional
+  public void transitionToSelfExcludedAndRevokeTokens(
+      UUID playerId,
+      String correlationId,
+      ComplianceCheckType checkType,
+      ComplianceOutcome outcome) {
+    Instant now = clock.instant();
+    playerRepository
+        .findByIdForUpdate(playerId)
+        .ifPresent(player -> {
+          player.setStatus(PlayerStatus.SELF_EXCLUDED);
+          playerRepository.save(player);
+        });
+    refreshTokenRepository.revokeAllActiveByPlayerId(playerId, now);
+    complianceAuditLogRepository.save(
+        new ComplianceAuditLog(
+            UUID.randomUUID(), correlationId, checkType, outcome, playerId, now));
+  }
+
+  /**
+   * Commits a successful login under the player lock. Re-checks status and internal self-exclusion
+   * against the locked row, so an exclusion that committed during the GAMSTOP call is honored.
+   */
+  @Transactional
+  public LoginCommit commitLogin(
+      UUID playerId, String tokenHash, UUID familyId, Instant expiresAt) {
+    Instant now = clock.instant();
+    Player player =
+        playerRepository
+            .findByIdForUpdate(playerId)
+            .orElseThrow(() -> new IllegalStateException("Player not found: " + playerId));
+
+    if (player.getStatus() != PlayerStatus.ACTIVE
+        || selfExclusionRepository.existsActiveForPlayer(
+            playerId, player.getEmail().toLowerCase(Locale.ROOT), now)) {
+      return new LoginCommit.Excluded();
+    }
+
+    Instant previousLastLoginAt = player.getLastLoginAt();
+    player.setLastLoginAt(now);
+    playerRepository.save(player);
+
+    refreshTokenRepository.save(
+        new RefreshToken(UUID.randomUUID(), playerId, tokenHash, familyId, expiresAt, now));
+    return new LoginCommit.Issued(previousLastLoginAt);
+  }
+
+  /**
+   * Rotates a refresh token. Concurrent rotations of the same token serialize on the player row, so
+   * exactly one succeeds and the other is treated as reuse.
+   */
+  @Transactional
+  public RefreshRotationResult rotateRefreshToken(
+      String oldTokenHash, String newTokenHash, Instant newExpiresAt) {
+    Instant now = clock.instant();
+
+    // Step 1: find the owner without loading the RefreshToken entity (see repository note).
+    Optional<UUID> ownerId = refreshTokenRepository.findPlayerIdByTokenHash(oldTokenHash);
+    if (ownerId.isEmpty()) {
+      return new RefreshRotationResult.Invalid();
+    }
+    UUID playerId = ownerId.get();
+
+    // Step 2: lock the player first, so concurrent rotations serialize here.
+    Optional<Player> playerOpt = playerRepository.findByIdForUpdate(playerId);
+    if (playerOpt.isEmpty()) {
+      return new RefreshRotationResult.Invalid();
+    }
+    Player player = playerOpt.get();
+
+    // Step 3: load the token only after the lock, so the revoked state is fresh.
+    Optional<RefreshToken> found = refreshTokenRepository.findByTokenHash(oldTokenHash);
+    if (found.isEmpty()) {
+      return new RefreshRotationResult.Invalid();
+    }
+    RefreshToken existing = found.get();
+
+    if (existing.isRevoked()) {
+      refreshTokenRepository.revokeAllActiveByPlayerId(playerId, now);
+      return new RefreshRotationResult.ReuseDetected(playerId);
+    }
+
+    if (!existing.getExpiresAt().isAfter(now)) {
+      return new RefreshRotationResult.Invalid();
+    }
+
+    if (player.getStatus() != PlayerStatus.ACTIVE) {
+      return new RefreshRotationResult.PlayerExcluded();
+    }
+
+    existing.setRevokedAt(now);
+    refreshTokenRepository.save(existing);
+
+    refreshTokenRepository.save(
+        new RefreshToken(
+            UUID.randomUUID(), playerId, newTokenHash, existing.getFamilyId(), newExpiresAt, now));
+
+    return new RefreshRotationResult.Rotated(
+        playerId, player.getUsername(), player.getLastLoginAt());
+  }
+
+  @Transactional
+  public void revokeRefreshToken(UUID playerId, String tokenHash) {
+    Instant now = clock.instant();
+    refreshTokenRepository
+        .findByTokenHash(tokenHash)
+        .filter(rt -> rt.getPlayerId().equals(playerId) && !rt.isRevoked())
+        .ifPresent(rt -> {
+          rt.setRevokedAt(now);
+          refreshTokenRepository.save(rt);
+        });
+  }
+
+  public sealed interface RefreshRotationResult {
+    record Rotated(UUID playerId, String username, @Nullable Instant lastLoginAt)
+        implements RefreshRotationResult {}
+
+    record Invalid() implements RefreshRotationResult {}
+
+    record ReuseDetected(UUID playerId) implements RefreshRotationResult {}
+
+    record PlayerExcluded() implements RefreshRotationResult {}
+  }
+}
