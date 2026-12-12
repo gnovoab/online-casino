@@ -6,10 +6,15 @@ COPY config ./config
 COPY src ./src
 RUN ./gradlew bootJar --no-daemon
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:21-jre-alpine AS runtime-base
 RUN apk upgrade --no-cache && addgroup -S appgroup && adduser -S appuser -G appgroup
 WORKDIR /app
-COPY --from=build /workspace/build/libs/*.jar app.jar
 USER appuser
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
+
+FROM runtime-base AS runtime-prebuilt
+COPY build/libs/*.jar /app/app.jar
+
+FROM runtime-base AS runtime
+COPY --from=build /workspace/build/libs/*.jar /app/app.jar
