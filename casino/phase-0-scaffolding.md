@@ -72,7 +72,7 @@ Current state: steps 1 to 6 pass. Steps 7 and 8 are open.
 | Pitest `1.19.0` (not `1.15.0`) | `1.15.0` fails on Gradle 9 | Upstream fix |
 | Error Prone Gradle plugin `5.2.0` | `4.x` emits `setVisible` deprecations on Gradle 9 | Never; keep current |
 | `failWhenNoMutations=false` | No `player`/`wallet` code yet | First slice that adds code to the targeted packages |
-| Error Prone disabled on tests | Not yet decided | Decide in Phase 0 exit review (D6) |
+| Error Prone + NullAway kept enabled on tests (`compileTestJava`) | Code owner decision on `[P0-D6]` (`gnovoab/ai-task-board#3`); matches `build.gradle.kts` (`tasks.withType<JavaCompile>`) | Code owner decision |
 | Dev profile only for Swagger and docs | Prod hygiene requirement | Never |
 | Separate repo for `projects/online-casino` | Workspace ignores `projects/*` | Revisit if the workspace owns the casino repo |
 | Push to `chore/*` only, not `main` | Workspace policy | Once `main` exists and branch protection is on |
@@ -89,7 +89,7 @@ Current state: steps 1 to 6 pass. Steps 7 and 8 are open.
 ## 8. Open Decisions for the User
 
 1. Create `main` on `gnovoab/online-casino`, and turn on branch protection for `backend`, `frontend`, and `security`?
-2. Enable Error Prone on test sources (D6), or keep it disabled with a written justification?
+2. ~~Enable Error Prone on test sources (D6), or keep it disabled with a written justification?~~ **Decided:** keep Error Prone and NullAway enabled on `compileTestJava` (see §6).
 3. Open the PR from `chore/phase-1-walking-skeleton` once `main` exists?
 
 ## 9. Agents Involved
