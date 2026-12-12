@@ -18,6 +18,7 @@ import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.player.repository.RefreshTokenRepository;
 import com.gnovoab.casino.player.repository.SelfExclusionRepository;
+import com.gnovoab.casino.shared.security.IdentityHashService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -37,6 +38,7 @@ class AuthTransactionServiceTest {
   private RefreshTokenRepository refreshTokenRepository;
   private SelfExclusionRepository selfExclusionRepository;
   private ComplianceAuditLogRepository complianceAuditLogRepository;
+  private IdentityHashService identityHashService;
   private AuthTransactionService txService;
 
   @BeforeEach
@@ -45,6 +47,9 @@ class AuthTransactionServiceTest {
     refreshTokenRepository = mock(RefreshTokenRepository.class);
     selfExclusionRepository = mock(SelfExclusionRepository.class);
     complianceAuditLogRepository = mock(ComplianceAuditLogRepository.class);
+    identityHashService = mock(IdentityHashService.class);
+    when(identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA"))
+        .thenReturn("id-hash");
     Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
     txService =
@@ -53,6 +58,7 @@ class AuthTransactionServiceTest {
             refreshTokenRepository,
             selfExclusionRepository,
             complianceAuditLogRepository,
+            identityHashService,
             clock);
   }
 
@@ -133,16 +139,39 @@ class AuthTransactionServiceTest {
   }
 
   @Test
+  @DisplayName(
+      "hasActiveInternalSelfExclusion delegates playerId, lowercase email, and identityHash")
+  void hasActiveInternalSelfExclusionDelegatesWithIdentityHash() {
+    UUID playerId = UUID.randomUUID();
+    when(selfExclusionRepository.existsActiveForPlayer(
+            playerId, "player@example.com", "id-hash-1", FIXED_NOW))
+        .thenReturn(true);
+    when(selfExclusionRepository.existsActiveForPlayer(
+            playerId, "player@example.com", "id-hash-2", FIXED_NOW))
+        .thenReturn(false);
+
+    assertThat(
+            txService.hasActiveInternalSelfExclusion(playerId, "PLAYER@Example.com", "id-hash-1"))
+        .isTrue();
+    assertThat(
+            txService.hasActiveInternalSelfExclusion(playerId, "PLAYER@Example.com", "id-hash-2"))
+        .isFalse();
+  }
+
+  @Test
   @DisplayName("commitLogin issues a session and records the previous last login")
   void commitLoginIssuesSession() {
     Player player = samplePlayer(PlayerStatus.ACTIVE);
     Instant previous = FIXED_NOW.minusSeconds(3600);
     player.setLastLoginAt(previous);
     when(playerRepository.findByIdForUpdate(player.getId())).thenReturn(Optional.of(player));
-    when(selfExclusionRepository.existsActiveForPlayer(any(), any(), any())).thenReturn(false);
+    when(selfExclusionRepository.existsActiveForPlayer(
+            player.getId(), "player@example.com", "id-hash", FIXED_NOW))
+        .thenReturn(false);
 
     var commit =
-        txService.commitLogin(player.getId(), "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
+        txService.commitLogin(
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
 
     assertThat(commit).isEqualTo(new AuthTransactionService.LoginCommit.Issued(previous));
     assertThat(player.getLastLoginAt()).isEqualTo(FIXED_NOW);
@@ -156,7 +185,8 @@ class AuthTransactionServiceTest {
     when(playerRepository.findByIdForUpdate(player.getId())).thenReturn(Optional.of(player));
 
     var commit =
-        txService.commitLogin(player.getId(), "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
+        txService.commitLogin(
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
 
     assertThat(commit).isInstanceOf(AuthTransactionService.LoginCommit.Excluded.class);
     verify(refreshTokenRepository, never()).save(any());
@@ -167,10 +197,13 @@ class AuthTransactionServiceTest {
   void commitLoginActiveSelfExclusionIssuesNothing() {
     Player player = samplePlayer(PlayerStatus.ACTIVE);
     when(playerRepository.findByIdForUpdate(player.getId())).thenReturn(Optional.of(player));
-    when(selfExclusionRepository.existsActiveForPlayer(any(), any(), any())).thenReturn(true);
+    when(selfExclusionRepository.existsActiveForPlayer(
+            player.getId(), "player@example.com", "id-hash", FIXED_NOW))
+        .thenReturn(true);
 
     var commit =
-        txService.commitLogin(player.getId(), "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
+        txService.commitLogin(
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
 
     assertThat(commit).isInstanceOf(AuthTransactionService.LoginCommit.Excluded.class);
     verify(refreshTokenRepository, never()).save(any());
@@ -254,6 +287,30 @@ class AuthTransactionServiceTest {
 
     assertThat(result)
         .isInstanceOf(AuthTransactionService.RefreshRotationResult.PlayerExcluded.class);
+  }
+
+  @Test
+  @DisplayName(
+      "rotateRefreshToken returns PlayerExcluded when an active self-exclusion matches"
+          + " identity_hash for an ACTIVE player")
+  void rotateRefreshTokenActiveIdentityHashSelfExclusionReturnsPlayerExcluded() {
+    Player player = samplePlayer(PlayerStatus.ACTIVE);
+    RefreshToken valid = refreshToken(player.getId(), "valid-hash", FIXED_NOW.plusSeconds(3600));
+    when(refreshTokenRepository.findPlayerIdByTokenHash("valid-hash"))
+        .thenReturn(Optional.of(player.getId()));
+    when(playerRepository.findByIdForUpdate(player.getId())).thenReturn(Optional.of(player));
+    when(refreshTokenRepository.findByTokenHash("valid-hash")).thenReturn(Optional.of(valid));
+    when(selfExclusionRepository.existsActiveForPlayer(
+            player.getId(), "player@example.com", "id-hash", FIXED_NOW))
+        .thenReturn(true);
+
+    var result =
+        txService.rotateRefreshToken("valid-hash", "new-hash", FIXED_NOW.plusSeconds(3600));
+
+    assertThat(result)
+        .isInstanceOf(AuthTransactionService.RefreshRotationResult.PlayerExcluded.class);
+    assertThat(valid.isRevoked()).isFalse();
+    verify(refreshTokenRepository, never()).save(any());
   }
 
   @Test

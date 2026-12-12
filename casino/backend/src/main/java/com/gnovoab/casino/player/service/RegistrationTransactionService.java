@@ -19,6 +19,9 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Handles all transactional database operations for player registration. Intentionally has zero
  * dependency on external compliance adapters (enforced by ArchUnit).
+ *
+ * <p>Global lock order across flows: {@code advisory(identity_hash)} -&gt; {@code players} -&gt;
+ * {@code wallets} / {@code refresh_tokens} / {@code compliance_audit_logs}.
  */
 @Service
 public class RegistrationTransactionService {
@@ -27,6 +30,7 @@ public class RegistrationTransactionService {
   private final SelfExclusionRepository selfExclusionRepository;
   private final ComplianceAuditLogRepository complianceAuditLogRepository;
   private final WalletProvisioningPort walletProvisioningPort;
+  private final IdentityHashAdvisoryLock identityHashAdvisoryLock;
   private final Clock clock;
 
   public RegistrationTransactionService(
@@ -34,11 +38,13 @@ public class RegistrationTransactionService {
       SelfExclusionRepository selfExclusionRepository,
       ComplianceAuditLogRepository complianceAuditLogRepository,
       WalletProvisioningPort walletProvisioningPort,
+      IdentityHashAdvisoryLock identityHashAdvisoryLock,
       Clock clock) {
     this.playerRepository = playerRepository;
     this.selfExclusionRepository = selfExclusionRepository;
     this.complianceAuditLogRepository = complianceAuditLogRepository;
     this.walletProvisioningPort = walletProvisioningPort;
+    this.identityHashAdvisoryLock = identityHashAdvisoryLock;
     this.clock = clock;
   }
 
@@ -81,19 +87,26 @@ public class RegistrationTransactionService {
   }
 
   /**
-   * Atomically re-checks internal self-exclusion (closing the TOCTOU window after the external
-   * GAMSTOP call), persists the ACTIVE player, provisions the 0.00 PLAY wallet, and records the
-   * GAMSTOP compliance audit entry in one ACID transaction.
+   * Acquires {@code advisory(identity_hash)} first, then atomically re-checks internal
+   * self-exclusion (closing the TOCTOU window after the external GAMSTOP call), persists the ACTIVE
+   * player, provisions the 0.00 PLAY wallet, and records the GAMSTOP compliance audit entry in one
+   * ACID transaction.
    *
-   * <p>Concurrency note (M-1): Under PostgreSQL {@code READ COMMITTED}, a residual write-skew
-   * window exists if future Slice 1.4 self-exclusion creation inserts a {@code self_exclusions} row
-   * concurrently with this commit for the same {@code identityHash} under a different email. Slice
-   * 1.4 must serialize both flows with {@code pg_advisory_xact_lock(hashtext(identityHash))} and
-   * enforce an {@code identityHash} check at login time as defense-in-depth.
+   * <p>Global lock order: {@code advisory(identity_hash)} -&gt; {@code players} -&gt; {@code
+   * wallets} / {@code refresh_tokens} / {@code compliance_audit_logs}. The registration side now
+   * acquires {@link IdentityHashAdvisoryLock} before the self-exclusion re-check and player insert.
+   * Future Slice 1.4 self-exclusion creation must also acquire the same {@link
+   * IdentityHashAdvisoryLock} at the start of its write transaction (before locking {@code players}
+   * and inserting into {@code self_exclusions}) to close the remaining {@code READ COMMITTED}
+   * write-skew window.
    */
   @Transactional
   public RegistrationCommit commitRegistration(
       RegistrationDetails details, String correlationId, ComplianceOutcome gamstopAuditOutcome) {
+    // Acquire transaction-scoped advisory lock first so the self-exclusion re-check and player
+    // insert are serialized for this identity hash.
+    identityHashAdvisoryLock.acquireForTransaction(details.identityHash());
+
     Instant now = clock.instant();
 
     if (selfExclusionRepository.existsActiveByEmailOrIdentityHash(

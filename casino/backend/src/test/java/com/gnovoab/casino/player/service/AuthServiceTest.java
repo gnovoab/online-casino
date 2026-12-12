@@ -20,6 +20,8 @@ import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.domain.RefreshTokenRequest;
 import com.gnovoab.casino.shared.error.CasinoException;
+import com.gnovoab.casino.shared.security.IdentityHashProperties;
+import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.security.JwtService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
@@ -42,6 +44,7 @@ class AuthServiceTest {
 
   private AuthTransactionService txService;
   private GamstopPort gamstopPort;
+  private IdentityHashService identityHashService;
   private PasswordEncoder passwordEncoder;
   private JwtService jwtService;
   private TokenHashService tokenHashService;
@@ -52,6 +55,8 @@ class AuthServiceTest {
   void setUp() {
     txService = mock(AuthTransactionService.class);
     gamstopPort = mock(GamstopPort.class);
+    identityHashService =
+        new IdentityHashService(new IdentityHashProperties("unit-test-pepper", false));
     passwordEncoder = spy(new BCryptPasswordEncoder(4));
     jwtService = mock(JwtService.class);
     tokenHashService = new TokenHashService();
@@ -63,13 +68,14 @@ class AuthServiceTest {
     // Defaults: attempts are allowed and commits succeed. Individual tests override these.
     when(txService.reserveLoginAttempt(any(), any()))
         .thenReturn(new AuthTransactionService.AttemptReservation(true, null));
-    when(txService.commitLogin(any(), any(), any(), any()))
+    when(txService.commitLogin(any(), any(), any(), any(), any()))
         .thenReturn(new AuthTransactionService.LoginCommit.Issued(null));
 
     authService =
         new AuthService(
             txService,
             gamstopPort,
+            identityHashService,
             passwordEncoder,
             jwtService,
             tokenHashService,
@@ -82,11 +88,14 @@ class AuthServiceTest {
   void loginValidCredentialsNotExcludedReturnsTokens() {
     Player player = activePlayer("player1@example.com", "lucky_player", "StrongPass123!");
     Instant previousLogin = FIXED_NOW.minusSeconds(3600);
+    String expectedIdHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
     when(txService.findPlayerByIdentifier("lucky_player")).thenReturn(Optional.of(player));
-    when(txService.hasActiveInternalSelfExclusion(player.getId(), player.getEmail()))
+    when(txService.hasActiveInternalSelfExclusion(
+            player.getId(), player.getEmail(), expectedIdHash))
         .thenReturn(false);
     when(gamstopPort.check(any())).thenReturn(GamstopOutcome.NOT_EXCLUDED);
-    when(txService.commitLogin(eq(player.getId()), any(), any(), any()))
+    when(txService.commitLogin(eq(player.getId()), eq(expectedIdHash), any(), any(), any()))
         .thenReturn(new AuthTransactionService.LoginCommit.Issued(previousLogin));
     when(jwtService.issueAccessToken(player.getId(), "lucky_player")).thenReturn("jwt-token");
 
@@ -200,7 +209,7 @@ class AuthServiceTest {
     Player player = activePlayer("race@example.com", "race_player", "StrongPass123!");
     when(txService.findPlayerByIdentifier("race_player")).thenReturn(Optional.of(player));
     when(gamstopPort.check(any())).thenReturn(GamstopOutcome.NOT_EXCLUDED);
-    when(txService.commitLogin(eq(player.getId()), any(), any(), any()))
+    when(txService.commitLogin(eq(player.getId()), any(), any(), any(), any()))
         .thenReturn(new AuthTransactionService.LoginCommit.Excluded());
 
     assertThatThrownBy(() -> authService.login(new LoginRequest("race_player", "StrongPass123!")))
@@ -232,6 +241,39 @@ class AuthServiceTest {
         });
     assertThat(meterRegistry.counter("auth.login.total", "outcome", "self_excluded").count())
         .isEqualTo(1.0);
+  }
+
+  @Test
+  @DisplayName(
+      "login for ACTIVE player whose identityHash matches an active internal self-exclusion throws"
+          + " 403 SELF_EXCLUDED")
+  void loginActivePlayerMatchedByIdentityHashThrowsForbidden() {
+    Player player = activePlayer("second-email@example.com", "second_acct", "StrongPass123!");
+    String expectedIdHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
+    when(txService.findPlayerByIdentifier("second_acct")).thenReturn(Optional.of(player));
+    when(txService.hasActiveInternalSelfExclusion(
+            player.getId(), player.getEmail(), expectedIdHash))
+        .thenReturn(true);
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("second_acct", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
+        });
+
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "self_excluded").count())
+        .isEqualTo(1.0);
+    verify(txService)
+        .recordComplianceAudit(
+            any(),
+            eq(ComplianceCheckType.INTERNAL_SELF_EXCLUSION),
+            eq(ComplianceOutcome.EXCLUDED),
+            eq(player.getId()));
+    verify(gamstopPort, never()).check(any());
+    verify(jwtService, never()).issueAccessToken(any(), any());
   }
 
   @Test

@@ -10,6 +10,7 @@ import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.player.repository.RefreshTokenRepository;
 import com.gnovoab.casino.player.repository.SelfExclusionRepository;
+import com.gnovoab.casino.shared.security.IdentityHashService;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,8 +25,9 @@ import org.springframework.transaction.annotation.Transactional;
  * Handles all transactional database operations for authentication and session management.
  * Intentionally has zero dependency on external compliance adapters (enforced by ArchUnit).
  *
- * <p>Lock order across flows: the {@code players} row is always locked before any {@code
- * refresh_tokens} rows. Login, refresh, and self-exclusion all follow this order.
+ * <p>Global lock order across flows: {@code advisory(identity_hash)} -&gt; {@code players} -&gt;
+ * {@code wallets} / {@code refresh_tokens} / {@code compliance_audit_logs}. Login, refresh,
+ * registration, and self-exclusion all follow this order.
  */
 @Service
 public class AuthTransactionService {
@@ -37,6 +39,7 @@ public class AuthTransactionService {
   private final RefreshTokenRepository refreshTokenRepository;
   private final SelfExclusionRepository selfExclusionRepository;
   private final ComplianceAuditLogRepository complianceAuditLogRepository;
+  private final IdentityHashService identityHashService;
   private final Clock clock;
 
   public AuthTransactionService(
@@ -44,11 +47,13 @@ public class AuthTransactionService {
       RefreshTokenRepository refreshTokenRepository,
       SelfExclusionRepository selfExclusionRepository,
       ComplianceAuditLogRepository complianceAuditLogRepository,
+      IdentityHashService identityHashService,
       Clock clock) {
     this.playerRepository = playerRepository;
     this.refreshTokenRepository = refreshTokenRepository;
     this.selfExclusionRepository = selfExclusionRepository;
     this.complianceAuditLogRepository = complianceAuditLogRepository;
+    this.identityHashService = identityHashService;
     this.clock = clock;
   }
 
@@ -116,9 +121,9 @@ public class AuthTransactionService {
   }
 
   @Transactional(readOnly = true)
-  public boolean hasActiveInternalSelfExclusion(UUID playerId, String email) {
+  public boolean hasActiveInternalSelfExclusion(UUID playerId, String email, String identityHash) {
     return selfExclusionRepository.existsActiveForPlayer(
-        playerId, email.toLowerCase(Locale.ROOT), clock.instant());
+        playerId, email.toLowerCase(Locale.ROOT), identityHash, clock.instant());
   }
 
   @Transactional
@@ -157,7 +162,7 @@ public class AuthTransactionService {
    */
   @Transactional
   public LoginCommit commitLogin(
-      UUID playerId, String tokenHash, UUID familyId, Instant expiresAt) {
+      UUID playerId, String identityHash, String tokenHash, UUID familyId, Instant expiresAt) {
     Instant now = clock.instant();
     Player player =
         playerRepository
@@ -166,7 +171,7 @@ public class AuthTransactionService {
 
     if (player.getStatus() != PlayerStatus.ACTIVE
         || selfExclusionRepository.existsActiveForPlayer(
-            playerId, player.getEmail().toLowerCase(Locale.ROOT), now)) {
+            playerId, player.getEmail().toLowerCase(Locale.ROOT), identityHash, now)) {
       return new LoginCommit.Excluded();
     }
 
@@ -218,7 +223,16 @@ public class AuthTransactionService {
       return new RefreshRotationResult.Invalid();
     }
 
-    if (player.getStatus() != PlayerStatus.ACTIVE) {
+    if (player.getStatus() != PlayerStatus.ACTIVE
+        || selfExclusionRepository.existsActiveForPlayer(
+            playerId,
+            player.getEmail().toLowerCase(Locale.ROOT),
+            identityHashService.computeHash(
+                player.getFirstName(),
+                player.getLastName(),
+                player.getDateOfBirth(),
+                player.getPostcode()),
+            now)) {
       return new RefreshRotationResult.PlayerExcluded();
     }
 
