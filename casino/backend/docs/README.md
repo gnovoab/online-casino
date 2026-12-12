@@ -20,7 +20,7 @@ This folder holds one flow/sequence diagram per REST API endpoint, maintained by
 
 ## Conventions
 
-- One Markdown file per endpoint under `docs/flows/`, named `<domain>-<action>.md` (for example, `auth-register.md`, `wallet-deposit.md`).
+- One Markdown file per endpoint under `docs/flows/`, named `<domain>-<action>.md`. `<domain>` is the plural resource segment from the URL, and `<action>` is the action segment that follows it (for example, `auth-register.md` for `POST /v1/auth/register`, `wallets-deposit.md` for `POST /v1/wallets/me/deposits`).
 - Use **Mermaid** (`sequenceDiagram` or `flowchart`) so diagrams render natively in GitHub, IntelliJ, and VS Code.
 - Every diagram must show:
   1. Entry point (`Controller` + validation + security filter)
