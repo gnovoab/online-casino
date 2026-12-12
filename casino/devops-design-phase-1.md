@@ -13,7 +13,7 @@
 - **Dev RS256 Keypair:** Provide a small helper script (`scripts/gen-dev-keys.sh`) that generates a local RSA 2048-bit keypair into a gitignored `.dev-keys/` folder (`private.pem`, `public.pem`). Never commit keys.
 - **Environment Configuration (`.env.example`):** Document all required runtime variables with safe placeholder values:
   - `DB_URL`, `DB_USER`, `DB_PASSWORD`
-  - `JWT_PRIVATE_KEY_PATH`, `JWT_PUBLIC_KEY_PATH`
+  - `JWT_PRIVATE_KEY_PEM`, `JWT_PUBLIC_KEY_PEM`
   - `IDENTITY_HASH_PEPPER`
   - `CORS_ALLOWED_ORIGIN` (e.g., `http://localhost:5173`)
   - `SPRING_PROFILES_ACTIVE=dev` (enables Swagger UI & `/v3/api-docs` locally only)
