@@ -34,7 +34,63 @@ Key architectural rules (enforced by `ArchitectureRulesTest` via ArchUnit):
 - `wallet` must not depend on `player.controller`.
 - `@Transactional` classes must not call external compliance adapters (`..compliance..`).
 - `player` and `wallet` must use the injected `java.time.Clock` bean — never `LocalDate.now()` or `Instant.now()`.
-- Lock ordering for concurrent operations: `players` → `wallets` (`SELECT ... FOR UPDATE`), never reversed.
+- Lock ordering for concurrent operations: `advisory(identity_hash)` → `players` → `wallets` / `refresh_tokens` (`SELECT ... FOR UPDATE`), never reversed.
+
+### Component Overview
+
+```mermaid
+flowchart TB
+    Client([HTTP Client])
+
+    subgraph shared["shared (config, security, web, error)"]
+        Filters["CorrelationIdFilter / RateLimitFilter / JwtAuthenticationFilter"]
+        Security["SecurityConfig & JwtService"]
+        Clock["ClockConfig (UTC Clock) & IdentityHashService"]
+        Errors["GlobalExceptionHandler (RFC 7807)"]
+    end
+
+    subgraph lobby["lobby"]
+        LobbyCtrl["lobby.controller"]
+        LobbySvc["lobby.service"]
+        LobbyCtrl --> LobbySvc
+    end
+
+    subgraph player["player"]
+        PlayerCtrl["player.controller"]
+        PlayerSvc["player.service (orchestrators, non-transactional)"]
+        PlayerTx["player.service (*TransactionService, @Transactional)"]
+        PlayerRepo["player.repository"]
+        Compliance["player.compliance (GamstopPort)"]
+        PlayerCtrl --> PlayerSvc
+        PlayerSvc --> PlayerTx
+        PlayerSvc --> Compliance
+        PlayerTx --> PlayerRepo
+    end
+
+    subgraph wallet["wallet"]
+        WalletCtrl["wallet.controller"]
+        WalletSvc["wallet.service (WalletProvisioningPort, @Transactional)"]
+        WalletRepo["wallet.repository"]
+        WalletCtrl --> WalletSvc
+        WalletSvc --> WalletRepo
+    end
+
+    DB[(PostgreSQL)]
+
+    Client --> Filters
+    Filters --> Security
+    Security --> LobbyCtrl
+    Security --> PlayerCtrl
+    Security --> WalletCtrl
+
+    PlayerTx --> WalletSvc
+    PlayerSvc -. uses .-> Clock
+    PlayerTx -. uses .-> Clock
+    WalletSvc -. uses .-> Clock
+
+    PlayerRepo --> DB
+    WalletRepo --> DB
+```
 
 Full design docs live one level up in `../`:
 - `../architecture-phase-1.md`

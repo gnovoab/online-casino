@@ -46,16 +46,18 @@ sequenceDiagram
 
 ## Phase 1 Endpoint Index
 
+Status verified against `origin/feature/identity-hash-lock-login-check` (Auth endpoints implemented in `AuthController`, `RegistrationService`, `AuthService`) and `origin/main` (`21a40d8`, walking skeleton).
+
 | Endpoint | Flow Diagram | Status |
 | --- | --- | --- |
-| `GET /v1/lobby/games` | `flows/lobby-games.md` | Planned |
-| `POST /v1/auth/register` | `flows/auth-register.md` | Planned |
-| `POST /v1/auth/login` | `flows/auth-login.md` | Planned |
-| `POST /v1/auth/refresh` | `flows/auth-refresh.md` | Planned |
-| `POST /v1/auth/logout` | `flows/auth-logout.md` | Planned |
-| `GET /v1/players/me` | `flows/players-me.md` | Planned |
-| `POST /v1/players/me/self-exclusions` | `flows/players-self-exclusion.md` | Planned |
-| `GET /v1/wallets/me` | `flows/wallets-me.md` | Planned |
-| `POST /v1/wallets/me/deposits` | `flows/wallets-deposit.md` | Planned |
-| `POST /v1/wallets/me/withdrawals` | `flows/wallets-withdrawal.md` | Planned |
-| `GET /v1/wallets/me/transactions` | `flows/wallets-transactions.md` | Planned |
+| `GET /v1/lobby/games` | [`flows/lobby-games.md`](flows/lobby-games.md) | Planned |
+| `POST /v1/auth/register` | [`flows/auth-register.md`](flows/auth-register.md) | Implemented |
+| `POST /v1/auth/login` | [`flows/auth-login.md`](flows/auth-login.md) | Implemented |
+| `POST /v1/auth/refresh` | [`flows/auth-refresh.md`](flows/auth-refresh.md) | Implemented |
+| `POST /v1/auth/logout` | [`flows/auth-logout.md`](flows/auth-logout.md) | Implemented |
+| `GET /v1/players/me` | [`flows/players-me.md`](flows/players-me.md) | Planned |
+| `POST /v1/players/me/self-exclusions` | [`flows/players-self-exclusion.md`](flows/players-self-exclusion.md) | Planned |
+| `GET /v1/wallets/me` | [`flows/wallets-me.md`](flows/wallets-me.md) | Planned |
+| `POST /v1/wallets/me/deposits` | [`flows/wallets-deposit.md`](flows/wallets-deposit.md) | Planned |
+| `POST /v1/wallets/me/withdrawals` | [`flows/wallets-withdrawal.md`](flows/wallets-withdrawal.md) | Planned |
+| `GET /v1/wallets/me/transactions` | [`flows/wallets-transactions.md`](flows/wallets-transactions.md) | Planned |
