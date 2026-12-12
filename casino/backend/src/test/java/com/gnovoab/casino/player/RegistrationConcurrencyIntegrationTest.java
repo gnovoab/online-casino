@@ -20,6 +20,7 @@ import com.gnovoab.casino.player.service.RegistrationService;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
+import com.gnovoab.casino.wallet.service.WalletProvisioningPort;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -81,10 +82,12 @@ class RegistrationConcurrencyIntegrationTest {
   @Autowired private PasswordEncoder passwordEncoder;
   @Autowired private Clock clock;
   @Autowired private GamstopGate gamstopGate;
+  @Autowired private WalletProvisioningGate walletProvisioningGate;
 
   @BeforeEach
   void setUp() {
     gamstopGate.clear();
+    walletProvisioningGate.clear();
     complianceAuditLogRepository.deleteAll();
     selfExclusionRepository.deleteAll();
     refreshTokenRepository.deleteAll();
@@ -95,6 +98,7 @@ class RegistrationConcurrencyIntegrationTest {
   @AfterEach
   void tearDown() {
     gamstopGate.clear();
+    walletProvisioningGate.clear();
   }
 
   @Test
@@ -327,36 +331,40 @@ class RegistrationConcurrencyIntegrationTest {
                         now));
               }));
 
-      assertThat(lockHeld.await(10, TimeUnit.SECONDS)).isTrue();
+      try {
+        assertThat(lockHeld.await(10, TimeUnit.SECONDS)).isTrue();
 
-      Future<Throwable> registrationOutcome =
-          pool.submit(() -> {
-            try {
-              registrationService.register(competingRegistration);
-              return new AssertionError("Expected 403 SELF_EXCLUDED, but registration succeeded");
-            } catch (Throwable t) {
-              return t;
-            }
-          });
+        Future<Throwable> registrationOutcome =
+            pool.submit(() -> {
+              try {
+                registrationService.register(competingRegistration);
+                return new AssertionError("Expected 403 SELF_EXCLUDED, but registration succeeded");
+              } catch (Throwable t) {
+                return t;
+              }
+            });
 
-      // Wait deterministically until PostgreSQL confirms the registration transaction is blocked
-      // waiting on pg_advisory_xact_lock.
-      awaitAdvisoryLockWaiter();
-      assertThat(registrationOutcome.isDone()).isFalse();
+        // Wait deterministically until PostgreSQL confirms the registration transaction is blocked
+        // waiting on pg_advisory_xact_lock.
+        awaitAdvisoryLockWaiter();
+        assertThat(registrationOutcome.isDone()).isFalse();
 
-      // Commit the self-exclusion transaction; the registration now acquires the lock, re-checks
-      // self_exclusions, and aborts without creating a player or wallet.
-      releaseExclusionTx.countDown();
-      exclusionFuture.get(15, TimeUnit.SECONDS);
+        // Commit the self-exclusion transaction; the registration now acquires the lock, re-checks
+        // self_exclusions, and aborts without creating a player or wallet.
+        releaseExclusionTx.countDown();
+        exclusionFuture.get(15, TimeUnit.SECONDS);
 
-      Throwable thrown = registrationOutcome.get(15, TimeUnit.SECONDS);
-      assertThat(thrown)
-          .isInstanceOf(CasinoException.class)
-          .satisfies(ex -> {
-            CasinoException ce = (CasinoException) ex;
-            assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
-            assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
-          });
+        Throwable thrown = registrationOutcome.get(15, TimeUnit.SECONDS);
+        assertThat(thrown)
+            .isInstanceOf(CasinoException.class)
+            .satisfies(ex -> {
+              CasinoException ce = (CasinoException) ex;
+              assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+              assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
+            });
+      } finally {
+        releaseExclusionTx.countDown();
+      }
     }
 
     assertThat(playerRepository.count()).isEqualTo(1);
@@ -365,14 +373,24 @@ class RegistrationConcurrencyIntegrationTest {
 
   @Test
   @DisplayName(
-      "Advisory lock serializes two registrations sharing an identity hash so the second waits"
-          + " until the first commits")
+      "Advisory lock serializes two real registrations sharing an identity hash so the second"
+          + " waits until the first commits")
   void advisoryLockSerializesTwoRegistrationsWithSameIdentityHash() throws Exception {
-    String identityHash =
-        identityHashService.computeHash("Serial", "User", LocalDate.of(1993, 8, 8), "SE1 9SG");
-    CountDownLatch firstLockHeld = new CountDownLatch(1);
+    CountDownLatch firstInsideCommit = new CountDownLatch(1);
     CountDownLatch releaseFirst = new CountDownLatch(1);
 
+    RegisterPlayerRequest firstRegistration =
+        new RegisterPlayerRequest(
+            "Serial",
+            "User",
+            LocalDate.of(1993, 8, 8),
+            "8 Southwark Street",
+            "London",
+            "SE1 9SG",
+            "GB",
+            "serial-first@example.com",
+            "serial_first",
+            "StrongPass123!");
     RegisterPlayerRequest secondRegistration =
         new RegisterPlayerRequest(
             "Serial",
@@ -386,33 +404,42 @@ class RegistrationConcurrencyIntegrationTest {
             "serial_second",
             "StrongPass123!");
 
+    // Pause only the first registration while it holds pg_advisory_xact_lock inside
+    // commitRegistration.
+    walletProvisioningGate.armOnce(() -> {
+      firstInsideCommit.countDown();
+      awaitLatch(releaseFirst);
+    });
+
     try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
-      Future<?> firstTx =
-          pool.submit(() ->
-              transactionTemplate.executeWithoutResult(status -> {
-                identityHashAdvisoryLock.acquireForTransaction(identityHash);
-                firstLockHeld.countDown();
-                awaitLatch(releaseFirst);
-              }));
+      Future<PlayerProfileResponse> firstFuture =
+          pool.submit(() -> registrationService.register(firstRegistration));
 
-      assertThat(firstLockHeld.await(10, TimeUnit.SECONDS)).isTrue();
+      try {
+        assertThat(firstInsideCommit.await(10, TimeUnit.SECONDS)).isTrue();
 
-      Future<PlayerProfileResponse> secondFuture =
-          pool.submit(() -> registrationService.register(secondRegistration));
+        Future<PlayerProfileResponse> secondFuture =
+            pool.submit(() -> registrationService.register(secondRegistration));
 
-      awaitAdvisoryLockWaiter();
-      assertThat(secondFuture.isDone()).isFalse();
+        awaitAdvisoryLockWaiter();
+        assertThat(secondFuture.isDone()).isFalse();
 
-      releaseFirst.countDown();
-      firstTx.get(15, TimeUnit.SECONDS);
+        releaseFirst.countDown();
 
-      PlayerProfileResponse created = secondFuture.get(15, TimeUnit.SECONDS);
-      assertThat(created.email()).isEqualTo("serial-second@example.com");
-      assertThat(created.status()).isEqualTo(PlayerStatus.ACTIVE);
+        PlayerProfileResponse firstCreated = firstFuture.get(15, TimeUnit.SECONDS);
+        PlayerProfileResponse secondCreated = secondFuture.get(15, TimeUnit.SECONDS);
+        assertThat(firstCreated.email()).isEqualTo("serial-first@example.com");
+        assertThat(firstCreated.status()).isEqualTo(PlayerStatus.ACTIVE);
+        assertThat(secondCreated.email()).isEqualTo("serial-second@example.com");
+        assertThat(secondCreated.status()).isEqualTo(PlayerStatus.ACTIVE);
+      } finally {
+        releaseFirst.countDown();
+        walletProvisioningGate.clear();
+      }
     }
 
-    assertThat(playerRepository.count()).isEqualTo(1);
-    assertThat(walletRepository.count()).isEqualTo(1);
+    assertThat(playerRepository.count()).isEqualTo(2);
+    assertThat(walletRepository.count()).isEqualTo(2);
   }
 
   private void awaitAdvisoryLockWaiter() {
@@ -425,7 +452,13 @@ class RegistrationConcurrencyIntegrationTest {
       if (waiters != null && waiters > 0) {
         return;
       }
-      Thread.onSpinWait();
+      try {
+        Thread.sleep(10);
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError(
+            "Interrupted while waiting for PostgreSQL advisory lock waiter", ex);
+      }
     }
     throw new AssertionError("Timed out waiting for PostgreSQL advisory lock waiter in pg_locks");
   }
@@ -462,6 +495,27 @@ class RegistrationConcurrencyIntegrationTest {
     }
   }
 
+  static final class WalletProvisioningGate {
+
+    private final AtomicReference<@org.jspecify.annotations.Nullable Runnable> oneShotHook =
+        new AtomicReference<>();
+
+    void armOnce(Runnable onProvision) {
+      oneShotHook.set(onProvision);
+    }
+
+    void clear() {
+      oneShotHook.set(null);
+    }
+
+    void onProvision() {
+      Runnable current = oneShotHook.getAndSet(null);
+      if (current != null) {
+        current.run();
+      }
+    }
+  }
+
   @TestConfiguration
   static class GamstopGateTestConfig {
 
@@ -471,13 +525,23 @@ class RegistrationConcurrencyIntegrationTest {
     }
 
     @Bean
-    static BeanPostProcessor gamstopPortGateWrapper(GamstopGate gate) {
+    WalletProvisioningGate walletProvisioningGate() {
+      return new WalletProvisioningGate();
+    }
+
+    @Bean
+    static BeanPostProcessor gamstopPortGateWrapper(
+        GamstopGate gate, WalletProvisioningGate walletGate) {
       return new BeanPostProcessor() {
         @Override
         public Object postProcessAfterInitialization(Object bean, String beanName)
             throws BeansException {
           if (bean instanceof GamstopPort delegate && !(bean instanceof GatedGamstopPort)) {
             return new GatedGamstopPort(delegate, gate);
+          }
+          if (bean instanceof WalletProvisioningPort delegate
+              && !(bean instanceof GatedWalletProvisioningPort)) {
+            return new GatedWalletProvisioningPort(delegate, walletGate);
           }
           return bean;
         }
@@ -489,6 +553,16 @@ class RegistrationConcurrencyIntegrationTest {
       public GamstopOutcome check(GamstopCheckRequest request) {
         gate.beforeCheck(request);
         return delegate.check(request);
+      }
+    }
+
+    private record GatedWalletProvisioningPort(
+        WalletProvisioningPort delegate, WalletProvisioningGate gate)
+        implements WalletProvisioningPort {
+      @Override
+      public UUID provisionWallet(UUID playerId) {
+        gate.onProvision();
+        return delegate.provisionWallet(playerId);
       }
     }
   }
