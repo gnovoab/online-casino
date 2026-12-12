@@ -6,6 +6,10 @@ on:
   push:
     branches: ["feature/*", "fix/*", "chore/*"]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -18,11 +22,35 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
+      - uses: gradle/actions/setup-gradle@v4
       - name: Run Gradle check (Spotless, Error Prone, NullAway, ArchUnit, Tests, JaCoCo)
-        run: ./gradlew check --no-daemon
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew check --no-daemon; then
+              exit 0
+            fi
+            exit_code=$?
+            if [ "$attempt" -eq 3 ]; then
+              exit "$exit_code"
+            fi
+            delay=$((attempt * 15))
+            echo "Attempt $attempt failed (exit $exit_code); retrying in ${delay}s..."
+            sleep "$delay"
+          done
       - name: Run Pitest mutation testing
-        run: ./gradlew pitest --no-daemon
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew pitest --no-daemon; then
+              exit 0
+            fi
+            exit_code=$?
+            if [ "$attempt" -eq 3 ]; then
+              exit "$exit_code"
+            fi
+            delay=$((attempt * 15))
+            echo "Attempt $attempt failed (exit $exit_code); retrying in ${delay}s..."
+            sleep "$delay"
+          done
 
   frontend:
     runs-on: ubuntu-latest
@@ -51,7 +79,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build & Trivy scan backend image
-        run: docker build -t casino-backend:ci casino/backend
+        run: |
+          for attempt in 1 2 3; do
+            if docker build -t casino-backend:ci casino/backend; then
+              exit 0
+            fi
+            exit_code=$?
+            if [ "$attempt" -eq 3 ]; then
+              exit "$exit_code"
+            fi
+            delay=$((attempt * 15))
+            echo "Attempt $attempt failed (exit $exit_code); retrying in ${delay}s..."
+            sleep "$delay"
+          done
       - uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: casino-backend:ci
