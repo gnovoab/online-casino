@@ -10,6 +10,7 @@ import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.player.repository.RefreshTokenRepository;
 import com.gnovoab.casino.player.repository.SelfExclusionRepository;
+import com.gnovoab.casino.shared.security.IdentityHashService;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -38,6 +39,7 @@ public class AuthTransactionService {
   private final RefreshTokenRepository refreshTokenRepository;
   private final SelfExclusionRepository selfExclusionRepository;
   private final ComplianceAuditLogRepository complianceAuditLogRepository;
+  private final IdentityHashService identityHashService;
   private final Clock clock;
 
   public AuthTransactionService(
@@ -45,11 +47,13 @@ public class AuthTransactionService {
       RefreshTokenRepository refreshTokenRepository,
       SelfExclusionRepository selfExclusionRepository,
       ComplianceAuditLogRepository complianceAuditLogRepository,
+      IdentityHashService identityHashService,
       Clock clock) {
     this.playerRepository = playerRepository;
     this.refreshTokenRepository = refreshTokenRepository;
     this.selfExclusionRepository = selfExclusionRepository;
     this.complianceAuditLogRepository = complianceAuditLogRepository;
+    this.identityHashService = identityHashService;
     this.clock = clock;
   }
 
@@ -219,7 +223,16 @@ public class AuthTransactionService {
       return new RefreshRotationResult.Invalid();
     }
 
-    if (player.getStatus() != PlayerStatus.ACTIVE) {
+    if (player.getStatus() != PlayerStatus.ACTIVE
+        || selfExclusionRepository.existsActiveForPlayer(
+            playerId,
+            player.getEmail().toLowerCase(Locale.ROOT),
+            identityHashService.computeHash(
+                player.getFirstName(),
+                player.getLastName(),
+                player.getDateOfBirth(),
+                player.getPostcode()),
+            now)) {
       return new RefreshRotationResult.PlayerExcluded();
     }
 

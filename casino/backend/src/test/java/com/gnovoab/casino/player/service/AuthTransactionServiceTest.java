@@ -18,6 +18,7 @@ import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.player.repository.RefreshTokenRepository;
 import com.gnovoab.casino.player.repository.SelfExclusionRepository;
+import com.gnovoab.casino.shared.security.IdentityHashService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -37,6 +38,7 @@ class AuthTransactionServiceTest {
   private RefreshTokenRepository refreshTokenRepository;
   private SelfExclusionRepository selfExclusionRepository;
   private ComplianceAuditLogRepository complianceAuditLogRepository;
+  private IdentityHashService identityHashService;
   private AuthTransactionService txService;
 
   @BeforeEach
@@ -45,6 +47,9 @@ class AuthTransactionServiceTest {
     refreshTokenRepository = mock(RefreshTokenRepository.class);
     selfExclusionRepository = mock(SelfExclusionRepository.class);
     complianceAuditLogRepository = mock(ComplianceAuditLogRepository.class);
+    identityHashService = mock(IdentityHashService.class);
+    when(identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA"))
+        .thenReturn("id-hash");
     Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
     txService =
@@ -53,6 +58,7 @@ class AuthTransactionServiceTest {
             refreshTokenRepository,
             selfExclusionRepository,
             complianceAuditLogRepository,
+            identityHashService,
             clock);
   }
 
@@ -281,6 +287,30 @@ class AuthTransactionServiceTest {
 
     assertThat(result)
         .isInstanceOf(AuthTransactionService.RefreshRotationResult.PlayerExcluded.class);
+  }
+
+  @Test
+  @DisplayName(
+      "rotateRefreshToken returns PlayerExcluded when an active self-exclusion matches"
+          + " identity_hash for an ACTIVE player")
+  void rotateRefreshTokenActiveIdentityHashSelfExclusionReturnsPlayerExcluded() {
+    Player player = samplePlayer(PlayerStatus.ACTIVE);
+    RefreshToken valid = refreshToken(player.getId(), "valid-hash", FIXED_NOW.plusSeconds(3600));
+    when(refreshTokenRepository.findPlayerIdByTokenHash("valid-hash"))
+        .thenReturn(Optional.of(player.getId()));
+    when(playerRepository.findByIdForUpdate(player.getId())).thenReturn(Optional.of(player));
+    when(refreshTokenRepository.findByTokenHash("valid-hash")).thenReturn(Optional.of(valid));
+    when(selfExclusionRepository.existsActiveForPlayer(
+            player.getId(), "player@example.com", "id-hash", FIXED_NOW))
+        .thenReturn(true);
+
+    var result =
+        txService.rotateRefreshToken("valid-hash", "new-hash", FIXED_NOW.plusSeconds(3600));
+
+    assertThat(result)
+        .isInstanceOf(AuthTransactionService.RefreshRotationResult.PlayerExcluded.class);
+    assertThat(valid.isRevoked()).isFalse();
+    verify(refreshTokenRepository, never()).save(any());
   }
 
   @Test

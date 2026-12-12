@@ -351,6 +351,130 @@ class AuthIntegrationTest {
   }
 
   @Test
+  @DisplayName(
+      "AC-LOG-4 & AC-LOG-7: Refresh is blocked with 403 SELF_EXCLUDED when active self-exclusion"
+          + " matches identity_hash under another account")
+  void refreshBlockedByActiveIdentityHashSelfExclusionReturns403() throws Exception {
+    Player excludedHolder =
+        savePlayer(
+            "holder-refresh@example.com",
+            "excluded_holder_refresh",
+            "StrongPass123!",
+            PlayerStatus.SELF_EXCLUDED);
+    savePlayer("alias-refresh@example.com", "alias_refresh", "StrongPass123!", PlayerStatus.ACTIVE);
+
+    // Log in as the ACTIVE alias account before the other account's exclusion is active
+    MvcResult loginResult =
+        mockMvc
+            .perform(
+                post("/v1/auth/login")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"identifier\":\"alias_refresh\",\"password\":\"StrongPass123!\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+    String refreshToken =
+        objectMapper
+            .readTree(loginResult.getResponse().getContentAsString())
+            .get("refreshToken")
+            .asText();
+
+    // Activate self-exclusion on the other account sharing the same identity_hash
+    Instant now = clock.instant();
+    String idHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            excludedHolder.getId(),
+            "holder-refresh@example.com",
+            idHash,
+            "SIX_MONTHS",
+            now.minusSeconds(60),
+            now.plusSeconds(86_400),
+            true,
+            now.minusSeconds(60)));
+
+    mockMvc
+        .perform(
+            post("/v1/auth/refresh")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
+  }
+
+  @Test
+  @DisplayName(
+      "AC-LOG-4 & AC-LOG-7: Refresh succeeds when identity_hash self-exclusion is expired or"
+          + " inactive")
+  void refreshAllowedWhenIdentityHashSelfExclusionIsExpiredOrInactive() throws Exception {
+    Player formerHolder =
+        savePlayer(
+            "former-refresh@example.com",
+            "former_holder_refresh",
+            "StrongPass123!",
+            PlayerStatus.ACTIVE);
+    savePlayer(
+        "active-alias-refresh@example.com",
+        "active_alias_refresh",
+        "StrongPass123!",
+        PlayerStatus.ACTIVE);
+
+    Instant now = clock.instant();
+    String idHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
+
+    // Expired exclusion
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            formerHolder.getId(),
+            "former-refresh@example.com",
+            idHash,
+            "SIX_MONTHS",
+            now.minusSeconds(86_400),
+            now.minusSeconds(60),
+            true,
+            now.minusSeconds(86_400)));
+
+    // Inactive exclusion
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            formerHolder.getId(),
+            "former-refresh@example.com",
+            idHash,
+            "SIX_MONTHS",
+            now.minusSeconds(60),
+            now.plusSeconds(86_400),
+            false,
+            now.minusSeconds(60)));
+
+    MvcResult loginResult =
+        mockMvc
+            .perform(
+                post("/v1/auth/login")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        "{\"identifier\":\"active_alias_refresh\",\"password\":\"StrongPass123!\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+    String refreshToken =
+        objectMapper
+            .readTree(loginResult.getResponse().getContentAsString())
+            .get("refreshToken")
+            .asText();
+
+    mockMvc
+        .perform(
+            post("/v1/auth/refresh")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.accessToken").isNotEmpty());
+  }
+
+  @Test
   @DisplayName("AC-LOG-8: Explicit logout revokes refresh token and returns 204")
   void logoutRevokesRefreshToken() throws Exception {
     savePlayer("logout@example.com", "logout_player", "StrongPass123!", PlayerStatus.ACTIVE);

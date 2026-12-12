@@ -23,8 +23,9 @@ public interface PlayerRepository extends JpaRepository<Player, UUID> {
       @Param("email") String email, @Param("username") String username);
 
   /**
-   * Loads the player under a row lock. Lock order across the auth flows is: players row first, then
-   * refresh_tokens rows.
+   * Loads the player under a row lock. Global lock order across flows is: {@code
+   * advisory(identity_hash)} -&gt; {@code players} -&gt; {@code wallets} / {@code refresh_tokens} /
+   * {@code compliance_audit_logs}.
    */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT p FROM Player p WHERE p.id = :id")
