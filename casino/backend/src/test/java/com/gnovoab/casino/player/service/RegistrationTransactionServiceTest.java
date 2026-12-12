@@ -2,6 +2,7 @@ package com.gnovoab.casino.player.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 @DisplayName("RegistrationTransactionService Unit Tests")
 class RegistrationTransactionServiceTest {
@@ -35,6 +37,7 @@ class RegistrationTransactionServiceTest {
   private SelfExclusionRepository selfExclusionRepository;
   private ComplianceAuditLogRepository complianceAuditLogRepository;
   private WalletProvisioningPort walletProvisioningPort;
+  private IdentityHashAdvisoryLock identityHashAdvisoryLock;
   private RegistrationTransactionService txService;
 
   @BeforeEach
@@ -43,12 +46,14 @@ class RegistrationTransactionServiceTest {
     selfExclusionRepository = mock(SelfExclusionRepository.class);
     complianceAuditLogRepository = mock(ComplianceAuditLogRepository.class);
     walletProvisioningPort = mock(WalletProvisioningPort.class);
+    identityHashAdvisoryLock = mock(IdentityHashAdvisoryLock.class);
     txService =
         new RegistrationTransactionService(
             playerRepository,
             selfExclusionRepository,
             complianceAuditLogRepository,
             walletProvisioningPort,
+            identityHashAdvisoryLock,
             Clock.fixed(FIXED_NOW, ZoneOffset.UTC));
   }
 
@@ -137,11 +142,23 @@ class RegistrationTransactionServiceTest {
     assertThat(created.getFailedLoginAttempts()).isZero();
     assertThat(created.getCreatedAt()).isEqualTo(FIXED_NOW);
 
-    verify(playerRepository).saveAndFlush(created);
-    verify(walletProvisioningPort).provisionWallet(created.getId());
+    InOrder order =
+        inOrder(
+            identityHashAdvisoryLock,
+            selfExclusionRepository,
+            playerRepository,
+            walletProvisioningPort,
+            complianceAuditLogRepository);
+    order.verify(identityHashAdvisoryLock).acquireForTransaction(details.identityHash());
+    order
+        .verify(selfExclusionRepository)
+        .existsActiveByEmailOrIdentityHash(
+            details.emailNormalized(), details.identityHash(), FIXED_NOW);
+    order.verify(playerRepository).saveAndFlush(created);
+    order.verify(walletProvisioningPort).provisionWallet(created.getId());
     ArgumentCaptor<ComplianceAuditLog> auditCaptor =
         ArgumentCaptor.forClass(ComplianceAuditLog.class);
-    verify(complianceAuditLogRepository).save(auditCaptor.capture());
+    order.verify(complianceAuditLogRepository).save(auditCaptor.capture());
     ComplianceAuditLog audit = auditCaptor.getValue();
     assertThat(audit.getId()).isNotNull();
     assertThat(audit.getCorrelationId()).isEqualTo("corr-ok");
@@ -164,6 +181,12 @@ class RegistrationTransactionServiceTest {
 
     assertThat(commit)
         .isInstanceOf(RegistrationTransactionService.RegistrationCommit.Excluded.class);
+    InOrder order = inOrder(identityHashAdvisoryLock, selfExclusionRepository);
+    order.verify(identityHashAdvisoryLock).acquireForTransaction(details.identityHash());
+    order
+        .verify(selfExclusionRepository)
+        .existsActiveByEmailOrIdentityHash(
+            details.emailNormalized(), details.identityHash(), FIXED_NOW);
     verify(playerRepository, never()).saveAndFlush(any());
     verify(walletProvisioningPort, never()).provisionWallet(any());
     ArgumentCaptor<ComplianceAuditLog> auditCaptor =

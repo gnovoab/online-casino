@@ -13,10 +13,12 @@ public interface SelfExclusionRepository extends JpaRepository<SelfExclusion, UU
       "SELECT COUNT(se) > 0 FROM SelfExclusion se "
           + "WHERE se.active = TRUE "
           + "AND (se.expiresAt IS NULL OR se.expiresAt > :now) "
-          + "AND (se.playerId = :playerId OR se.emailNormalized = :emailNormalized)")
+          + "AND (se.playerId = :playerId OR se.emailNormalized = :emailNormalized "
+          + "OR se.identityHash = :identityHash)")
   boolean existsActiveForPlayer(
       @Param("playerId") UUID playerId,
       @Param("emailNormalized") String emailNormalized,
+      @Param("identityHash") String identityHash,
       @Param("now") Instant now);
 
   @Query(

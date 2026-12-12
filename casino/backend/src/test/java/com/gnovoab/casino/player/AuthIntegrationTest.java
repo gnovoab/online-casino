@@ -16,6 +16,7 @@ import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.player.repository.RefreshTokenRepository;
 import com.gnovoab.casino.player.repository.SelfExclusionRepository;
+import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.web.RateLimitFilter;
 import java.time.Clock;
 import java.time.Instant;
@@ -54,6 +55,7 @@ class AuthIntegrationTest {
   @Autowired private RefreshTokenRepository refreshTokenRepository;
   @Autowired private SelfExclusionRepository selfExclusionRepository;
   @Autowired private ComplianceAuditLogRepository complianceAuditLogRepository;
+  @Autowired private IdentityHashService identityHashService;
   @Autowired private PasswordEncoder passwordEncoder;
   @Autowired private Clock clock;
   @Autowired private RateLimitFilter rateLimitFilter;
@@ -175,6 +177,89 @@ class AuthIntegrationTest {
                 .content("{\"identifier\":\"se_player\",\"password\":\"StrongPass123!\"}"))
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
+  }
+
+  @Test
+  @DisplayName(
+      "AC-LOG-4: Login is blocked with 403 SELF_EXCLUDED when active self-exclusion matches"
+          + " identity_hash under a different account")
+  void loginBlockedByActiveIdentityHashSelfExclusionReturns403() throws Exception {
+    Player excludedHolder =
+        savePlayer(
+            "holder@example.com", "excluded_holder", "StrongPass123!", PlayerStatus.SELF_EXCLUDED);
+    Player secondAccount =
+        savePlayer(
+            "second-alias@example.com", "second_alias", "StrongPass123!", PlayerStatus.ACTIVE);
+    Instant now = clock.instant();
+    String idHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            excludedHolder.getId(),
+            "holder@example.com",
+            idHash,
+            "SIX_MONTHS",
+            now.minusSeconds(60),
+            now.plusSeconds(86_400),
+            true,
+            now.minusSeconds(60)));
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"second_alias\",\"password\":\"StrongPass123!\"}"))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
+
+    assertThat(refreshTokenRepository.findAllByPlayerId(secondAccount.getId())).isEmpty();
+    assertThat(complianceAuditLogRepository.findAll()).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("AC-LOG-4: Expired or inactive identity_hash self-exclusion does not block login")
+  void loginAllowedWhenIdentityHashSelfExclusionIsExpiredOrInactive() throws Exception {
+    Player formerHolder =
+        savePlayer("former@example.com", "former_holder", "StrongPass123!", PlayerStatus.ACTIVE);
+    savePlayer("active-alias@example.com", "active_alias", "StrongPass123!", PlayerStatus.ACTIVE);
+    Instant now = clock.instant();
+    String idHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
+
+    // Expired exclusion (active = true, expiresAt in the past)
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            formerHolder.getId(),
+            "former@example.com",
+            idHash,
+            "SIX_MONTHS",
+            now.minusSeconds(86_400),
+            now.minusSeconds(60),
+            true,
+            now.minusSeconds(86_400)));
+
+    // Inactive exclusion (active = false, future expiresAt)
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            formerHolder.getId(),
+            "former@example.com",
+            idHash,
+            "SIX_MONTHS",
+            now.minusSeconds(60),
+            now.plusSeconds(86_400),
+            false,
+            now.minusSeconds(60)));
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"active_alias\",\"password\":\"StrongPass123!\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.accessToken").isNotEmpty());
   }
 
   @Test

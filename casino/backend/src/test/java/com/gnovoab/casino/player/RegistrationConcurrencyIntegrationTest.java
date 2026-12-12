@@ -1,6 +1,7 @@
 package com.gnovoab.casino.player;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.casino.player.compliance.GamstopCheckRequest;
 import com.gnovoab.casino.player.compliance.GamstopOutcome;
@@ -14,6 +15,7 @@ import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.player.repository.RefreshTokenRepository;
 import com.gnovoab.casino.player.repository.SelfExclusionRepository;
+import com.gnovoab.casino.player.service.IdentityHashAdvisoryLock;
 import com.gnovoab.casino.player.service.RegistrationService;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashService;
@@ -47,8 +49,11 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -64,6 +69,9 @@ class RegistrationConcurrencyIntegrationTest {
   static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
 
   @Autowired private RegistrationService registrationService;
+  @Autowired private IdentityHashAdvisoryLock identityHashAdvisoryLock;
+  @Autowired private TransactionTemplate transactionTemplate;
+  @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private PlayerRepository playerRepository;
   @Autowired private WalletRepository walletRepository;
   @Autowired private RefreshTokenRepository refreshTokenRepository;
@@ -247,6 +255,190 @@ class RegistrationConcurrencyIntegrationTest {
 
     assertThat(playerRepository.count()).isEqualTo(1);
     assertThat(walletRepository.count()).isZero();
+  }
+
+  @Test
+  @DisplayName(
+      "Advisory lock requires an active DB transaction (Propagation.MANDATORY) so it always"
+          + " releases on commit or rollback")
+  void advisoryLockOutsideTransactionThrowsIllegalTransactionState() {
+    assertThatThrownBy(() -> identityHashAdvisoryLock.acquireForTransaction("some-identity-hash"))
+        .isInstanceOf(IllegalTransactionStateException.class);
+  }
+
+  @Test
+  @DisplayName(
+      "Advisory lock serializes registration behind a concurrent self-exclusion transaction for the"
+          + " same identity hash")
+  void advisoryLockSerializesRegistrationBehindConcurrentSelfExclusion() throws Exception {
+    Instant now = clock.instant();
+    Player holder =
+        playerRepository.save(
+            new Player(
+                UUID.randomUUID(),
+                "Lock",
+                "Race",
+                LocalDate.of(1991, 4, 4),
+                "4 Fleet Street",
+                "London",
+                "EC1A 1BB",
+                "GB",
+                "lock-holder@example.com",
+                "lock_holder",
+                Objects.requireNonNull(passwordEncoder.encode("StrongPass123!")),
+                PlayerStatus.ACTIVE,
+                now.minusSeconds(3600)));
+
+    String identityHash =
+        identityHashService.computeHash("Lock", "Race", LocalDate.of(1991, 4, 4), "EC1A 1BB");
+    CountDownLatch lockHeld = new CountDownLatch(1);
+    CountDownLatch releaseExclusionTx = new CountDownLatch(1);
+
+    RegisterPlayerRequest competingRegistration =
+        new RegisterPlayerRequest(
+            "Lock",
+            "Race",
+            LocalDate.of(1991, 4, 4),
+            "4 Fleet Street",
+            "London",
+            "EC1A 1BB",
+            "GB",
+            "lock-competing@example.com",
+            "lock_competing",
+            "StrongPass123!");
+
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      Future<?> exclusionFuture =
+          pool.submit(() ->
+              transactionTemplate.executeWithoutResult(status -> {
+                identityHashAdvisoryLock.acquireForTransaction(identityHash);
+                lockHeld.countDown();
+                awaitLatch(releaseExclusionTx);
+                selfExclusionRepository.saveAndFlush(
+                    new SelfExclusion(
+                        UUID.randomUUID(),
+                        holder.getId(),
+                        "lock-holder@example.com",
+                        identityHash,
+                        "SIX_MONTHS",
+                        now,
+                        now.plusSeconds(86_400),
+                        true,
+                        now));
+              }));
+
+      assertThat(lockHeld.await(10, TimeUnit.SECONDS)).isTrue();
+
+      Future<Throwable> registrationOutcome =
+          pool.submit(() -> {
+            try {
+              registrationService.register(competingRegistration);
+              return new AssertionError("Expected 403 SELF_EXCLUDED, but registration succeeded");
+            } catch (Throwable t) {
+              return t;
+            }
+          });
+
+      // Wait deterministically until PostgreSQL confirms the registration transaction is blocked
+      // waiting on pg_advisory_xact_lock.
+      awaitAdvisoryLockWaiter();
+      assertThat(registrationOutcome.isDone()).isFalse();
+
+      // Commit the self-exclusion transaction; the registration now acquires the lock, re-checks
+      // self_exclusions, and aborts without creating a player or wallet.
+      releaseExclusionTx.countDown();
+      exclusionFuture.get(15, TimeUnit.SECONDS);
+
+      Throwable thrown = registrationOutcome.get(15, TimeUnit.SECONDS);
+      assertThat(thrown)
+          .isInstanceOf(CasinoException.class)
+          .satisfies(ex -> {
+            CasinoException ce = (CasinoException) ex;
+            assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
+          });
+    }
+
+    assertThat(playerRepository.count()).isEqualTo(1);
+    assertThat(walletRepository.count()).isZero();
+  }
+
+  @Test
+  @DisplayName(
+      "Advisory lock serializes two registrations sharing an identity hash so the second waits"
+          + " until the first commits")
+  void advisoryLockSerializesTwoRegistrationsWithSameIdentityHash() throws Exception {
+    String identityHash =
+        identityHashService.computeHash("Serial", "User", LocalDate.of(1993, 8, 8), "SE1 9SG");
+    CountDownLatch firstLockHeld = new CountDownLatch(1);
+    CountDownLatch releaseFirst = new CountDownLatch(1);
+
+    RegisterPlayerRequest secondRegistration =
+        new RegisterPlayerRequest(
+            "Serial",
+            "User",
+            LocalDate.of(1993, 8, 8),
+            "8 Southwark Street",
+            "London",
+            "SE1 9SG",
+            "GB",
+            "serial-second@example.com",
+            "serial_second",
+            "StrongPass123!");
+
+    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+      Future<?> firstTx =
+          pool.submit(() ->
+              transactionTemplate.executeWithoutResult(status -> {
+                identityHashAdvisoryLock.acquireForTransaction(identityHash);
+                firstLockHeld.countDown();
+                awaitLatch(releaseFirst);
+              }));
+
+      assertThat(firstLockHeld.await(10, TimeUnit.SECONDS)).isTrue();
+
+      Future<PlayerProfileResponse> secondFuture =
+          pool.submit(() -> registrationService.register(secondRegistration));
+
+      awaitAdvisoryLockWaiter();
+      assertThat(secondFuture.isDone()).isFalse();
+
+      releaseFirst.countDown();
+      firstTx.get(15, TimeUnit.SECONDS);
+
+      PlayerProfileResponse created = secondFuture.get(15, TimeUnit.SECONDS);
+      assertThat(created.email()).isEqualTo("serial-second@example.com");
+      assertThat(created.status()).isEqualTo(PlayerStatus.ACTIVE);
+    }
+
+    assertThat(playerRepository.count()).isEqualTo(1);
+    assertThat(walletRepository.count()).isEqualTo(1);
+  }
+
+  private void awaitAdvisoryLockWaiter() {
+    long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (System.nanoTime() < deadlineNanos) {
+      Integer waiters =
+          jdbcTemplate.queryForObject(
+              "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+              Integer.class);
+      if (waiters != null && waiters > 0) {
+        return;
+      }
+      Thread.onSpinWait();
+    }
+    throw new AssertionError("Timed out waiting for PostgreSQL advisory lock waiter in pg_locks");
+  }
+
+  private static void awaitLatch(CountDownLatch latch) {
+    try {
+      if (!latch.await(10, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("Timed out waiting for latch release");
+      }
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while waiting for latch", ex);
+    }
   }
 
   static final class GamstopGate {

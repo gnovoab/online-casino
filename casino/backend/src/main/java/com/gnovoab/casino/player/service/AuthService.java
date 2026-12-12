@@ -11,6 +11,7 @@ import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.domain.RefreshTokenRequest;
 import com.gnovoab.casino.shared.error.CasinoException;
+import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.security.JwtService;
 import com.gnovoab.casino.shared.web.CorrelationIdFilter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -35,6 +36,7 @@ public class AuthService {
 
   private final AuthTransactionService txService;
   private final GamstopPort gamstopPort;
+  private final IdentityHashService identityHashService;
   private final PasswordEncoder passwordEncoder;
   private final JwtService jwtService;
   private final TokenHashService tokenHashService;
@@ -45,6 +47,7 @@ public class AuthService {
   public AuthService(
       AuthTransactionService txService,
       GamstopPort gamstopPort,
+      IdentityHashService identityHashService,
       PasswordEncoder passwordEncoder,
       JwtService jwtService,
       TokenHashService tokenHashService,
@@ -52,6 +55,7 @@ public class AuthService {
       MeterRegistry meterRegistry) {
     this.txService = txService;
     this.gamstopPort = gamstopPort;
+    this.identityHashService = identityHashService;
     this.passwordEncoder = passwordEncoder;
     this.jwtService = jwtService;
     this.tokenHashService = tokenHashService;
@@ -103,8 +107,15 @@ public class AuthService {
     txService.clearFailedLogins(player.getId());
 
     String correlationId = currentCorrelationId();
+    String identityHash =
+        identityHashService.computeHash(
+            player.getFirstName(),
+            player.getLastName(),
+            player.getDateOfBirth(),
+            player.getPostcode());
     if (player.getStatus() == PlayerStatus.SELF_EXCLUDED
-        || txService.hasActiveInternalSelfExclusion(player.getId(), player.getEmail())) {
+        || txService.hasActiveInternalSelfExclusion(
+            player.getId(), player.getEmail(), identityHash)) {
       txService.recordComplianceAudit(
           correlationId,
           ComplianceCheckType.INTERNAL_SELF_EXCLUSION,
@@ -161,7 +172,7 @@ public class AuthService {
     // Re-checks status and self-exclusion under the player lock (C4).
     AuthTransactionService.LoginCommit commit =
         txService.commitLogin(
-            player.getId(), refreshTokenHash, UUID.randomUUID(), refreshExpiresAt);
+            player.getId(), identityHash, refreshTokenHash, UUID.randomUUID(), refreshExpiresAt);
 
     if (commit instanceof AuthTransactionService.LoginCommit.Issued issued) {
       String accessToken = jwtService.issueAccessToken(player.getId(), player.getUsername());
