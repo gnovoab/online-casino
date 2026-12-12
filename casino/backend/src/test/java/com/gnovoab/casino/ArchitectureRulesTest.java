@@ -29,7 +29,6 @@ class ArchitectureRulesTest {
         .should()
         .dependOnClassesThat()
         .resideInAPackage("..repository..")
-        .allowEmptyShould(true)
         .check(CLASSES);
   }
 
@@ -42,7 +41,6 @@ class ArchitectureRulesTest {
         .should()
         .dependOnClassesThat()
         .resideInAPackage("..player.controller..")
-        .allowEmptyShould(true)
         .check(CLASSES);
   }
 
@@ -55,7 +53,6 @@ class ArchitectureRulesTest {
         .should()
         .dependOnClassesThat()
         .resideInAPackage("..compliance..")
-        .allowEmptyShould(true)
         .check(CLASSES);
   }
 
@@ -69,7 +66,6 @@ class ArchitectureRulesTest {
         .callMethod(LocalDate.class, "now")
         .orShould()
         .callMethod(Instant.class, "now")
-        .allowEmptyShould(true)
         .check(CLASSES);
   }
 }
