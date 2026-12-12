@@ -18,4 +18,14 @@ public interface SelfExclusionRepository extends JpaRepository<SelfExclusion, UU
       @Param("playerId") UUID playerId,
       @Param("emailNormalized") String emailNormalized,
       @Param("now") Instant now);
+
+  @Query(
+      "SELECT COUNT(se) > 0 FROM SelfExclusion se "
+          + "WHERE se.active = TRUE "
+          + "AND (se.expiresAt IS NULL OR se.expiresAt > :now) "
+          + "AND (se.emailNormalized = :emailNormalized OR se.identityHash = :identityHash)")
+  boolean existsActiveByEmailOrIdentityHash(
+      @Param("emailNormalized") String emailNormalized,
+      @Param("identityHash") String identityHash,
+      @Param("now") Instant now);
 }

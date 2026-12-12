@@ -57,9 +57,13 @@ casino:
       private-key-pem: ${JWT_PRIVATE_KEY_PEM:}
       public-key-pem: ${JWT_PUBLIC_KEY_PEM:}
       allow-ephemeral-keys: false
+    identity-hash:
+      pepper: ${IDENTITY_HASH_PEPPER:}
+      allow-dev-default: false
   rate-limit:
     enabled: true
     login-per-minute: 5
+    register-per-minute: 5
     window-seconds: 60
 
 resilience4j:

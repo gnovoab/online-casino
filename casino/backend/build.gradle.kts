@@ -125,10 +125,8 @@ tasks.check {
 pitest {
     junit5PluginVersion.set("1.2.1")
     targetClasses.set(listOf("com.gnovoab.casino.player.*", "com.gnovoab.casino.wallet.*"))
+    excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
     mutationThreshold.set(80)
-    // Walking skeleton: player.* and wallet.* are not implemented yet (Slice 1.2).
-    // Remove this line once those packages contain production code so the gate is enforced.
-    failWhenNoMutations.set(false)
     outputFormats.set(listOf("HTML", "XML"))
 }
 

@@ -45,6 +45,7 @@ class AuthServiceTest {
   private PasswordEncoder passwordEncoder;
   private JwtService jwtService;
   private TokenHashService tokenHashService;
+  private SimpleMeterRegistry meterRegistry;
   private AuthService authService;
 
   @BeforeEach
@@ -54,6 +55,7 @@ class AuthServiceTest {
     passwordEncoder = spy(new BCryptPasswordEncoder(4));
     jwtService = mock(JwtService.class);
     tokenHashService = new TokenHashService();
+    meterRegistry = new SimpleMeterRegistry();
     Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
     when(jwtService.accessTokenTtlSeconds()).thenReturn(900L);
@@ -72,7 +74,7 @@ class AuthServiceTest {
             jwtService,
             tokenHashService,
             clock,
-            new SimpleMeterRegistry());
+            meterRegistry);
   }
 
   @Test
@@ -96,6 +98,8 @@ class AuthServiceTest {
     assertThat(response.expiresInSeconds()).isEqualTo(900L);
     assertThat(response.refreshToken()).startsWith("rt_");
     assertThat(response.lastLoginAt()).isEqualTo(previousLogin);
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "success").count())
+        .isEqualTo(1.0);
     verify(txService).clearFailedLogins(player.getId());
     verify(txService)
         .recordComplianceAudit(
@@ -117,6 +121,8 @@ class AuthServiceTest {
         authService.login(new LoginRequest("prev@example.com", "StrongPass123!"));
 
     assertThat(response.accessToken()).isEqualTo("jwt-prev");
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "success").count())
+        .isEqualTo(1.0);
     verify(txService)
         .recordComplianceAudit(
             any(),
@@ -137,6 +143,8 @@ class AuthServiceTest {
           assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
           assertThat(ce.getErrorCode()).isEqualTo("INVALID_CREDENTIALS");
         });
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "invalid_credentials").count())
+        .isEqualTo(1.0);
   }
 
   @Test
@@ -158,6 +166,8 @@ class AuthServiceTest {
           assertThat(ce.getRetryAfterSeconds()).isEqualTo(600L);
         });
 
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "account_locked").count())
+        .isEqualTo(1.0);
     // H3: dummy BCrypt runs on locked path; stored password hash is never tested while locked.
     verify(passwordEncoder).matches(eq("StrongPass123!"), any());
     verify(passwordEncoder, never()).matches(any(), eq(player.getPasswordHash()));
@@ -177,6 +187,8 @@ class AuthServiceTest {
           assertThat(ce.getErrorCode()).isEqualTo("INVALID_CREDENTIALS");
         });
 
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "invalid_credentials").count())
+        .isEqualTo(1.0);
     verify(txService).reserveLoginAttempt(eq(player.getId()), any());
     verify(txService, never()).clearFailedLogins(any());
   }
@@ -199,6 +211,8 @@ class AuthServiceTest {
           assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
         });
 
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "self_excluded").count())
+        .isEqualTo(1.0);
     verify(jwtService, never()).issueAccessToken(any(), any());
   }
 
@@ -216,6 +230,8 @@ class AuthServiceTest {
           assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
           assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
         });
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "self_excluded").count())
+        .isEqualTo(1.0);
   }
 
   @Test
@@ -233,6 +249,8 @@ class AuthServiceTest {
           assertThat(ce.getErrorCode()).isEqualTo("GAMSTOP_EXCLUDED");
         });
 
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "gamstop_excluded").count())
+        .isEqualTo(1.0);
     verify(txService)
         .transitionToSelfExcludedAndRevokeTokens(
             eq(player.getId()),
@@ -255,6 +273,9 @@ class AuthServiceTest {
           assertThat(ce.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
           assertThat(ce.getErrorCode()).isEqualTo("COMPLIANCE_CHECK_UNAVAILABLE");
         });
+    assertThat(
+            meterRegistry.counter("auth.login.total", "outcome", "compliance_unavailable").count())
+        .isEqualTo(1.0);
   }
 
   @Test
@@ -272,6 +293,8 @@ class AuthServiceTest {
 
     assertThat(response.accessToken()).isEqualTo("new-jwt");
     assertThat(response.refreshToken()).startsWith("rt_");
+    assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "success").count())
+        .isEqualTo(1.0);
   }
 
   @Test
@@ -286,6 +309,8 @@ class AuthServiceTest {
         .isInstanceOf(CasinoException.class)
         .satisfies(ex ->
             assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+    assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "reuse_detected").count())
+        .isEqualTo(1.0);
   }
 
   @Test
@@ -299,6 +324,23 @@ class AuthServiceTest {
         .isInstanceOf(CasinoException.class)
         .satisfies(
             ex -> assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+    assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "self_excluded").count())
+        .isEqualTo(1.0);
+  }
+
+  @Test
+  @DisplayName("refresh rejects invalid token with 401 INVALID_REFRESH_TOKEN")
+  void refreshInvalidTokenThrowsUnauthorized() {
+    when(txService.rotateRefreshToken(any(), any(), any()))
+        .thenReturn(new AuthTransactionService.RefreshRotationResult.Invalid());
+
+    assertThatThrownBy(() ->
+            authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex ->
+            assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+    assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "invalid").count())
+        .isEqualTo(1.0);
   }
 
   @Test
@@ -310,6 +352,8 @@ class AuthServiceTest {
     authService.logout(playerId, new RefreshTokenRequest(rawToken));
 
     verify(txService).revokeRefreshToken(playerId, tokenHashService.sha256Hex(rawToken));
+    assertThat(meterRegistry.counter("auth.logout.total", "outcome", "success").count())
+        .isEqualTo(1.0);
   }
 
   private Player activePlayer(String email, String username, String rawPassword) {
