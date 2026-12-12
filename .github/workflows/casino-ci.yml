@@ -94,7 +94,7 @@ jobs:
             echo "Attempt $attempt failed (exit $exit_code); retrying in ${delay}s..."
             sleep "$delay"
           done
-      - uses: aquasecurity/trivy-action@v0.33.1
+      - uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: casino-backend:ci
           severity: CRITICAL,HIGH
