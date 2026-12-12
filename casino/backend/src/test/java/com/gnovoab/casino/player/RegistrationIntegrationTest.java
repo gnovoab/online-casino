@@ -316,6 +316,116 @@ class RegistrationIntegrationTest {
   }
 
   @Test
+  @DisplayName("AC-REG-5: Permanent self-exclusion (expiresAt = null) blocks registration with 403")
+  void registerPermanentSelfExclusionReturns403() throws Exception {
+    Instant now = clock.instant();
+    Player excludedPlayer =
+        playerRepository.save(
+            new Player(
+                UUID.randomUUID(),
+                "Pat",
+                "Permanent",
+                LocalDate.of(1985, 7, 10),
+                "5 Park Lane",
+                "London",
+                "W1K 1BE",
+                "GB",
+                "perm-se@example.com",
+                "perm_excluded",
+                java.util.Objects.requireNonNull(passwordEncoder.encode("StrongPass123!")),
+                PlayerStatus.SELF_EXCLUDED,
+                now.minusSeconds(3600)));
+
+    String idHash =
+        identityHashService.computeHash("Pat", "Permanent", LocalDate.of(1985, 7, 10), "W1K 1BE");
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            excludedPlayer.getId(),
+            "perm-se@example.com",
+            idHash,
+            "PERMANENT",
+            now.minusSeconds(300),
+            null,
+            true,
+            now.minusSeconds(300)));
+
+    mockMvc
+        .perform(
+            post("/v1/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    registrationJson(
+                        "Pat",
+                        "Permanent",
+                        "1985-07-10",
+                        "W1K 1BE",
+                        "perm-retry@example.com",
+                        "perm_retry",
+                        "StrongPass123!")))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
+
+    assertThat(playerRepository.count()).isEqualTo(1);
+    assertThat(walletRepository.count()).isZero();
+  }
+
+  @Test
+  @DisplayName("AC-REG-5: Expired self-exclusion (expiresAt <= now) allows registration with 201")
+  void registerExpiredSelfExclusionReturns201() throws Exception {
+    Instant now = clock.instant();
+    Player formerExcluded =
+        playerRepository.save(
+            new Player(
+                UUID.randomUUID(),
+                "Erin",
+                "Expired",
+                LocalDate.of(1991, 4, 2),
+                "9 Baker Street",
+                "London",
+                "NW1 6XE",
+                "GB",
+                "erin-old@example.com",
+                "erin_old",
+                java.util.Objects.requireNonNull(passwordEncoder.encode("StrongPass123!")),
+                PlayerStatus.ACTIVE,
+                now.minusSeconds(86_400)));
+
+    String idHash =
+        identityHashService.computeHash("Erin", "Expired", LocalDate.of(1991, 4, 2), "NW1 6XE");
+    selfExclusionRepository.save(
+        new SelfExclusion(
+            UUID.randomUUID(),
+            formerExcluded.getId(),
+            "erin-old@example.com",
+            idHash,
+            "SIX_MONTHS",
+            now.minusSeconds(86_400),
+            now.minusSeconds(60),
+            true,
+            now.minusSeconds(86_400)));
+
+    mockMvc
+        .perform(
+            post("/v1/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    registrationJson(
+                        "Erin",
+                        "Expired",
+                        "1991-04-02",
+                        "NW1 6XE",
+                        "erin-new@example.com",
+                        "erin_new",
+                        "StrongPass123!")))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status").value("ACTIVE"));
+
+    assertThat(playerRepository.count()).isEqualTo(2);
+    assertThat(walletRepository.count()).isEqualTo(1);
+  }
+
+  @Test
   @DisplayName(
       "AC-REG-6: GAMSTOP EXCLUDED blocks registration with 403 and creates no player/wallet")
   void registerGamstopExcludedReturns403() throws Exception {
@@ -435,6 +545,27 @@ class RegistrationIntegrationTest {
         .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
         .andExpect(jsonPath("$.fieldErrors").isArray())
         .andExpect(jsonPath("$.fieldErrors.length()").value(org.hamcrest.Matchers.greaterThan(4)));
+  }
+
+  @Test
+  @DisplayName("AC-REG-9: Whitespace-padded postcode with trimmed length < 2 returns 400")
+  void registerWhitespacePaddedShortPostcodeReturns400() throws Exception {
+    mockMvc
+        .perform(
+            post("/v1/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    registrationJson(
+                        "Jane",
+                        "Doe",
+                        "1992-05-14",
+                        " A ",
+                        "short-pc@example.com",
+                        "short_pc",
+                        "StrongPass123!")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+        .andExpect(jsonPath("$.fieldErrors[0].field").value("postcode"));
   }
 
   @Test

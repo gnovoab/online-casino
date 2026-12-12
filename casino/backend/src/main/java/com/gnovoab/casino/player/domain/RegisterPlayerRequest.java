@@ -39,6 +39,9 @@ public record RegisterPlayerRequest(
     @Schema(description = "Postal code", example = "SW1A 2AA", minLength = 2, maxLength = 16)
         @NotBlank
         @Size(min = 2, max = 16)
+        @Pattern(
+            regexp = "^\\s*\\S.*\\S\\s*$",
+            message = "must contain at least 2 non-whitespace characters")
         String postcode,
     @Schema(
             description = "ISO 3166-1 alpha-2 country code",

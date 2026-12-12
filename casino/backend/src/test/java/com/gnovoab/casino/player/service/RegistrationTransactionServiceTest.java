@@ -53,8 +53,8 @@ class RegistrationTransactionServiceTest {
   }
 
   @Test
-  @DisplayName("existsByEmailOrUsername delegates to PlayerRepository")
-  void existsByEmailOrUsernameDelegates() {
+  @DisplayName("existsByEmailOrUsername returns true when repository finds a match")
+  void existsByEmailOrUsernameReturnsTrue() {
     when(playerRepository.existsByEmailOrUsernameIgnoreCase("a@example.com", "user_a"))
         .thenReturn(true);
 
@@ -62,13 +62,32 @@ class RegistrationTransactionServiceTest {
   }
 
   @Test
-  @DisplayName("hasActiveInternalSelfExclusion delegates with Clock instant")
-  void hasActiveInternalSelfExclusionDelegates() {
+  @DisplayName("existsByEmailOrUsername returns false when repository finds no match")
+  void existsByEmailOrUsernameReturnsFalse() {
+    when(playerRepository.existsByEmailOrUsernameIgnoreCase("b@example.com", "user_b"))
+        .thenReturn(false);
+
+    assertThat(txService.existsByEmailOrUsername("b@example.com", "user_b")).isFalse();
+  }
+
+  @Test
+  @DisplayName("hasActiveInternalSelfExclusion returns true when active exclusion matches")
+  void hasActiveInternalSelfExclusionReturnsTrue() {
     when(selfExclusionRepository.existsActiveByEmailOrIdentityHash(
             "a@example.com", "hash123", FIXED_NOW))
         .thenReturn(true);
 
     assertThat(txService.hasActiveInternalSelfExclusion("a@example.com", "hash123")).isTrue();
+  }
+
+  @Test
+  @DisplayName("hasActiveInternalSelfExclusion returns false when no active exclusion matches")
+  void hasActiveInternalSelfExclusionReturnsFalse() {
+    when(selfExclusionRepository.existsActiveByEmailOrIdentityHash(
+            "b@example.com", "hash456", FIXED_NOW))
+        .thenReturn(false);
+
+    assertThat(txService.hasActiveInternalSelfExclusion("b@example.com", "hash456")).isFalse();
   }
 
   @Test
@@ -80,6 +99,7 @@ class RegistrationTransactionServiceTest {
     ArgumentCaptor<ComplianceAuditLog> captor = ArgumentCaptor.forClass(ComplianceAuditLog.class);
     verify(complianceAuditLogRepository).save(captor.capture());
     ComplianceAuditLog saved = captor.getValue();
+    assertThat(saved.getId()).isNotNull();
     assertThat(saved.getCorrelationId()).isEqualTo("corr-1");
     assertThat(saved.getCheckType()).isEqualTo(ComplianceCheckType.GAMSTOP);
     assertThat(saved.getOutcome()).isEqualTo(ComplianceOutcome.EXCLUDED);
@@ -102,9 +122,19 @@ class RegistrationTransactionServiceTest {
     assertThat(commit)
         .isInstanceOf(RegistrationTransactionService.RegistrationCommit.Created.class);
     Player created = ((RegistrationTransactionService.RegistrationCommit.Created) commit).player();
-    assertThat(created.getStatus()).isEqualTo(PlayerStatus.ACTIVE);
+    assertThat(created.getId()).isNotNull();
+    assertThat(created.getFirstName()).isEqualTo("Jane");
+    assertThat(created.getLastName()).isEqualTo("Doe");
+    assertThat(created.getDateOfBirth()).isEqualTo(LocalDate.of(1992, 5, 14));
+    assertThat(created.getAddressLine1()).isEqualTo("10 Downing Street");
+    assertThat(created.getCity()).isEqualTo("London");
+    assertThat(created.getPostcode()).isEqualTo("SW1A 2AA");
+    assertThat(created.getCountry()).isEqualTo("GB");
     assertThat(created.getEmail()).isEqualTo("jane@example.com");
     assertThat(created.getUsername()).isEqualTo("jane_doe");
+    assertThat(created.getPasswordHash()).isEqualTo("hashed-pw");
+    assertThat(created.getStatus()).isEqualTo(PlayerStatus.ACTIVE);
+    assertThat(created.getFailedLoginAttempts()).isZero();
     assertThat(created.getCreatedAt()).isEqualTo(FIXED_NOW);
 
     verify(playerRepository).saveAndFlush(created);
@@ -112,8 +142,13 @@ class RegistrationTransactionServiceTest {
     ArgumentCaptor<ComplianceAuditLog> auditCaptor =
         ArgumentCaptor.forClass(ComplianceAuditLog.class);
     verify(complianceAuditLogRepository).save(auditCaptor.capture());
-    assertThat(auditCaptor.getValue().getPlayerId()).isEqualTo(created.getId());
-    assertThat(auditCaptor.getValue().getOutcome()).isEqualTo(ComplianceOutcome.NOT_EXCLUDED);
+    ComplianceAuditLog audit = auditCaptor.getValue();
+    assertThat(audit.getId()).isNotNull();
+    assertThat(audit.getCorrelationId()).isEqualTo("corr-ok");
+    assertThat(audit.getCheckType()).isEqualTo(ComplianceCheckType.GAMSTOP);
+    assertThat(audit.getOutcome()).isEqualTo(ComplianceOutcome.NOT_EXCLUDED);
+    assertThat(audit.getPlayerId()).isEqualTo(created.getId());
+    assertThat(audit.getCreatedAt()).isEqualTo(FIXED_NOW);
   }
 
   @Test
@@ -134,10 +169,13 @@ class RegistrationTransactionServiceTest {
     ArgumentCaptor<ComplianceAuditLog> auditCaptor =
         ArgumentCaptor.forClass(ComplianceAuditLog.class);
     verify(complianceAuditLogRepository).save(auditCaptor.capture());
-    assertThat(auditCaptor.getValue().getCheckType())
-        .isEqualTo(ComplianceCheckType.INTERNAL_SELF_EXCLUSION);
-    assertThat(auditCaptor.getValue().getOutcome()).isEqualTo(ComplianceOutcome.EXCLUDED);
-    assertThat(auditCaptor.getValue().getPlayerId()).isNull();
+    ComplianceAuditLog audit = auditCaptor.getValue();
+    assertThat(audit.getId()).isNotNull();
+    assertThat(audit.getCorrelationId()).isEqualTo("corr-race");
+    assertThat(audit.getCheckType()).isEqualTo(ComplianceCheckType.INTERNAL_SELF_EXCLUSION);
+    assertThat(audit.getOutcome()).isEqualTo(ComplianceOutcome.EXCLUDED);
+    assertThat(audit.getPlayerId()).isNull();
+    assertThat(audit.getCreatedAt()).isEqualTo(FIXED_NOW);
   }
 
   private static RegistrationTransactionService.RegistrationDetails sampleDetails() {

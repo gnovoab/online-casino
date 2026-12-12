@@ -11,6 +11,7 @@ import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.web.CorrelationIdFilter;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -21,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -148,8 +150,11 @@ public class RegistrationService {
     try {
       commit = txService.commitRegistration(details, correlationId, gamstopAuditOutcome);
     } catch (DataIntegrityViolationException ex) {
-      meterRegistry.counter("auth.register.total", "outcome", "conflict").increment();
-      throw playerAlreadyExists();
+      if (isUniqueConstraintViolation(ex)) {
+        meterRegistry.counter("auth.register.total", "outcome", "conflict").increment();
+        throw playerAlreadyExists();
+      }
+      throw ex;
     }
 
     if (commit instanceof RegistrationTransactionService.RegistrationCommit.Created created) {
@@ -177,6 +182,20 @@ public class RegistrationService {
       LOG.warn("GAMSTOP check threw exception; failing closed: {}", ex.getClass().getSimpleName());
       return GamstopOutcome.UNAVAILABLE;
     }
+  }
+
+  private static boolean isUniqueConstraintViolation(DataIntegrityViolationException ex) {
+    if (ex instanceof DuplicateKeyException) {
+      return true;
+    }
+    Throwable cause = ex.getCause();
+    while (cause != null) {
+      if (cause instanceof SQLException sqlEx && "23505".equals(sqlEx.getSQLState())) {
+        return true;
+      }
+      cause = cause.getCause();
+    }
+    return false;
   }
 
   private static String currentCorrelationId() {
