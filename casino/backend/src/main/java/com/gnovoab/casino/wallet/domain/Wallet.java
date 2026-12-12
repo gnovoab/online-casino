@@ -9,6 +9,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 @Entity
 @Table(name = "wallets")
@@ -33,7 +34,7 @@ public class Wallet {
 
   @Version
   @Column(name = "version", nullable = false)
-  private long version;
+  private @Nullable Long version;
 
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
@@ -71,7 +72,7 @@ public class Wallet {
   }
 
   public long getVersion() {
-    return version;
+    return version != null ? version : 0L;
   }
 
   public Instant getUpdatedAt() {

@@ -1,6 +1,7 @@
 package com.gnovoab.casino.player;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -24,6 +25,7 @@ import com.gnovoab.casino.shared.web.CorrelationIdFilter;
 import com.gnovoab.casino.shared.web.RateLimitFilter;
 import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
+import com.gnovoab.casino.wallet.service.WalletProvisioningPort;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -44,6 +46,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -62,6 +65,7 @@ class RegistrationIntegrationTest {
   private final ObjectMapper objectMapper = new ObjectMapper();
   @Autowired private PlayerRepository playerRepository;
   @Autowired private WalletRepository walletRepository;
+  @Autowired private WalletProvisioningPort walletProvisioningPort;
   @Autowired private RefreshTokenRepository refreshTokenRepository;
   @Autowired private SelfExclusionRepository selfExclusionRepository;
   @Autowired private ComplianceAuditLogRepository complianceAuditLogRepository;
@@ -125,6 +129,7 @@ class RegistrationIntegrationTest {
     Wallet wallet = walletRepository.findByPlayerId(playerId).orElseThrow();
     assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("0.00"));
     assertThat(wallet.getCurrency()).isEqualTo(Wallet.CURRENCY_PLAY);
+    assertThat(wallet.getVersion()).isZero();
 
     List<ComplianceAuditLog> audits = complianceAuditLogRepository.findAll();
     assertThat(audits).hasSize(1);
@@ -620,6 +625,13 @@ class RegistrationIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(
             jsonPath("$.paths['/v1/auth/register'].post.operationId").value("registerPlayer"));
+  }
+
+  @Test
+  @DisplayName("L-2: WalletProvisioningPort requires an active transaction (Propagation.MANDATORY)")
+  void provisionWalletOutsideTransactionThrowsIllegalTransactionState() {
+    assertThatThrownBy(() -> walletProvisioningPort.provisionWallet(UUID.randomUUID()))
+        .isInstanceOf(IllegalTransactionStateException.class);
   }
 
   private static String registrationJson(

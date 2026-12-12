@@ -7,7 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -28,6 +28,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
   private final RateLimitProperties properties;
   private final Clock clock;
   private final ConcurrentHashMap<String, WindowCounter> counters = new ConcurrentHashMap<>();
+  private final AtomicLong lastCleanupWindow = new AtomicLong(Long.MIN_VALUE);
 
   public RateLimitFilter(RateLimitProperties properties, Clock clock) {
     this.properties = properties;
@@ -36,6 +37,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
   public void reset() {
     counters.clear();
+    lastCleanupWindow.set(Long.MIN_VALUE);
+  }
+
+  int trackedBucketCount() {
+    return counters.size();
   }
 
   @Override
@@ -53,6 +59,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
     long windowStart = (nowEpochSec / windowSeconds) * windowSeconds;
     long resetSeconds = Math.max(1L, (windowStart + windowSeconds) - nowEpochSec);
 
+    evictExpiredWindowsIfRolledOver(windowStart);
+
     // Proxy headers are resolved by Tomcat RemoteIp (trusted internal proxies only); never trust
     // X-Forwarded-For directly, or clients can mint a new rate-limit bucket per request.
     String clientIp = request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
@@ -62,14 +70,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
         counters.compute(
             bucketKey,
             (k, existing) -> {
-              if (existing == null || existing.windowStart != windowStart) {
-                return new WindowCounter(windowStart, new AtomicInteger(1));
+              if (existing == null || existing.windowStart() != windowStart) {
+                return new WindowCounter(windowStart, 1);
               }
-              existing.count.incrementAndGet();
-              return existing;
+              return new WindowCounter(windowStart, existing.count() + 1);
             });
 
-    int currentCount = counter.count.get();
+    int currentCount = counter.count();
     int remaining = Math.max(0, limit - currentCount);
 
     response.setHeader(HEADER_LIMIT, String.valueOf(limit));
@@ -107,5 +114,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
     return 0;
   }
 
-  private record WindowCounter(long windowStart, AtomicInteger count) {}
+  private void evictExpiredWindowsIfRolledOver(long currentWindowStart) {
+    long previous = lastCleanupWindow.get();
+    if (currentWindowStart > previous
+        && lastCleanupWindow.compareAndSet(previous, currentWindowStart)) {
+      counters.entrySet().removeIf(entry -> entry.getValue().windowStart() < currentWindowStart);
+    }
+  }
+
+  private record WindowCounter(long windowStart, int count) {}
 }

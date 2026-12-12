@@ -84,6 +84,12 @@ public class RegistrationTransactionService {
    * Atomically re-checks internal self-exclusion (closing the TOCTOU window after the external
    * GAMSTOP call), persists the ACTIVE player, provisions the 0.00 PLAY wallet, and records the
    * GAMSTOP compliance audit entry in one ACID transaction.
+   *
+   * <p>Concurrency note (M-1): Under PostgreSQL {@code READ COMMITTED}, a residual write-skew
+   * window exists if future Slice 1.4 self-exclusion creation inserts a {@code self_exclusions} row
+   * concurrently with this commit for the same {@code identityHash} under a different email. Slice
+   * 1.4 must serialize both flows with {@code pg_advisory_xact_lock(hashtext(identityHash))} and
+   * enforce an {@code identityHash} check at login time as defense-in-depth.
    */
   @Transactional
   public RegistrationCommit commitRegistration(
