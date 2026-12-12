@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, "feature/*", "fix/*", "chore/*"]
+    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,32 +25,51 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Run Gradle check (Spotless, Error Prone, NullAway, ArchUnit, Tests, JaCoCo)
         run: |
-          for attempt in 1 2 3; do
-            if ./gradlew check --no-daemon; then
+          set -o pipefail
+          max_attempts=3
+          for attempt in $(seq 1 "$max_attempts"); do
+            exit_code=0
+            ./gradlew check --no-daemon || exit_code=$?
+            if [ "$exit_code" -eq 0 ]; then
               exit 0
             fi
-            exit_code=$?
-            if [ "$attempt" -eq 3 ]; then
+            echo "::warning::Gradle check attempt ${attempt}/${max_attempts} failed (exit ${exit_code})."
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "::error::Gradle check failed after ${max_attempts} attempts (exit ${exit_code})."
               exit "$exit_code"
             fi
             delay=$((attempt * 15))
-            echo "Attempt $attempt failed (exit $exit_code); retrying in ${delay}s..."
+            echo "Retrying in ${delay}s..."
             sleep "$delay"
           done
       - name: Run Pitest mutation testing
         run: |
-          for attempt in 1 2 3; do
-            if ./gradlew pitest --no-daemon; then
+          set -o pipefail
+          max_attempts=3
+          for attempt in $(seq 1 "$max_attempts"); do
+            exit_code=0
+            ./gradlew pitest --no-daemon || exit_code=$?
+            if [ "$exit_code" -eq 0 ]; then
               exit 0
             fi
-            exit_code=$?
-            if [ "$attempt" -eq 3 ]; then
+            echo "::warning::Pitest attempt ${attempt}/${max_attempts} failed (exit ${exit_code})."
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "::error::Pitest failed after ${max_attempts} attempts (exit ${exit_code})."
               exit "$exit_code"
             fi
             delay=$((attempt * 15))
-            echo "Attempt $attempt failed (exit $exit_code); retrying in ${delay}s..."
+            echo "Retrying in ${delay}s..."
             sleep "$delay"
           done
+      - name: Build backend bootJar
+        run: ./gradlew bootJar --no-daemon
+      - name: Upload backend bootJar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: casino-backend-jar
+          path: casino/backend/build/libs/*.jar
+          if-no-files-found: error
+          retention-days: 1
 
   frontend:
     runs-on: ubuntu-latest
@@ -72,6 +91,7 @@ jobs:
 
   security:
     runs-on: ubuntu-latest
+    needs: backend
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,21 +100,32 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build & Trivy scan backend image
+      - name: Download backend bootJar artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: casino-backend-jar
+          path: casino/backend/build/libs
+      - name: Build backend image
         run: |
-          for attempt in 1 2 3; do
-            if docker build -t casino-backend:ci casino/backend; then
+          set -o pipefail
+          max_attempts=3
+          for attempt in $(seq 1 "$max_attempts"); do
+            exit_code=0
+            docker build --progress=plain --target runtime-prebuilt -t casino-backend:ci casino/backend || exit_code=$?
+            if [ "$exit_code" -eq 0 ]; then
               exit 0
             fi
-            exit_code=$?
-            if [ "$attempt" -eq 3 ]; then
+            echo "::warning::Docker image build attempt ${attempt}/${max_attempts} failed (exit ${exit_code})."
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "::error::Docker image build failed after ${max_attempts} attempts (exit ${exit_code})."
               exit "$exit_code"
             fi
             delay=$((attempt * 15))
-            echo "Attempt $attempt failed (exit $exit_code); retrying in ${delay}s..."
+            echo "Retrying in ${delay}s..."
             sleep "$delay"
           done
-      - uses: aquasecurity/trivy-action@v0.36.0
+      - name: Trivy scan backend image
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: casino-backend:ci
           severity: CRITICAL,HIGH
