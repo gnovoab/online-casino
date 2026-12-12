@@ -2,8 +2,11 @@ package com.gnovoab.casino.player.controller;
 
 import com.gnovoab.casino.player.domain.AuthTokenResponse;
 import com.gnovoab.casino.player.domain.LoginRequest;
+import com.gnovoab.casino.player.domain.PlayerProfileResponse;
 import com.gnovoab.casino.player.domain.RefreshTokenRequest;
+import com.gnovoab.casino.player.domain.RegisterPlayerRequest;
 import com.gnovoab.casino.player.service.AuthService;
+import com.gnovoab.casino.player.service.RegistrationService;
 import com.gnovoab.casino.shared.config.OpenApiConfig;
 import com.gnovoab.casino.shared.security.AuthenticatedPlayer;
 import io.swagger.v3.oas.annotations.Operation;
@@ -13,6 +16,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,9 +30,36 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
   private final AuthService authService;
+  private final RegistrationService registrationService;
 
-  public AuthController(AuthService authService) {
+  public AuthController(AuthService authService, RegistrationService registrationService) {
     this.authService = authService;
+    this.registrationService = registrationService;
+  }
+
+  @PostMapping("/register")
+  @SecurityRequirements
+  @Operation(
+      operationId = "registerPlayer",
+      summary = "Register a new player account",
+      description =
+          "Validates applicant identity, enforces the 18+ age check, checks internal"
+              + " self-exclusion and GAMSTOP (fail-closed), and on success creates an ACTIVE"
+              + " player account with an automatically provisioned play-money wallet (0.00).")
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "201",
+        description = "Player registered (ACTIVE) and wallet provisioned"),
+    @ApiResponse(responseCode = "400", description = "Validation error"),
+    @ApiResponse(responseCode = "403", description = "Self-excluded or GAMSTOP excluded"),
+    @ApiResponse(responseCode = "409", description = "Duplicate email or username"),
+    @ApiResponse(responseCode = "422", description = "Applicant is under 18 years old"),
+    @ApiResponse(responseCode = "429", description = "Rate limit exceeded"),
+    @ApiResponse(responseCode = "503", description = "Compliance check unavailable")
+  })
+  public ResponseEntity<PlayerProfileResponse> register(
+      @Valid @RequestBody RegisterPlayerRequest request) {
+    return ResponseEntity.status(HttpStatus.CREATED).body(registrationService.register(request));
   }
 
   @PostMapping("/login")

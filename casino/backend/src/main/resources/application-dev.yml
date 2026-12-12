@@ -30,6 +30,8 @@ casino:
   security:
     jwt:
       allow-ephemeral-keys: true
+    identity-hash:
+      allow-dev-default: true
 
 springdoc:
   api-docs:

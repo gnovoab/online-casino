@@ -1,0 +1,80 @@
+package com.gnovoab.casino.wallet.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "wallets")
+public class Wallet {
+
+  public static final String CURRENCY_PLAY = "PLAY";
+  public static final BigDecimal ZERO_BALANCE =
+      BigDecimal.ZERO.setScale(2, RoundingMode.UNNECESSARY);
+
+  @Id
+  @Column(name = "id", nullable = false)
+  private UUID id;
+
+  @Column(name = "player_id", nullable = false, unique = true)
+  private UUID playerId;
+
+  @Column(name = "balance", nullable = false, precision = 19, scale = 2)
+  private BigDecimal balance;
+
+  @Column(name = "currency", nullable = false, length = 16)
+  private String currency;
+
+  @Version
+  @Column(name = "version", nullable = false)
+  private long version;
+
+  @Column(name = "updated_at", nullable = false)
+  private Instant updatedAt;
+
+  // JPA requires a no-arg constructor; fields are populated by Hibernate on hydration.
+  @SuppressWarnings("NullAway.Init")
+  protected Wallet() {}
+
+  public Wallet(UUID id, UUID playerId, BigDecimal balance, String currency, Instant updatedAt) {
+    this.id = id;
+    this.playerId = playerId;
+    this.balance = balance.setScale(2, RoundingMode.UNNECESSARY);
+    this.currency = currency;
+    this.updatedAt = updatedAt;
+  }
+
+  public static Wallet initialForPlayer(UUID playerId, Instant now) {
+    return new Wallet(UUID.randomUUID(), playerId, ZERO_BALANCE, CURRENCY_PLAY, now);
+  }
+
+  public UUID getId() {
+    return id;
+  }
+
+  public UUID getPlayerId() {
+    return playerId;
+  }
+
+  public BigDecimal getBalance() {
+    return balance;
+  }
+
+  public String getCurrency() {
+    return currency;
+  }
+
+  public long getVersion() {
+    return version;
+  }
+
+  public Instant getUpdatedAt() {
+    return updatedAt;
+  }
+}

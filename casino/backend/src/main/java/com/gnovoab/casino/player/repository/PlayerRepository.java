@@ -16,6 +16,12 @@ public interface PlayerRepository extends JpaRepository<Player, UUID> {
           + "OR LOWER(p.username) = LOWER(:identifier)")
   Optional<Player> findByEmailOrUsernameIgnoreCase(@Param("identifier") String identifier);
 
+  @Query(
+      "SELECT COUNT(p) > 0 FROM Player p WHERE LOWER(p.email) = LOWER(:email) "
+          + "OR LOWER(p.username) = LOWER(:username)")
+  boolean existsByEmailOrUsernameIgnoreCase(
+      @Param("email") String email, @Param("username") String username);
+
   /**
    * Loads the player under a row lock. Lock order across the auth flows is: players row first, then
    * refresh_tokens rows.

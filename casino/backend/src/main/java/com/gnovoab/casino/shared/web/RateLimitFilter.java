@@ -42,12 +42,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    if (!properties.enabled() || !isRateLimitedEndpoint(request)) {
+    int limit = resolveLimit(request);
+    if (!properties.enabled() || limit <= 0) {
       filterChain.doFilter(request, response);
       return;
     }
 
-    int limit = properties.loginPerMinute();
     long windowSeconds = properties.windowSeconds();
     long nowEpochSec = clock.instant().getEpochSecond();
     long windowStart = (nowEpochSec / windowSeconds) * windowSeconds;
@@ -93,9 +93,18 @@ public class RateLimitFilter extends OncePerRequestFilter {
     filterChain.doFilter(request, response);
   }
 
-  private static boolean isRateLimitedEndpoint(HttpServletRequest request) {
-    return HttpMethod.POST.matches(request.getMethod())
-        && "/v1/auth/login".equals(request.getRequestURI());
+  private int resolveLimit(HttpServletRequest request) {
+    if (!HttpMethod.POST.matches(request.getMethod())) {
+      return 0;
+    }
+    String uri = request.getRequestURI();
+    if ("/v1/auth/login".equals(uri)) {
+      return properties.loginPerMinute();
+    }
+    if ("/v1/auth/register".equals(uri)) {
+      return properties.registerPerMinute();
+    }
+    return 0;
   }
 
   private record WindowCounter(long windowStart, AtomicInteger count) {}
