@@ -102,9 +102,14 @@ Player Login & Session authenticates registered players using either their **ema
 - **Then** login fails closed with `503 Service Unavailable` (`COMPLIANCE_CHECK_UNAVAILABLE`) and no tokens are issued.
 
 ### AC-LOG-7: Refresh Token Rotation & Reuse Detection
-- **Given** a Player holds a valid `refreshToken` `R1`
-- **When** they call `/v1/auth/refresh` with `R1`
-- **Then** `R1` is revoked and a new pair (`accessToken`, `R2`) is returned; if `R1` is later replayed, **all** refresh tokens for that Player are revoked and `401 Unauthorized` is returned.
+- **Given** a Player holds an active refresh token in the `__Secure-casino_rt` cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/v1/auth`)
+- **When** they call `POST /v1/auth/refresh` with a valid exact `Origin` allowlist header and `X-Casino-Client: web` (which are checked first) and a single active `__Secure-casino_rt` cookie
+- **Then** the presented token is revoked immediately (one-time-use, zero grace window), a new `accessToken` is returned in the JSON body, and the rotated refresh token is delivered via `Set-Cookie` (`__Secure-casino_rt`; `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/v1/auth`).
+- **When** an already-revoked `__Secure-casino_rt` cookie is presented again
+- **Then** **all** active refresh tokens for that Player are revoked (zero grace window) and `401 Unauthorized` is returned.
+- **When** duplicate `__Secure-casino_rt` cookies are presented
+- **Then** `401 Unauthorized` is returned with no `Set-Cookie` header and without rotating or revoking any token.
+- **Note:** Cross-tab serialization is done in the client with `navigator.locks`, so legitimate parallel refreshes do not trigger reuse detection.
 
 ### AC-LOG-8: Explicit Logout Revokes Session (Cookie-Only)
 - **Given** a Player calls `POST /v1/auth/logout` with a valid exact `Origin` allowlist header and `X-Casino-Client: web` (with or without an `Authorization: Bearer` header, including when the access token is expired, because an expired access token must not strand the `HttpOnly` cookie)
