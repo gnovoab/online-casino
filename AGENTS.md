@@ -40,4 +40,4 @@ Before implementing or modifying `casino/`, read the relevant specs:
 - **Compliance is fail-closed:** GAMSTOP and internal self-exclusion checks must fail closed (`503` on unavailability, `403` on exclusion). Never log raw PII, passwords, or tokens.
 - **Deadlock-free locking:** Always lock `players` (`FOR UPDATE`) **before** `wallets` (`FOR UPDATE`) on wallet mutations and self-exclusion (`ADR-002`).
 - **Deterministic time:** Always inject `java.time.Clock` — never call `LocalDate.now()` or `Instant.now()` directly in business logic.
-- **Quality gates:** `./gradlew check` (Spotless, Error Prone, NullAway, ArchUnit, JaCoCo ≥ 85% line / 80% branch on `player`, `wallet`, `compliance`) and `./gradlew pitest` (≥ 80% mutation score).
+- **Quality gates:** Backend: `./gradlew check` (Spotless, Error Prone, NullAway, ArchUnit, JaCoCo ≥ 85% line / 80% branch on `player`, `wallet`, `compliance`) and `./gradlew pitest` (≥ 80% mutation score). Frontend: `npm run check` (OpenAPI schema drift check, Prettier, ESLint with `--max-warnings=0`, TypeScript `tsc --noEmit`, Vitest with ≥ 80% V8 coverage thresholds, and Vite production build).
