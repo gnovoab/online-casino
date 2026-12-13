@@ -4,6 +4,7 @@
 **Project:** `online-casino / casino`  
 **Feature:** Player Login, Lockout, Login-Time Self-Exclusion/GAMSTOP Check, Token Refresh & Logout  
 **Date:** 2026-12-11  
+**Revised:** 2026-12-13 (ADR-005 cookie transport & AC-LOG-8 cookie-only logout)  
 **Status:** Draft for Review
 
 ---
@@ -23,11 +24,13 @@ Player Login & Session authenticates registered players using either their **ema
 | `password` | Yes | 8–128 chars, verified against BCrypt hash |
 
 ### Login / Refresh Output
-- `accessToken`: Short-lived RS256 JWT (15 min TTL)
-- `tokenType`: `Bearer`
-- `expiresInSeconds`: `900`
-- `refreshToken`: Opaque random token (7-day TTL, rotated on every refresh, stored hashed server-side)
-- `lastLoginAt`: Previous successful login timestamp (UTC, nullable on first login)
+- **JSON body** (omits `refreshToken`):
+  - `accessToken`: Short-lived RS256 JWT (15 min TTL)
+  - `tokenType`: `Bearer`
+  - `expiresInSeconds`: `900`
+  - `lastLoginAt`: Previous successful login timestamp (UTC, nullable on first login)
+- **Refresh cookie (`Set-Cookie`):**
+  - `__Secure-casino_rt`: Opaque random token (7-day TTL, rotated on every refresh, stored hashed server-side), delivered via host-only cookie with `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/v1/auth`
 
 ---
 
@@ -60,7 +63,8 @@ Player Login & Session authenticates registered players using either their **ema
   - **Rotation:** Marks the old refresh token as `REVOKED` and issues a brand-new access token + refresh token pair.
   - **Reuse Detection:** If an already-revoked refresh token is presented again, **revoke all active refresh tokens for that Player** (possible token theft) and return `401 Unauthorized`.
 - **Logout (`POST /v1/auth/logout`):**
-  - Revokes the submitted refresh token immediately so no further access tokens can be minted. Idempotent if already revoked.
+  - Authenticated by the `__Secure-casino_rt` refresh cookie plus exact `Origin` allowlist and `X-Casino-Client: web` CSRF checks; `Authorization: Bearer` is not required so an expired access token cannot strand the `HttpOnly` cookie.
+  - Revokes only the presented refresh token immediately and emits `ClearCookie`. Idempotent (`204 No Content` with `ClearCookie`) if the cookie is missing or already revoked after CSRF checks pass; duplicate `__Secure-casino_rt` cookies return `401 Unauthorized` with no `Set-Cookie`.
 
 ---
 
@@ -69,7 +73,7 @@ Player Login & Session authenticates registered players using either their **ema
 ### AC-LOG-1: Successful Login with Email or Username
 - **Given** an `ACTIVE` Player who is not self-excluded and passes GAMSTOP (`NOT_EXCLUDED`)
 - **When** they submit valid credentials using either their `email` or `username`
-- **Then** `200 OK` returns an RS256 `accessToken` (15 min TTL), a `refreshToken`, and the previous `lastLoginAt`, and resets failed login attempts to `0`.
+- **Then** `200 OK` returns an RS256 `accessToken` (15 min TTL) and the previous `lastLoginAt` in the JSON body, sets the refresh token in the `__Secure-casino_rt` cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/v1/auth`), and resets failed login attempts to `0`.
 
 ### AC-LOG-2: Invalid Credentials (No User Enumeration)
 - **Given** an unknown `identifier` or an incorrect `password`
@@ -102,10 +106,14 @@ Player Login & Session authenticates registered players using either their **ema
 - **When** they call `/v1/auth/refresh` with `R1`
 - **Then** `R1` is revoked and a new pair (`accessToken`, `R2`) is returned; if `R1` is later replayed, **all** refresh tokens for that Player are revoked and `401 Unauthorized` is returned.
 
-### AC-LOG-8: Explicit Logout Revokes Session
-- **Given** an authenticated Player submits their `refreshToken` to `/v1/auth/logout`
-- **When** the request completes (`204 No Content`)
-- **Then** the refresh token is revoked and subsequent refresh attempts with it fail with `401 Unauthorized`.
+### AC-LOG-8: Explicit Logout Revokes Session (Cookie-Only)
+- **Given** a Player calls `POST /v1/auth/logout` with a valid exact `Origin` allowlist header and `X-Casino-Client: web` (with or without an `Authorization: Bearer` header, including when the access token is expired, because an expired access token must not strand the `HttpOnly` cookie)
+- **When** the request presents a single active `__Secure-casino_rt` cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/v1/auth`)
+- **Then** only that presented refresh token is revoked, `204 No Content` is returned with `ClearCookie`, and subsequent refresh attempts with it fail with `401 Unauthorized`.
+- **When** the `__Secure-casino_rt` cookie is missing or already revoked (after `Origin` and `X-Casino-Client: web` CSRF checks pass)
+- **Then** `204 No Content` is returned with `ClearCookie`.
+- **When** duplicate `__Secure-casino_rt` cookies are presented
+- **Then** `401 Unauthorized` is returned with no `Set-Cookie` header and without revoking any token.
 
 ### AC-LOG-9: Unknown-Identifier Login Has Timing Parity
 - **Given** an unknown `identifier` and a known `identifier` with a wrong password
