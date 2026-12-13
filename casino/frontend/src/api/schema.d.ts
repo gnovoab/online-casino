@@ -59,7 +59,10 @@ export interface paths {
          * Authenticate a player
          * @description Validates credentials (email or username + password), enforces 5-attempt
          *     brute-force lockout, runs internal self-exclusion and GAMSTOP checks
-         *     (fail-closed), and returns a short-lived RS256 JWT + rotating refresh token.
+         *     (fail-closed), returns a short-lived RS256 JWT access token in the JSON
+         *     body, and sets a rotating refresh token in a host-only
+         *     `__Secure-casino_rt` cookie (`Path=/v1/auth; Max-Age=604800; HttpOnly; Secure; SameSite=Strict`).
+         *     All `/v1/auth/*` responses emit `Cache-Control: no-store`.
          */
         post: operations["loginPlayer"];
         delete?: never;
@@ -79,7 +82,13 @@ export interface paths {
         put?: never;
         /**
          * Rotate refresh token and issue a new access token
-         * @description Rotates a valid refresh token. Presenting a previously revoked token revokes all active sessions for the player.
+         * @description Rotates a valid refresh token presented in the `__Secure-casino_rt` cookie
+         *     and returns a new short-lived access token in the JSON body. Rate-limited
+         *     to 20 req/min per IP. Requires the `X-Casino-Client: web` header and an
+         *     exact configured allowed frontend `Origin` header. Presenting a previously
+         *     revoked token revokes all active sessions for the player and clears the
+         *     refresh cookie. Duplicate `__Secure-casino_rt` cookies are rejected with
+         *     `401` without rotating. All `/v1/auth/*` responses emit `Cache-Control: no-store`.
          */
         post: operations["refreshAuthToken"];
         delete?: never;
@@ -97,7 +106,18 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke refresh token and end session */
+        /**
+         * Revoke refresh token and end session
+         * @description Revokes the refresh token presented in the `__Secure-casino_rt` cookie (if
+         *     valid and active), ends the session, and clears the cookie (`Max-Age=0`).
+         *     Rate-limited to 20 req/min per IP. Requires the `X-Casino-Client: web`
+         *     header and an exact configured allowed frontend `Origin` header;
+         *     `Authorization: Bearer` is not required. Idempotent: returns `204 No Content`
+         *     with `ClearCookie` even when the cookie is missing or already revoked,
+         *     provided `Origin` and `X-Casino-Client` checks pass. Duplicate
+         *     `__Secure-casino_rt` cookies are rejected with `401` without revoking.
+         *     All `/v1/auth/*` responses emit `Cache-Control: no-store`.
+         */
         post: operations["logoutPlayer"];
         delete?: never;
         options?: never;
@@ -290,10 +310,6 @@ export interface components {
              */
             password: string;
         };
-        RefreshTokenRequest: {
-            /** @example rt_01JFD3K8N2X9P4Q7V5W6Y8Z0A1B2C3D4 */
-            refreshToken: string;
-        };
         AuthTokenResponse: {
             /** @example eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9... */
             accessToken: string;
@@ -304,8 +320,6 @@ export interface components {
             tokenType: "Bearer";
             /** @example 900 */
             expiresInSeconds: number;
-            /** @example rt_01JFD3K8N2X9P4Q7V5W6Y8Z0A1B2C3D4 */
-            refreshToken: string;
             /**
              * Format: date-time
              * @example 2026-12-10T21:45:00Z
@@ -541,9 +555,27 @@ export interface components {
          *     Retained for 24 hours; reusing a non-expired key with a different operation or amount returns 409 Conflict.
          */
         IdempotencyKey: string;
+        /**
+         * @description CSRF-style custom-header guard required on cookie-authenticated auth
+         *     endpoints (`/v1/auth/refresh`, `/v1/auth/logout`). Must be `web`.
+         */
+        CasinoClient: "web";
     };
     requestBodies: never;
     headers: {
+        /** @description Prevents caching of authentication responses (`no-store`) */
+        CacheControlNoStore: "no-store";
+        /**
+         * @description Sets or rotates the host-only (no `Domain` attribute) `__Secure-casino_rt`
+         *     refresh token cookie with `Path=/v1/auth; Max-Age=604800; HttpOnly; Secure; SameSite=Strict`.
+         *     `Secure` is always set in every environment.
+         */
+        SetCookie: string;
+        /**
+         * @description Clears the host-only (no `Domain` attribute) `__Secure-casino_rt` refresh
+         *     token cookie with `Path=/v1/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict`.
+         */
+        ClearCookie: string;
         /** @description Maximum requests allowed in the current window */
         RateLimitLimit: number;
         /** @description Remaining requests in the current window */
@@ -595,6 +627,7 @@ export interface operations {
             /** @description Player registered (ACTIVE) and wallet provisioned */
             201: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     "RateLimit-Limit": components["headers"]["RateLimitLimit"];
                     "RateLimit-Remaining": components["headers"]["RateLimitRemaining"];
                     "RateLimit-Reset": components["headers"]["RateLimitReset"];
@@ -628,6 +661,8 @@ export interface operations {
             /** @description Authentication succeeded */
             200: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    "Set-Cookie": components["headers"]["SetCookie"];
                     "RateLimit-Limit": components["headers"]["RateLimitLimit"];
                     "RateLimit-Remaining": components["headers"]["RateLimitRemaining"];
                     "RateLimit-Reset": components["headers"]["RateLimitReset"];
@@ -648,53 +683,118 @@ export interface operations {
     refreshAuthToken: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /**
+                 * @description CSRF-style custom-header guard required on cookie-authenticated auth
+                 *     endpoints (`/v1/auth/refresh`, `/v1/auth/logout`). Must be `web`.
+                 */
+                "X-Casino-Client": components["parameters"]["CasinoClient"];
+            };
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RefreshTokenRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description New access and refresh tokens issued */
+            /** @description New access token issued and refresh cookie rotated */
             200: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    "Set-Cookie": components["headers"]["SetCookie"];
+                    "RateLimit-Limit": components["headers"]["RateLimitLimit"];
+                    "RateLimit-Remaining": components["headers"]["RateLimitRemaining"];
+                    "RateLimit-Reset": components["headers"]["RateLimitReset"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["AuthTokenResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["SelfExcluded"];
+            /**
+             * @description Unauthorized (after `Origin` and `X-Casino-Client` checks pass):
+             *     - Duplicate `__Secure-casino_rt` cookies: fails closed with `401`, **no** `Set-Cookie` header is emitted, and nothing is rotated or revoked.
+             *     - Missing, invalid, expired, or reused refresh cookie: clears the `__Secure-casino_rt` cookie via `Set-Cookie` (`ClearCookie`, `Max-Age=0`).
+             */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /**
+             * @description Forbidden due to:
+             *     - Missing or foreign `Origin` header, or missing/invalid `X-Casino-Client` header (**no** `Set-Cookie` header is emitted).
+             *     - Authenticated player self-exclusion (`SELF_EXCLUDED`, after `Origin` and `X-Casino-Client` checks pass), which emits `Set-Cookie` (`ClearCookie`, `Max-Age=0`).
+             */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
             429: components["responses"]["TooManyRequests"];
         };
     };
     logoutPlayer: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /**
+                 * @description CSRF-style custom-header guard required on cookie-authenticated auth
+                 *     endpoints (`/v1/auth/refresh`, `/v1/auth/logout`). Must be `web`.
+                 */
+                "X-Casino-Client": components["parameters"]["CasinoClient"];
+            };
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RefreshTokenRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Session revoked */
+            /** @description Session revoked (or already absent/revoked) and `__Secure-casino_rt` cookie cleared */
             204: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    "Set-Cookie": components["headers"]["ClearCookie"];
+                    "RateLimit-Limit": components["headers"]["RateLimitLimit"];
+                    "RateLimit-Remaining": components["headers"]["RateLimitRemaining"];
+                    "RateLimit-Reset": components["headers"]["RateLimitReset"];
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
+            /**
+             * @description Duplicate `__Secure-casino_rt` cookies presented (after `Origin` and
+             *     `X-Casino-Client` checks pass): fails closed with `401`, **no**
+             *     `Set-Cookie` header is emitted, and nothing is rotated or revoked.
+             */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /**
+             * @description Missing or foreign `Origin` header, or missing/invalid `X-Casino-Client`
+             *     header. No `Set-Cookie` header is emitted on this response.
+             */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     getCurrentPlayer: {
@@ -735,6 +835,7 @@ export interface operations {
             /** @description Self-exclusion activated and all active sessions revoked */
             201: {
                 headers: {
+                    "Set-Cookie": components["headers"]["ClearCookie"];
                     "RateLimit-Limit": components["headers"]["RateLimitLimit"];
                     "RateLimit-Remaining": components["headers"]["RateLimitRemaining"];
                     "RateLimit-Reset": components["headers"]["RateLimitReset"];
