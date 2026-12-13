@@ -53,7 +53,7 @@
 
 | AC | Level(s) | Test Scenario | Expected |
 | --- | --- | --- | --- |
-| AC-LOG-1 | Integration | Logs in by email and by username; resets failed-attempt counter | `200` with `accessToken`, `refreshToken`, `expiresInSeconds = 900` |
+| AC-LOG-1 | Integration | Logs in by email and by username; resets failed-attempt counter | `200` with `accessToken`, `expiresInSeconds = 900` (no `refreshToken` in JSON body), and `Set-Cookie: __Secure-casino_rt` (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/v1/auth`) |
 | AC-LOG-2 | Slice, Integration | Unknown identifier and wrong password return identical bodies | Same `401 INVALID_CREDENTIALS` body for both |
 | AC-LOG-3 | Unit (Clock), Integration | 4 failures then 5th failure locks; correct password during lock returns `423` | `423 ACCOUNT_LOCKED`, `Retry-After` present; after 15 min (Clock advanced) login succeeds |
 | AC-LOG-4 | Integration | Self-excluded player with valid password | `403 SELF_EXCLUDED`, no tokens |
