@@ -16,7 +16,7 @@ security:
 
 tags:
   - name: Auth
-    description: Player registration and authentication
+    description: 'Player registration and authentication. All `/v1/auth/*` responses emit `Cache-Control: no-store`.'
   - name: Lobby
     description: Public site game catalog (no authentication required)
   - name: Players
@@ -65,6 +65,8 @@ paths:
         '201':
           description: Player registered (ACTIVE) and wallet provisioned
           headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimitLimit'
             RateLimit-Remaining:
@@ -97,8 +99,9 @@ paths:
         Validates credentials (email or username + password), enforces 5-attempt
         brute-force lockout, runs internal self-exclusion and GAMSTOP checks
         (fail-closed), returns a short-lived RS256 JWT access token in the JSON
-        body, and sets a rotating refresh token in an `HttpOnly; Secure; SameSite=Strict`
-        cookie (`__Secure-casino_rt`, `Path=/v1/auth`).
+        body, and sets a rotating refresh token in a host-only
+        `__Secure-casino_rt` cookie (`Path=/v1/auth; Max-Age=604800; HttpOnly; Secure; SameSite=Strict`).
+        All `/v1/auth/*` responses emit `Cache-Control: no-store`.
       security: []
       requestBody:
         required: true
@@ -110,6 +113,8 @@ paths:
         '200':
           description: Authentication succeeded
           headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
             Set-Cookie:
               $ref: '#/components/headers/SetCookie'
             RateLimit-Limit:
@@ -142,10 +147,12 @@ paths:
       summary: Rotate refresh token and issue a new access token
       description: |
         Rotates a valid refresh token presented in the `__Secure-casino_rt` cookie
-        and returns a new short-lived access token in the JSON body. Requires the
-        `X-Casino-Client: web` header and a valid same-origin `Origin` header.
-        Presenting a previously revoked token revokes all active sessions for the
-        player and clears the refresh cookie.
+        and returns a new short-lived access token in the JSON body. Rate-limited
+        to 20 req/min per IP. Requires the `X-Casino-Client: web` header and an
+        exact configured allowed frontend `Origin` header. Presenting a previously
+        revoked token revokes all active sessions for the player and clears the
+        refresh cookie. Duplicate `__Secure-casino_rt` cookies are rejected with
+        `401` without rotating. All `/v1/auth/*` responses emit `Cache-Control: no-store`.
       security:
         - refreshCookie: []
       parameters:
@@ -154,8 +161,16 @@ paths:
         '200':
           description: New access token issued and refresh cookie rotated
           headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
             Set-Cookie:
               $ref: '#/components/headers/SetCookie'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -163,7 +178,10 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          description: Missing, invalid, expired, or revoked refresh cookie; clears the `__Secure-casino_rt` cookie (`Max-Age=0`)
+          description: |
+            Missing, invalid, expired, duplicate, or reused refresh cookie (after
+            `Origin` and `X-Casino-Client` checks pass); clears the
+            `__Secure-casino_rt` cookie (`ClearCookie`, `Max-Age=0`).
           headers:
             Set-Cookie:
               $ref: '#/components/headers/ClearCookie'
@@ -173,12 +191,9 @@ paths:
                 $ref: '#/components/schemas/ProblemDetail'
         '403':
           description: |
-            Forbidden due to missing or foreign `Origin` header, missing/invalid
-            `X-Casino-Client` header, or player self-exclusion; clears the
-            `__Secure-casino_rt` cookie (`Max-Age=0`).
-          headers:
-            Set-Cookie:
-              $ref: '#/components/headers/ClearCookie'
+            Forbidden due to:
+            - Missing or foreign `Origin` header, or missing/invalid `X-Casino-Client` header (**no** `Set-Cookie` header is emitted).
+            - Authenticated player self-exclusion (`SELF_EXCLUDED`, after `Origin` and `X-Casino-Client` checks pass), which emits `Set-Cookie` (`ClearCookie`, `Max-Age=0`).
           content:
             application/problem+json:
               schema:
@@ -192,27 +207,32 @@ paths:
       operationId: logoutPlayer
       summary: Revoke refresh token and end session
       description: |
-        Revokes the refresh token presented in the `__Secure-casino_rt` cookie,
-        ends the session, and clears the cookie (`Max-Age=0`). Requires Bearer
-        authentication, the `__Secure-casino_rt` cookie, and the
-        `X-Casino-Client: web` header with a valid same-origin `Origin` header.
+        Revokes the refresh token presented in the `__Secure-casino_rt` cookie (if
+        valid and active), ends the session, and clears the cookie (`Max-Age=0`).
+        Requires the `X-Casino-Client: web` header and an exact configured allowed
+        frontend `Origin` header; `Authorization: Bearer` is not required.
+        Idempotent: returns `204 No Content` with `ClearCookie` even when the
+        cookie is missing or already revoked, provided `Origin` and
+        `X-Casino-Client` checks pass. All `/v1/auth/*` responses emit
+        `Cache-Control: no-store`.
       security:
-        - bearerAuth: []
-          refreshCookie: []
+        - refreshCookie: []
       parameters:
         - $ref: '#/components/parameters/CasinoClient'
       responses:
         '204':
-          description: Session revoked and `__Secure-casino_rt` cookie cleared
+          description: Session revoked (or already absent/revoked) and `__Secure-casino_rt` cookie cleared
           headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
             Set-Cookie:
               $ref: '#/components/headers/ClearCookie'
         '400':
           $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
         '403':
-          description: Missing or foreign `Origin` header, or missing/invalid `X-Casino-Client` header
+          description: |
+            Missing or foreign `Origin` header, or missing/invalid `X-Casino-Client`
+            header. No `Set-Cookie` header is emitted on this response.
           content:
             application/problem+json:
               schema:
@@ -255,6 +275,8 @@ paths:
         '201':
           description: Self-exclusion activated and all active sessions revoked
           headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearCookie'
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimitLimit'
             RateLimit-Remaining:
@@ -464,19 +486,27 @@ components:
         example: web
 
   headers:
+    CacheControlNoStore:
+      description: Prevents caching of authentication responses (`no-store`)
+      schema:
+        type: string
+        enum: [no-store]
+        example: no-store
     SetCookie:
       description: |
-        Sets or rotates the `__Secure-casino_rt` refresh token cookie with
-        `HttpOnly; Secure; SameSite=Strict; Path=/v1/auth`.
+        Sets or rotates the host-only (no `Domain` attribute) `__Secure-casino_rt`
+        refresh token cookie with `Path=/v1/auth; Max-Age=604800; HttpOnly; Secure; SameSite=Strict`.
+        `Secure` is always set in every environment.
       schema:
         type: string
-        example: __Secure-casino_rt=rt_01JFD3K8N2X9P4Q7V5W6Y8Z0A1B2C3D4; HttpOnly; Secure; SameSite=Strict; Path=/v1/auth; Max-Age=604800
+        example: __Secure-casino_rt=rt_01JFD3K8N2X9P4Q7V5W6Y8Z0A1B2C3D4; Path=/v1/auth; Max-Age=604800; HttpOnly; Secure; SameSite=Strict
     ClearCookie:
       description: |
-        Clears the `__Secure-casino_rt` refresh token cookie (`Max-Age=0`).
+        Clears the host-only (no `Domain` attribute) `__Secure-casino_rt` refresh
+        token cookie with `Path=/v1/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict`.
       schema:
         type: string
-        example: __Secure-casino_rt=; HttpOnly; Secure; SameSite=Strict; Path=/v1/auth; Max-Age=0
+        example: __Secure-casino_rt=; Path=/v1/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict
     RateLimitLimit:
       description: Maximum requests allowed in the current window
       schema:
