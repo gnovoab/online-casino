@@ -143,6 +143,31 @@ sequenceDiagram
 - **Decision:** Keep Wallet ledger types extensible (`DEPOSIT`, `WITHDRAWAL`, and future `WAGER`, `PAYOUT`) and plan synchronous REST calls with `Idempotency-Key`, timeouts, retries, and circuit breakers (`skills/backend/resilience-patterns.md`).
 - **Consequences:** Zero schema rewrite when Phase 2 connects the first game.
 
+### ADR-005: Frontend Auth and Session Storage
+- **Date:** 2026-12-13
+- **Status:** Accepted (code owner decision, 2026-12-13); Security Reviewer approval pending
+- **Context:** ADR-003 establishes short-lived RS256 JWT access tokens (`Authorization: Bearer <token>`) and rotatable refresh tokens (`refresh_tokens` table with `family_id` and SHA-256 `token_hash`). The React + TypeScript SPA needs a concrete storage, refresh, and multi-tab synchronization strategy that protects player sessions and wallet operations against XSS token exfiltration and CSRF without breaking local dev or future multi-service deployments.
+- **Decision Drivers:**
+  - Strongest backend-enforced security against XSS token theft (refresh token must not be readable by JavaScript).
+  - Protection against CSRF on cookie-authenticated endpoints.
+  - Clean session continuity across page reloads and multiple browser tabs without refresh-token reuse false positives (`family_id` revocation).
+  - Alignment with `casino/openapi-phase-1.yaml` (`/v1/auth/login`, `/v1/auth/refresh`, `/v1/auth/logout`).
+- **Options Considered:**
+  - **Option A — `HttpOnly; Secure; SameSite=Strict` Refresh Cookie + In-Memory Access Token (Selected):** Backend sets the refresh token in an `HttpOnly; Secure; SameSite=Strict` cookie scoped to `/v1/auth` on `/v1/auth/login` and rotates it on `/v1/auth/refresh`; `/v1/auth/logout` clears the cookie and revokes the token family. The SPA keeps the short-lived RS256 access token strictly in JavaScript memory (never `localStorage` or `sessionStorage`), sends it via `Authorization: Bearer <token>`, uses a single-flight refresh promise to serialize concurrent `401` refreshes within a tab, and propagates auth state (`LOGOUT` / session refresh) across tabs via `BroadcastChannel`.
+  - **Option B — Refresh Token in `sessionStorage` / `localStorage` + JSON Body Refresh (Rejected):** Simpler CORS/cookie setup, but any XSS vulnerability can exfiltrate the long-lived refresh token directly from Web Storage. Rejected by the code owner in favor of Option A's stronger backend security.
+- **Decision:** Adopt **Option A** (selected by the code owner for strongest backend security).
+- **Mechanics:**
+  - **Cookie attributes:** `HttpOnly; Secure; SameSite=Strict; Path=/v1/auth` (in local `dev` over HTTP `localhost`, `Secure` may be toggled via dev-only config while remaining mandatory in all deployed environments).
+  - **Access token:** Returned in the JSON response body of `/v1/auth/login` and `/v1/auth/refresh`, held only in SPA memory, and attached as `Authorization: Bearer <token>` on API calls.
+  - **Single-flight refresh:** The SPA HTTP client coalesces concurrent `401` responses into a single in-flight `POST /v1/auth/refresh` request (`credentials: 'include'`) so parallel API calls do not trigger refresh-token reuse detection (`family_id` revocation). On page reload, the SPA performs one silent `POST /v1/auth/refresh` to hydrate memory.
+  - **Multi-tab propagation:** Use `BroadcastChannel` (same-origin) to broadcast `LOGOUT` and `SELF_EXCLUDED` events across tabs so all open tabs immediately clear their in-memory access token and redirect to login.
+- **CSRF & CORS Controls:**
+  - **CSRF:** `SameSite=Strict` prevents cross-site cookie attachment on `/v1/auth/refresh` and `/v1/auth/logout`. As defense in depth, state-changing cookie endpoints validate `Origin` / `Referer` against the configured frontend allowlist (and require a custom non-simple header such as `X-Requested-With` or `Content-Type: application/json` to force CORS preflight).
+  - **CORS:** Restrict `Access-Control-Allow-Origin` to the exact configured React frontend origin (never `*`) with `Access-Control-Allow-Credentials: true`, and allow only the required methods and headers (`Authorization`, `Content-Type`, `Idempotency-Key`, `X-Correlation-Id`).
+- **Consequences:**
+  - **Positive:** Refresh tokens are inaccessible to JavaScript (mitigating XSS exfiltration); access tokens leave no persistent Web Storage footprint; `SameSite=Strict` + origin checks mitigate CSRF.
+  - **Negative / Follow-up:** Requires `casino/openapi-phase-1.yaml` updates (cookie auth / `Set-Cookie` on `/v1/auth/login`, `/v1/auth/refresh`, `/v1/auth/logout`, handled next by the API Designer) and explicit CORS + cookie configuration in Spring Security and local Vite dev proxy.
+
 ---
 
 ## 5. Failure Modes & Operational Notes
