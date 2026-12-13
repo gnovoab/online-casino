@@ -177,14 +177,12 @@ paths:
                 $ref: '#/components/schemas/AuthTokenResponse'
         '401':
           description: |
-            Missing, invalid, expired, duplicate, or reused refresh cookie (after
-            `Origin` and `X-Casino-Client` checks pass); clears the
-            `__Secure-casino_rt` cookie (`ClearCookie`, `Max-Age=0`).
+            Unauthorized (after `Origin` and `X-Casino-Client` checks pass):
+            - Duplicate `__Secure-casino_rt` cookies: fails closed with `401`, **no** `Set-Cookie` header is emitted, and nothing is rotated or revoked.
+            - Missing, invalid, expired, or reused refresh cookie: clears the `__Secure-casino_rt` cookie via `Set-Cookie` (`ClearCookie`, `Max-Age=0`).
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
-            Set-Cookie:
-              $ref: '#/components/headers/ClearCookie'
           content:
             application/problem+json:
               schema:
@@ -240,13 +238,11 @@ paths:
         '401':
           description: |
             Duplicate `__Secure-casino_rt` cookies presented (after `Origin` and
-            `X-Casino-Client` checks pass); rejected without revoking and clears
-            the `__Secure-casino_rt` cookie (`ClearCookie`, `Max-Age=0`).
+            `X-Casino-Client` checks pass): fails closed with `401`, **no**
+            `Set-Cookie` header is emitted, and nothing is rotated or revoked.
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
-            Set-Cookie:
-              $ref: '#/components/headers/ClearCookie'
           content:
             application/problem+json:
               schema:
