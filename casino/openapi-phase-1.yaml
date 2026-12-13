@@ -216,8 +216,9 @@ paths:
         header and an exact configured allowed frontend `Origin` header;
         `Authorization: Bearer` is not required. Idempotent: returns `204 No Content`
         with `ClearCookie` even when the cookie is missing or already revoked,
-        provided `Origin` and `X-Casino-Client` checks pass. All `/v1/auth/*`
-        responses emit `Cache-Control: no-store`.
+        provided `Origin` and `X-Casino-Client` checks pass. Duplicate
+        `__Secure-casino_rt` cookies are rejected with `401` without revoking.
+        All `/v1/auth/*` responses emit `Cache-Control: no-store`.
       security:
         - refreshCookie: []
       parameters:
@@ -236,6 +237,20 @@ paths:
               $ref: '#/components/headers/RateLimitRemaining'
             RateLimit-Reset:
               $ref: '#/components/headers/RateLimitReset'
+        '401':
+          description: |
+            Duplicate `__Secure-casino_rt` cookies presented (after `Origin` and
+            `X-Casino-Client` checks pass); rejected without revoking and clears
+            the `__Secure-casino_rt` cookie (`ClearCookie`, `Max-Age=0`).
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            Set-Cookie:
+              $ref: '#/components/headers/ClearCookie'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
         '403':
           description: |
             Missing or foreign `Origin` header, or missing/invalid `X-Casino-Client`
