@@ -29,9 +29,15 @@ public class SimulatedGamstopAdapter implements GamstopPort {
   /**
    * Simulated Phase 1 GAMSTOP adapter protected by Resilience4j CircuitBreaker and Retry.
    * Fail-closed fallback returns UNAVAILABLE on any unhandled error or open circuit.
+   *
+   * <p>Aspect order (Resilience4j default): {@code Retry( CircuitBreaker( call ) )}. Retry is the
+   * outermost decorator, so each attempt is recorded by the circuit breaker and re-tried on
+   * transient failure. The single fallback therefore lives on {@code @Retry} only: a {@code
+   * fallbackMethod} on the inner {@code @CircuitBreaker} would swallow the exception before Retry
+   * could see it, and retries would never run.
    */
   @Override
-  @CircuitBreaker(name = "gamstop", fallbackMethod = "fallbackUnavailable")
+  @CircuitBreaker(name = "gamstop")
   @Retry(name = "gamstop", fallbackMethod = "fallbackUnavailable")
   public GamstopOutcome check(GamstopCheckRequest request) {
     // Runs inside the Resilience4j proxies, so every attempt gets its own span; observe() records
