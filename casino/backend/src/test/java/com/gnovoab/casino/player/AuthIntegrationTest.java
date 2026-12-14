@@ -939,6 +939,56 @@ class AuthIntegrationTest {
   }
 
   @Test
+  @DisplayName(
+      "AC-NFR-1: 6th login for one account is 429 with headers even from a new IP, while another"
+          + " account from that same IP is not blocked")
+  void loginPerAccountLimitIsIndependentOfIpAndOtherAccounts() throws Exception {
+    savePlayer("limited@example.com", "limited_user", "StrongPass123!", PlayerStatus.ACTIVE);
+    savePlayer("other@example.com", "other_user", "StrongPass123!", PlayerStatus.ACTIVE);
+
+    for (int i = 1; i <= 5; i++) {
+      int attempt = i;
+      mockMvc
+          .perform(
+              post("/v1/auth/login")
+                  .with(request -> withRemoteAddr(request, "198.51.100." + attempt))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"identifier\":\"limited_user\",\"password\":\"WrongPass123!\"}"))
+          .andExpect(status().isUnauthorized());
+    }
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .with(request -> withRemoteAddr(request, "198.51.100.200"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"  LIMITED_User \",\"password\":\"StrongPass123!\"}"))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+        .andExpect(header().string(RateLimitFilter.HEADER_LIMIT, "5"))
+        .andExpect(header().string(RateLimitFilter.HEADER_REMAINING, "0"))
+        .andExpect(header().exists(RateLimitFilter.HEADER_RESET))
+        .andExpect(jsonPath("$.errorCode").value("RATE_LIMIT_EXCEEDED"));
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .with(request -> withRemoteAddr(request, "198.51.100.200"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"other_user\",\"password\":\"StrongPass123!\"}"))
+        .andExpect(status().isOk())
+        .andExpect(header().string(RateLimitFilter.HEADER_LIMIT, "5"))
+        .andExpect(header().string(RateLimitFilter.HEADER_REMAINING, "3"));
+  }
+
+  private static org.springframework.mock.web.MockHttpServletRequest withRemoteAddr(
+      org.springframework.mock.web.MockHttpServletRequest request, String remoteAddr) {
+    request.setRemoteAddr(remoteAddr);
+    return request;
+  }
+
+  @Test
   @DisplayName("OpenAPI 3.1 spec documents /v1/auth/login, /v1/auth/refresh, and /v1/auth/logout")
   void openApiDocsIncludeAuthEndpoints() throws Exception {
     mockMvc
