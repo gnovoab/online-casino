@@ -17,6 +17,7 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -108,6 +109,20 @@ public class GlobalExceptionHandler {
           ex.getSupportedHttpMethods().toArray(org.springframework.http.HttpMethod[]::new));
     }
     return builder.body(problem);
+  }
+
+  @ExceptionHandler(NoResourceFoundException.class)
+  public ResponseEntity<ProblemDetail> handleNoResourceFound(NoResourceFoundException ex) {
+    LOG.info("Resource not found: {}", ex.getResourcePath());
+    ProblemDetail problem =
+        buildProblemDetail(
+            HttpStatus.NOT_FOUND,
+            "Not Found",
+            "The requested resource does not exist.",
+            "NOT_FOUND");
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(problem);
   }
 
   @ExceptionHandler(Exception.class)
