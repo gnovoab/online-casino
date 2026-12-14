@@ -21,7 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
  * dependency on external compliance adapters (enforced by ArchUnit).
  *
  * <p>Global lock order across flows: {@code advisory(identity_hash)} -&gt; {@code players} -&gt;
- * {@code wallets} / {@code refresh_tokens} / {@code compliance_audit_logs}.
+ * {@code wallets} / {@code self_exclusions} / {@code refresh_tokens} / {@code
+ * compliance_audit_logs}.
  */
 @Service
 public class RegistrationTransactionService {
@@ -93,12 +94,9 @@ public class RegistrationTransactionService {
    * ACID transaction.
    *
    * <p>Global lock order: {@code advisory(identity_hash)} -&gt; {@code players} -&gt; {@code
-   * wallets} / {@code refresh_tokens} / {@code compliance_audit_logs}. The registration side now
-   * acquires {@link IdentityHashAdvisoryLock} before the self-exclusion re-check and player insert.
-   * Future Slice 1.4 self-exclusion creation must also acquire the same {@link
-   * IdentityHashAdvisoryLock} at the start of its write transaction (before locking {@code players}
-   * and inserting into {@code self_exclusions}) to close the remaining {@code READ COMMITTED}
-   * write-skew window.
+   * wallets} / {@code self_exclusions} / {@code refresh_tokens} / {@code compliance_audit_logs}.
+   * Both registration commit and self-exclusion activation acquire {@link IdentityHashAdvisoryLock}
+   * first inside their write transactions to close the {@code READ COMMITTED} write-skew window.
    */
   @Transactional
   public RegistrationCommit commitRegistration(
