@@ -51,6 +51,15 @@ describe("safeReturnTo", () => {
   it.each(["/wallet", "/profile?x=1", "/"])("keeps safe path %s", (p) => {
     expect(safeReturnTo(p)).toBe(p);
   });
+  it.each(["/LOGIN", "/Register?x=1", "/%6Cogin", "/login/", "/a/../login"])(
+    "rejects auth route %s case-insensitively and after normalisation",
+    (p) => {
+      expect(safeReturnTo(p)).toBe("/");
+    },
+  );
+  it("returns the normalised path, query and hash", () => {
+    expect(safeReturnTo("/a/./b?x=1#h")).toBe("/a/b?x=1#h");
+  });
   it.each([
     null,
     "",

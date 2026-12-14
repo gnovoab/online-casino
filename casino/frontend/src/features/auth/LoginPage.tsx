@@ -40,7 +40,7 @@ export function LoginPage() {
       const t = await loginPlayer(values);
       setSession({
         accessToken: t.accessToken,
-        expiresInSeconds: t.expiresInSeconds,
+        expiresAt: Date.now() + t.expiresInSeconds * 1000,
         lastLoginAt: t.lastLoginAt ?? null,
       });
     } catch (err) {

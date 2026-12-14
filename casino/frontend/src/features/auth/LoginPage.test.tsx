@@ -121,6 +121,20 @@ describe("LoginPage", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Sign In" })).toBeEnabled());
   });
 
+  it("caps an oversized Retry-After at one hour and ignores non-integers", async () => {
+    mockFetch(429, problem(429, "RATE_LIMIT_EXCEEDED"), { "Retry-After": "999999" });
+    renderAt("/login");
+    submit();
+    expect(await screen.findByRole("alert")).toHaveTextContent("wait 3600 seconds");
+  });
+
+  it("ignores a fractional Retry-After", async () => {
+    mockFetch(429, problem(429, "RATE_LIMIT_EXCEEDED"), { "Retry-After": "1.5" });
+    renderAt("/login");
+    submit();
+    expect(await screen.findByRole("alert")).toHaveTextContent("wait a moment");
+  });
+
   it("falls back to the 15 minute copy when Retry-After is absent", async () => {
     mockFetch(423, problem(423, "ACCOUNT_LOCKED"));
     renderAt("/login");

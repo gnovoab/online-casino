@@ -116,6 +116,27 @@ describe("RegisterPage", () => {
     expect(screen.getByRole("link", { name: /responsible gambling support/i })).toBeVisible();
   });
 
+  it("shows generic copy and no support link for 403 with a non-JSON body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("<html>Forbidden</html>", { status: 403 })),
+    );
+    renderAt("/register");
+    fillAndSubmit();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.queryByRole("link", { name: /responsible gambling support/i })).toBeNull();
+  });
+
+  it("shows generic copy and no DOB highlight for 422 with an unknown errorCode", async () => {
+    mockFetch(422, problem(422, "SOMETHING_ELSE"));
+    renderAt("/register");
+    fillAndSubmit();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Something went wrong/);
+    expect(screen.queryByText(/at least 18 years old/)).toBeNull();
+    expect(screen.getByLabelText("Date of birth")).not.toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByRole("link", { name: /responsible gambling support/i })).toBeNull();
+  });
+
   it("disables submit during a 429 cooldown and shows loading state", async () => {
     mockFetch(429, problem(429, "RATE_LIMIT_EXCEEDED"), { "Retry-After": "45" });
     renderAt("/register");

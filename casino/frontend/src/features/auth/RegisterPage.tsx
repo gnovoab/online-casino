@@ -65,7 +65,7 @@ export function RegisterPage() {
       const server: Errors = Object.fromEntries(
         apiError.fieldErrors.map((f) => [f.field, f.message]),
       );
-      if (apiError.status === 422)
+      if (apiError.status === 422 && apiError.errorCode === "UNDERAGE_APPLICANT")
         server.dateOfBirth = "You must be at least 18 years old to register.";
       setErrors(server);
       focusErrors(Object.keys(server));

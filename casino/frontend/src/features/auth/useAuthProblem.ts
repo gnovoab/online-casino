@@ -18,15 +18,19 @@ function describe(err: ApiError, remaining: number, context: "login" | "register
     case 401:
       return { tone: "danger", text: "Invalid email/username or password." };
     case 403:
-      return {
-        tone: "danger",
-        support: true,
-        text: "Access is blocked because an active self-exclusion or GAMSTOP exclusion applies to this account.",
-      };
+      if (err.errorCode === "SELF_EXCLUDED" || err.errorCode === "GAMSTOP_EXCLUDED")
+        return {
+          tone: "danger",
+          support: true,
+          text: "Access is blocked because an active self-exclusion or GAMSTOP exclusion applies to this account.",
+        };
+      break;
     case 409:
       return { tone: "danger", text: "An account with this email or username already exists." };
     case 422:
-      return { tone: "danger", text: "You must be at least 18 years old to register." };
+      if (err.errorCode === "UNDERAGE_APPLICANT")
+        return { tone: "danger", text: "You must be at least 18 years old to register." };
+      break;
     case 423:
       return {
         tone: "warning",

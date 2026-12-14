@@ -3,7 +3,8 @@ import { createContext, useContext } from "react";
 /** Access-token session held in memory only (never Web Storage). */
 export interface Session {
   accessToken: string;
-  expiresInSeconds: number;
+  /** Absolute expiry, epoch milliseconds. */
+  expiresAt: number;
   lastLoginAt: string | null;
 }
 export interface AuthState {

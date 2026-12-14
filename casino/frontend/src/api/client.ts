@@ -38,11 +38,12 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     /* non-JSON error body: fall back to status-only mapping */
   }
   const retryAfter = Number(res.headers.get("Retry-After"));
+  const validRetryAfter = Number.isInteger(retryAfter) && retryAfter > 0;
   throw new ApiError(
     res.status,
     typeof problem.errorCode === "string" ? problem.errorCode : "UNKNOWN",
     Array.isArray(problem.fieldErrors) ? problem.fieldErrors : [],
-    retryAfter > 0 ? retryAfter : undefined,
+    validRetryAfter ? Math.min(retryAfter, 3600) : undefined,
   );
 }
 
