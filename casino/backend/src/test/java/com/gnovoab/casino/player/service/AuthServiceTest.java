@@ -18,7 +18,6 @@ import com.gnovoab.casino.player.domain.ComplianceOutcome;
 import com.gnovoab.casino.player.domain.LoginRequest;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
-import com.gnovoab.casino.player.domain.RefreshTokenRequest;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashProperties;
 import com.gnovoab.casino.shared.security.IdentityHashService;
@@ -99,13 +98,14 @@ class AuthServiceTest {
         .thenReturn(new AuthTransactionService.LoginCommit.Issued(previousLogin));
     when(jwtService.issueAccessToken(player.getId(), "lucky_player")).thenReturn("jwt-token");
 
-    AuthTokenResponse response =
+    AuthService.AuthSessionResult session =
         authService.login(new LoginRequest("  lucky_player  ", "StrongPass123!"));
+    AuthTokenResponse response = session.tokenResponse();
 
     assertThat(response.accessToken()).isEqualTo("jwt-token");
     assertThat(response.tokenType()).isEqualTo("Bearer");
     assertThat(response.expiresInSeconds()).isEqualTo(900L);
-    assertThat(response.refreshToken()).startsWith("rt_");
+    assertThat(session.refreshToken()).startsWith("rt_");
     assertThat(response.lastLoginAt()).isEqualTo(previousLogin);
     assertThat(meterRegistry.counter("auth.login.total", "outcome", "success").count())
         .isEqualTo(1.0);
@@ -127,7 +127,7 @@ class AuthServiceTest {
     when(jwtService.issueAccessToken(player.getId(), "prev_player")).thenReturn("jwt-prev");
 
     AuthTokenResponse response =
-        authService.login(new LoginRequest("prev@example.com", "StrongPass123!"));
+        authService.login(new LoginRequest("prev@example.com", "StrongPass123!")).tokenResponse();
 
     assertThat(response.accessToken()).isEqualTo("jwt-prev");
     assertThat(meterRegistry.counter("auth.login.total", "outcome", "success").count())
@@ -330,72 +330,80 @@ class AuthServiceTest {
                 playerId, "lucky_player", FIXED_NOW));
     when(jwtService.issueAccessToken(playerId, "lucky_player")).thenReturn("new-jwt");
 
-    AuthTokenResponse response =
-        authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901"));
+    AuthService.AuthSessionResult session =
+        authService.refresh("rt_01234567890123456789012345678901");
 
-    assertThat(response.accessToken()).isEqualTo("new-jwt");
-    assertThat(response.refreshToken()).startsWith("rt_");
+    assertThat(session.tokenResponse().accessToken()).isEqualTo("new-jwt");
+    assertThat(session.refreshToken()).startsWith("rt_");
     assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "success").count())
         .isEqualTo(1.0);
   }
 
   @Test
-  @DisplayName("refresh rejects reused token with 401 INVALID_REFRESH_TOKEN")
+  @DisplayName("refresh rejects reused token with 401 INVALID_REFRESH_TOKEN and ClearCookie")
   void refreshReusedTokenThrowsUnauthorized() {
     when(txService.rotateRefreshToken(any(), any(), any()))
         .thenReturn(
             new AuthTransactionService.RefreshRotationResult.ReuseDetected(UUID.randomUUID()));
 
-    assertThatThrownBy(() ->
-            authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901")))
+    assertThatThrownBy(() -> authService.refresh("rt_01234567890123456789012345678901"))
         .isInstanceOf(CasinoException.class)
-        .satisfies(ex ->
-            assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.isClearRefreshCookie()).isTrue();
+        });
     assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "reuse_detected").count())
         .isEqualTo(1.0);
   }
 
   @Test
-  @DisplayName("refresh rejects excluded player with 403 SELF_EXCLUDED")
+  @DisplayName("refresh rejects excluded player with 403 SELF_EXCLUDED and ClearCookie")
   void refreshExcludedPlayerThrowsForbidden() {
     when(txService.rotateRefreshToken(any(), any(), any()))
         .thenReturn(new AuthTransactionService.RefreshRotationResult.PlayerExcluded());
 
-    assertThatThrownBy(() ->
-            authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901")))
+    assertThatThrownBy(() -> authService.refresh("rt_01234567890123456789012345678901"))
         .isInstanceOf(CasinoException.class)
-        .satisfies(
-            ex -> assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.isClearRefreshCookie()).isTrue();
+        });
     assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "self_excluded").count())
         .isEqualTo(1.0);
   }
 
   @Test
-  @DisplayName("refresh rejects invalid token with 401 INVALID_REFRESH_TOKEN")
+  @DisplayName("refresh rejects invalid token with 401 INVALID_REFRESH_TOKEN and ClearCookie")
   void refreshInvalidTokenThrowsUnauthorized() {
     when(txService.rotateRefreshToken(any(), any(), any()))
         .thenReturn(new AuthTransactionService.RefreshRotationResult.Invalid());
 
-    assertThatThrownBy(() ->
-            authService.refresh(new RefreshTokenRequest("rt_01234567890123456789012345678901")))
+    assertThatThrownBy(() -> authService.refresh("rt_01234567890123456789012345678901"))
         .isInstanceOf(CasinoException.class)
-        .satisfies(ex ->
-            assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.isClearRefreshCookie()).isTrue();
+        });
     assertThat(meterRegistry.counter("auth.refresh.total", "outcome", "invalid").count())
         .isEqualTo(1.0);
   }
 
   @Test
-  @DisplayName("logout revokes hashed refresh token")
-  void logoutValidRequestRevokesToken() {
-    UUID playerId = UUID.randomUUID();
+  @DisplayName(
+      "AC-LOG-8: logout revokes hashed refresh token when present and is idempotent when null")
+  void logoutValidRequestRevokesTokenAndHandlesMissingToken() {
     String rawToken = "rt_01234567890123456789012345678901";
 
-    authService.logout(playerId, new RefreshTokenRequest(rawToken));
+    authService.logout(rawToken);
+    verify(txService).revokeRefreshToken(tokenHashService.sha256Hex(rawToken));
 
-    verify(txService).revokeRefreshToken(playerId, tokenHashService.sha256Hex(rawToken));
+    authService.logout(null);
+    authService.logout("   ");
     assertThat(meterRegistry.counter("auth.logout.total", "outcome", "success").count())
-        .isEqualTo(1.0);
+        .isEqualTo(3.0);
   }
 
   private Player activePlayer(String email, String username, String rawPassword) {

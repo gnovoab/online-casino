@@ -248,11 +248,16 @@ public class AuthTransactionService {
   }
 
   @Transactional
-  public void revokeRefreshToken(UUID playerId, String tokenHash) {
+  public void revokeRefreshToken(String tokenHash) {
     Instant now = clock.instant();
+    Optional<UUID> ownerId = refreshTokenRepository.findPlayerIdByTokenHash(tokenHash);
+    if (ownerId.isEmpty()) {
+      return;
+    }
+    playerRepository.findByIdForUpdate(ownerId.get());
     refreshTokenRepository
         .findByTokenHash(tokenHash)
-        .filter(rt -> rt.getPlayerId().equals(playerId) && !rt.isRevoked())
+        .filter(rt -> !rt.isRevoked())
         .ifPresent(rt -> {
           rt.setRevokedAt(now);
           refreshTokenRepository.save(rt);

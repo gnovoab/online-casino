@@ -1,5 +1,6 @@
 package com.gnovoab.casino.shared.config;
 
+import com.gnovoab.casino.shared.security.RefreshCookieSupport;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
@@ -12,6 +13,7 @@ import org.springframework.context.annotation.Configuration;
 public class OpenApiConfig {
 
   public static final String BEARER_AUTH_SCHEME = "bearerAuth";
+  public static final String REFRESH_COOKIE_SCHEME = "refreshCookie";
 
   @Bean
   public OpenAPI casinoOpenApi() {
@@ -30,6 +32,12 @@ public class OpenApiConfig {
                     new SecurityScheme()
                         .type(SecurityScheme.Type.HTTP)
                         .scheme("bearer")
-                        .bearerFormat("JWT")));
+                        .bearerFormat("JWT"))
+                .addSecuritySchemes(
+                    REFRESH_COOKIE_SCHEME,
+                    new SecurityScheme()
+                        .type(SecurityScheme.Type.APIKEY)
+                        .in(SecurityScheme.In.COOKIE)
+                        .name(RefreshCookieSupport.COOKIE_NAME)));
   }
 }

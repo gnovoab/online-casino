@@ -329,18 +329,28 @@ class AuthTransactionServiceTest {
 
   @Test
   @DisplayName(
-      "revokeRefreshToken is idempotent when token belongs to another player or is revoked")
-  void revokeRefreshTokenIgnoresWrongPlayerOrAlreadyRevoked() {
+      "AC-LOG-8: revokeRefreshToken locks owner, revokes active token, and is idempotent when"
+          + " unknown or already revoked")
+  void revokeRefreshTokenRevokesActiveAndIsIdempotentWhenUnknownOrRevoked() {
     UUID ownerId = UUID.randomUUID();
     RefreshToken token = refreshToken(ownerId, "tok-hash", FIXED_NOW.plusSeconds(3600));
+    when(refreshTokenRepository.findPlayerIdByTokenHash("unknown-hash"))
+        .thenReturn(Optional.empty());
+    when(refreshTokenRepository.findPlayerIdByTokenHash("tok-hash"))
+        .thenReturn(Optional.of(ownerId));
     when(refreshTokenRepository.findByTokenHash("tok-hash")).thenReturn(Optional.of(token));
 
-    txService.revokeRefreshToken(UUID.randomUUID(), "tok-hash");
+    txService.revokeRefreshToken("unknown-hash");
     verify(refreshTokenRepository, never()).save(any());
 
-    token.setRevokedAt(FIXED_NOW.minusSeconds(5));
-    txService.revokeRefreshToken(ownerId, "tok-hash");
-    verify(refreshTokenRepository, never()).save(any());
+    txService.revokeRefreshToken("tok-hash");
+    assertThat(token.isRevoked()).isTrue();
+    verify(playerRepository).findByIdForUpdate(ownerId);
+    verify(refreshTokenRepository).save(token);
+
+    // Calling again on already-revoked token does not save a second time
+    txService.revokeRefreshToken("tok-hash");
+    verify(refreshTokenRepository, org.mockito.Mockito.times(1)).save(token);
   }
 
   @Test
