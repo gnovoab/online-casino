@@ -113,6 +113,8 @@ describe("LoginPage", () => {
     submit();
     expect(await screen.findByRole("alert")).toHaveTextContent("Try again in 01:30.");
     expect(screen.getByRole("button", { name: "Sign In" })).toBeDisabled();
+    // Flush the passive effect so the countdown timer is scheduled before the clock advances.
+    await act(async () => {});
     act(() => vi.advanceTimersByTime(1000));
     expect(screen.getByRole("alert")).toHaveTextContent("Try again in 01:29.");
     for (let i = 0; i < 89; i++) act(() => vi.advanceTimersByTime(1000));
