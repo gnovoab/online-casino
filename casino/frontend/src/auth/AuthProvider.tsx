@@ -5,34 +5,34 @@ import { AuthContext, type Session } from "./authContext";
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSessionState] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
-  const manualMutationRef = useRef(false);
+  const mutationEpochRef = useRef(0);
 
   const setSession = useCallback((next: Session) => {
-    manualMutationRef.current = true;
+    mutationEpochRef.current += 1;
     setSessionState(next);
   }, []);
 
   const clearSession = useCallback(() => {
-    manualMutationRef.current = true;
+    mutationEpochRef.current += 1;
     setSessionState(null);
   }, []);
 
   const logout = useCallback(async () => {
-    manualMutationRef.current = true;
+    mutationEpochRef.current += 1;
+    setSessionState(null);
     try {
       await logoutPlayer();
     } catch {
-      /* always clear local in-memory session even if network/server fails */
-    } finally {
-      setSessionState(null);
+      /* local in-memory session is already cleared */
     }
   }, []);
 
   useEffect(() => {
     let active = true;
+    const bootEpoch = mutationEpochRef.current;
     refreshSession()
       .then((res) => {
-        if (!active || manualMutationRef.current) return;
+        if (!active || mutationEpochRef.current !== bootEpoch) return;
         setSessionState({
           accessToken: res.accessToken,
           expiresAt: Date.now() + res.expiresInSeconds * 1000,

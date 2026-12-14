@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/authContext";
 import { Button } from "./Button";
@@ -7,13 +7,17 @@ export function Shell({ children }: { children: ReactNode }) {
   const { session, logout } = useAuth();
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
+  const inFlightRef = useRef(false);
 
   async function handleLogout() {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoggingOut(true);
     try {
       await logout();
       navigate("/");
     } finally {
+      inFlightRef.current = false;
       setLoggingOut(false);
     }
   }

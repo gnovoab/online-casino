@@ -60,9 +60,18 @@ async function post<T>(
 
 let inFlightRefresh: Promise<AuthTokenResponse> | null = null;
 
+async function awaitInFlightRefresh(): Promise<void> {
+  while (inFlightRefresh) {
+    await inFlightRefresh.catch(() => undefined);
+  }
+}
+
 export const registerPlayer = (req: RegisterPlayerRequest) =>
   post<PlayerProfileResponse>("/v1/auth/register", req);
-export const loginPlayer = (req: LoginRequest) => post<AuthTokenResponse>("/v1/auth/login", req);
+export async function loginPlayer(req: LoginRequest): Promise<AuthTokenResponse> {
+  await awaitInFlightRefresh();
+  return post<AuthTokenResponse>("/v1/auth/login", req);
+}
 export function refreshSession(): Promise<AuthTokenResponse> {
   if (!inFlightRefresh) {
     inFlightRefresh = post<AuthTokenResponse>(
@@ -75,4 +84,7 @@ export function refreshSession(): Promise<AuthTokenResponse> {
   }
   return inFlightRefresh;
 }
-export const logoutPlayer = () => post<void>("/v1/auth/logout", undefined, CLIENT_HEADERS);
+export async function logoutPlayer(): Promise<void> {
+  await awaitInFlightRefresh();
+  return post<void>("/v1/auth/logout", undefined, CLIENT_HEADERS);
+}
