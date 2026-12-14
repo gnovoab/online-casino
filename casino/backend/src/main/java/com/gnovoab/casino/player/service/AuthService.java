@@ -9,7 +9,6 @@ import com.gnovoab.casino.player.domain.ComplianceOutcome;
 import com.gnovoab.casino.player.domain.LoginRequest;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
-import com.gnovoab.casino.player.domain.RefreshTokenRequest;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.security.JwtService;
@@ -21,6 +20,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -65,7 +65,9 @@ public class AuthService {
         Objects.requireNonNull(passwordEncoder.encode("timing-parity-dummy-secret-value"));
   }
 
-  public AuthTokenResponse login(LoginRequest request) {
+  public record AuthSessionResult(AuthTokenResponse tokenResponse, String refreshToken) {}
+
+  public AuthSessionResult login(LoginRequest request) {
     String identifier = request.identifier().trim();
     Instant now = clock.instant();
 
@@ -122,7 +124,7 @@ public class AuthService {
           ComplianceOutcome.EXCLUDED,
           player.getId());
       meterRegistry.counter("auth.login.total", "outcome", "self_excluded").increment();
-      throw selfExcludedAtLogin();
+      throw selfExcluded();
     }
 
     GamstopOutcome gamstopOutcome = checkGamstopFailClosed(player);
@@ -147,7 +149,9 @@ public class AuthService {
             HttpStatus.FORBIDDEN,
             "GAMSTOP_EXCLUDED",
             "GAMSTOP Excluded",
-            "Account is blocked due to GAMSTOP self-exclusion.");
+            "Account is blocked due to GAMSTOP self-exclusion.",
+            null,
+            true);
       }
       case UNAVAILABLE -> {
         txService.recordComplianceAudit(
@@ -177,12 +181,13 @@ public class AuthService {
     if (commit instanceof AuthTransactionService.LoginCommit.Issued issued) {
       String accessToken = jwtService.issueAccessToken(player.getId(), player.getUsername());
       meterRegistry.counter("auth.login.total", "outcome", "success").increment();
-      return new AuthTokenResponse(
-          accessToken,
-          TOKEN_TYPE_BEARER,
-          jwtService.accessTokenTtlSeconds(),
-          rawRefreshToken,
-          issued.previousLastLoginAt());
+      AuthTokenResponse tokenResponse =
+          new AuthTokenResponse(
+              accessToken,
+              TOKEN_TYPE_BEARER,
+              jwtService.accessTokenTtlSeconds(),
+              issued.previousLastLoginAt());
+      return new AuthSessionResult(tokenResponse, rawRefreshToken);
     }
 
     // Excluded between the pre-check and commit (e.g. a concurrent self-exclusion). No tokens.
@@ -192,12 +197,12 @@ public class AuthService {
         ComplianceOutcome.EXCLUDED,
         player.getId());
     meterRegistry.counter("auth.login.total", "outcome", "self_excluded").increment();
-    throw selfExcludedAtLogin();
+    throw selfExcluded();
   }
 
-  public AuthTokenResponse refresh(RefreshTokenRequest request) {
+  public AuthSessionResult refresh(String rawRefreshToken) {
     Instant now = clock.instant();
-    String oldTokenHash = tokenHashService.sha256Hex(request.refreshToken());
+    String oldTokenHash = tokenHashService.sha256Hex(rawRefreshToken);
     String newRawRefreshToken = tokenHashService.generateOpaqueRefreshToken();
     String newTokenHash = tokenHashService.sha256Hex(newRawRefreshToken);
     Instant newExpiresAt = now.plus(Duration.ofDays(jwtService.refreshTokenTtlDays()));
@@ -208,12 +213,13 @@ public class AuthService {
     if (result instanceof AuthTransactionService.RefreshRotationResult.Rotated rotated) {
       String accessToken = jwtService.issueAccessToken(rotated.playerId(), rotated.username());
       meterRegistry.counter("auth.refresh.total", "outcome", "success").increment();
-      return new AuthTokenResponse(
-          accessToken,
-          TOKEN_TYPE_BEARER,
-          jwtService.accessTokenTtlSeconds(),
-          newRawRefreshToken,
-          rotated.lastLoginAt());
+      AuthTokenResponse tokenResponse =
+          new AuthTokenResponse(
+              accessToken,
+              TOKEN_TYPE_BEARER,
+              jwtService.accessTokenTtlSeconds(),
+              rotated.lastLoginAt());
+      return new AuthSessionResult(tokenResponse, newRawRefreshToken);
     }
 
     if (result instanceof AuthTransactionService.RefreshRotationResult.ReuseDetected) {
@@ -224,16 +230,18 @@ public class AuthService {
 
     if (result instanceof AuthTransactionService.RefreshRotationResult.PlayerExcluded) {
       meterRegistry.counter("auth.refresh.total", "outcome", "self_excluded").increment();
-      throw selfExcludedAtLogin();
+      throw selfExcluded();
     }
 
     meterRegistry.counter("auth.refresh.total", "outcome", "invalid").increment();
     throw invalidRefreshToken();
   }
 
-  public void logout(UUID authenticatedPlayerId, RefreshTokenRequest request) {
-    String tokenHash = tokenHashService.sha256Hex(request.refreshToken());
-    txService.revokeRefreshToken(authenticatedPlayerId, tokenHash);
+  public void logout(@Nullable String rawRefreshToken) {
+    if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
+      String tokenHash = tokenHashService.sha256Hex(rawRefreshToken);
+      txService.revokeRefreshToken(tokenHash);
+    }
     meterRegistry.counter("auth.logout.total", "outcome", "success").increment();
   }
 
@@ -267,12 +275,14 @@ public class AuthService {
         "The provided credentials are invalid.");
   }
 
-  private static CasinoException selfExcludedAtLogin() {
+  private static CasinoException selfExcluded() {
     return new CasinoException(
         HttpStatus.FORBIDDEN,
         "SELF_EXCLUDED",
         "Self-Excluded",
-        "Account is blocked due to active self-exclusion.");
+        "Account is blocked due to active self-exclusion.",
+        null,
+        true);
   }
 
   private static CasinoException invalidRefreshToken() {
@@ -280,6 +290,8 @@ public class AuthService {
         HttpStatus.UNAUTHORIZED,
         "INVALID_REFRESH_TOKEN",
         "Invalid Refresh Token",
-        "The provided refresh token is invalid, expired, or revoked.");
+        "The provided refresh token is invalid, expired, or revoked.",
+        null,
+        true);
   }
 }

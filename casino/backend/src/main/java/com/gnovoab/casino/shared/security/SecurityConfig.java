@@ -1,9 +1,15 @@
 package com.gnovoab.casino.shared.security;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.List;
+import java.util.Set;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -13,9 +19,47 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.CorsFilter;
 
 @Configuration
 public class SecurityConfig {
+
+  private static final List<String> ALLOWED_CORS_HEADERS =
+      List.of(
+          HttpHeaders.AUTHORIZATION,
+          HttpHeaders.CONTENT_TYPE,
+          "Idempotency-Key",
+          "X-Correlation-Id",
+          CookieAuthCsrfFilter.CLIENT_HEADER_NAME);
+
+  private static final List<String> EXPOSED_CORS_HEADERS =
+      List.of(
+          "X-Correlation-Id",
+          "RateLimit-Limit",
+          "RateLimit-Remaining",
+          "RateLimit-Reset",
+          HttpHeaders.RETRY_AFTER);
+
+  private static final String EXPOSED_CORS_HEADERS_VALUE = String.join(", ", EXPOSED_CORS_HEADERS);
+
+  /**
+   * Emits {@code Vary: Origin} on short-circuit filter responses (429 / 403) and attaches CORS
+   * credentials/allow-origin headers only when a single incoming {@code Origin} header exactly
+   * matches the configured allowlist (SEC-5 / PD-3).
+   */
+  public static void applyShortCircuitCorsHeaders(
+      HttpServletRequest request, HttpServletResponse response, Set<String> allowedOrigins) {
+    response.addHeader(HttpHeaders.VARY, HttpHeaders.ORIGIN);
+    String origin = CookieAuthCsrfFilter.singleHeaderValue(request, HttpHeaders.ORIGIN);
+    if (origin != null && allowedOrigins.contains(origin)) {
+      response.setHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+      response.setHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
+      response.setHeader(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED_CORS_HEADERS_VALUE);
+    }
+  }
 
   @Bean
   public PasswordEncoder passwordEncoder() {
@@ -23,11 +67,31 @@ public class SecurityConfig {
   }
 
   @Bean
+  public CorsConfigurationSource corsConfigurationSource(CorsProperties corsProperties) {
+    CorsConfiguration config = new CorsConfiguration();
+    config.setAllowedOrigins(corsProperties.effectiveAllowedOrigins());
+    config.setAllowCredentials(true);
+    config.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
+    config.setAllowedHeaders(ALLOWED_CORS_HEADERS);
+    config.setExposedHeaders(EXPOSED_CORS_HEADERS);
+
+    UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/**", config);
+    return source;
+  }
+
+  @Bean
   public SecurityFilterChain securityFilterChain(
-      HttpSecurity http, Environment env, JwtAuthenticationFilter jwtAuthenticationFilter)
+      HttpSecurity http,
+      Environment env,
+      JwtAuthenticationFilter jwtAuthenticationFilter,
+      CorsProperties corsProperties,
+      CorsConfigurationSource corsConfigurationSource)
       throws Exception {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
-    return http.csrf(AbstractHttpConfigurer::disable)
+    CookieAuthCsrfFilter cookieAuthCsrfFilter = new CookieAuthCsrfFilter(corsProperties);
+    return http.cors(cors -> cors.configurationSource(corsConfigurationSource))
+        .csrf(AbstractHttpConfigurer::disable)
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .exceptionHandling(ex ->
             ex.authenticationEntryPoint((request, response, authException) -> {
@@ -50,8 +114,13 @@ public class SecurityConfig {
             }))
         .authorizeHttpRequests(auth -> {
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
+          auth.requestMatchers(HttpMethod.GET, "/v1/lobby/games").permitAll();
           auth.requestMatchers(
-                  "/v1/lobby/games", "/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh")
+                  HttpMethod.POST,
+                  "/v1/auth/register",
+                  "/v1/auth/login",
+                  "/v1/auth/refresh",
+                  "/v1/auth/logout")
               .permitAll();
           if (isDev) {
             auth.requestMatchers(
@@ -73,6 +142,7 @@ public class SecurityConfig {
           }
           auth.anyRequest().authenticated();
         })
+        .addFilterBefore(cookieAuthCsrfFilter, CorsFilter.class)
         .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
         .build();
   }

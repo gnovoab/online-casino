@@ -28,6 +28,8 @@ logging:
 
 casino:
   security:
+    cors:
+      allow-dev-default: true
     jwt:
       allow-ephemeral-keys: true
     identity-hash:

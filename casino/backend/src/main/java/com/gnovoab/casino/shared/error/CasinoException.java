@@ -9,9 +9,10 @@ public class CasinoException extends RuntimeException {
   private final String errorCode;
   private final String title;
   private final @Nullable Long retryAfterSeconds;
+  private final boolean clearRefreshCookie;
 
   public CasinoException(HttpStatus status, String errorCode, String title, String detail) {
-    this(status, errorCode, title, detail, null);
+    this(status, errorCode, title, detail, null, false);
   }
 
   public CasinoException(
@@ -20,11 +21,22 @@ public class CasinoException extends RuntimeException {
       String title,
       String detail,
       @Nullable Long retryAfterSeconds) {
+    this(status, errorCode, title, detail, retryAfterSeconds, false);
+  }
+
+  public CasinoException(
+      HttpStatus status,
+      String errorCode,
+      String title,
+      String detail,
+      @Nullable Long retryAfterSeconds,
+      boolean clearRefreshCookie) {
     super(detail);
     this.status = status;
     this.errorCode = errorCode;
     this.title = title;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.clearRefreshCookie = clearRefreshCookie;
   }
 
   public HttpStatus getStatus() {
@@ -41,5 +53,9 @@ public class CasinoException extends RuntimeException {
 
   public @Nullable Long getRetryAfterSeconds() {
     return retryAfterSeconds;
+  }
+
+  public boolean isClearRefreshCookie() {
+    return clearRefreshCookie;
   }
 }

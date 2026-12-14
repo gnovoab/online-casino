@@ -35,7 +35,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @SpringBootTest(
     properties = {
       "casino.security.jwt.allow-ephemeral-keys=true",
-      "casino.security.identity-hash.allow-dev-default=true"
+      "casino.security.identity-hash.allow-dev-default=true",
+      "casino.security.cors.allow-dev-default=true"
     })
 @AutoConfigureMockMvc
 @Testcontainers
@@ -47,14 +48,17 @@ class RouteDenyByDefaultSecurityTest {
   private static final String SAMPLE_PATH_VARIABLE = "00000000-0000-0000-0000-000000000000";
 
   /**
-   * Documented public API routes from {@link SecurityConfig}. Every other mapped Spring MVC route
-   * must reject unauthenticated requests with 401 Unauthorized.
+   * Documented non-Bearer API routes from {@link SecurityConfig} (public routes plus ADR-005
+   * cookie-authenticated refresh/logout endpoints protected by Origin + X-Casino-Client CSRF
+   * checks). Every other mapped Spring MVC route must reject unauthenticated requests with 401
+   * Unauthorized.
    */
   private static final Set<RouteKey> DOCUMENTED_PUBLIC_ROUTES =
       Set.of(
           new RouteKey(HttpMethod.POST, "/v1/auth/register"),
           new RouteKey(HttpMethod.POST, "/v1/auth/login"),
           new RouteKey(HttpMethod.POST, "/v1/auth/refresh"),
+          new RouteKey(HttpMethod.POST, "/v1/auth/logout"),
           new RouteKey(HttpMethod.GET, "/v1/lobby/games"));
 
   @Container @ServiceConnection
@@ -115,5 +119,18 @@ class RouteDenyByDefaultSecurityTest {
         .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
         .andExpect(jsonPath("$.status").value(401))
         .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+  }
+
+  @ParameterizedTest(name = "POST {0} without Origin/X-Casino-Client -> 403 Forbidden")
+  @ValueSource(strings = {"/v1/auth/refresh", "/v1/auth/logout"})
+  @DisplayName(
+      "ADR-005: Cookie-authenticated auth routes fail closed with 403 without CSRF headers")
+  void cookieAuthRoutesFailClosedWithoutCsrfHeaders(String path) throws Exception {
+    mockMvc
+        .perform(request(HttpMethod.POST, path))
+        .andExpect(status().isForbidden())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(jsonPath("$.status").value(403))
+        .andExpect(jsonPath("$.errorCode").value("CSRF_ORIGIN_REJECTED"));
   }
 }
