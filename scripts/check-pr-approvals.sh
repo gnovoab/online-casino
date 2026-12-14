@@ -114,12 +114,17 @@ def is_tier2:
     or (test("(^|/)frontend/|\\.(ts|tsx|js|jsx)$"; "i") and test("(^|/)(auth|session|idempotency|self-?exclusion|canvas-?bridge)"; "i"))
   ));
 
+def trusted_association:
+  (.authorAssociation // "") | IN("OWNER", "MEMBER", "COLLABORATOR");
+
 def role_status($role; $sha):
-  ((.comments // []) | map(.body // "")) as $bodies
+  # Only maintainer-authored comments count, and the verdict must be its own line
+  # (so quoted or embedded text does not satisfy the gate).
+  ((.comments // []) | map(select(trusted_association)) | map(.body // "")) as $bodies
   | ($role + ": APPROVED @ " + $sha) as $exact
-  | if ($bodies | any(contains($exact))) then
+  | if ($bodies | any(test("(^|\n)[ \t]*" + $exact + "[ \t]*(\n|$)"))) then
       "PASS"
-    elif ($bodies | any(test($role + ": APPROVED @ [0-9a-fA-F]{7,40}"))) then
+    elif ($bodies | any(test("(^|\n)[ \t]*" + $role + ": APPROVED @ [0-9a-fA-F]{7,40}[ \t]*(\n|$)"))) then
       "STALE"
     else
       "MISSING"
