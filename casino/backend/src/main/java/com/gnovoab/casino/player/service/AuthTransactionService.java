@@ -26,8 +26,8 @@ import org.springframework.transaction.annotation.Transactional;
  * Intentionally has zero dependency on external compliance adapters (enforced by ArchUnit).
  *
  * <p>Global lock order across flows: {@code advisory(identity_hash)} -&gt; {@code players} -&gt;
- * {@code wallets} / {@code refresh_tokens} / {@code compliance_audit_logs}. Login, refresh,
- * registration, and self-exclusion all follow this order.
+ * {@code wallets} / {@code self_exclusions} / {@code refresh_tokens} / {@code
+ * compliance_audit_logs}. Login, refresh, registration, and self-exclusion all follow this order.
  */
 @Service
 public class AuthTransactionService {

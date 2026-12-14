@@ -15,9 +15,9 @@ import org.springframework.transaction.annotation.Transactional;
  * commits or rolls back.
  *
  * <p>Global lock order across all flows: {@code advisory(identity_hash)} -&gt; {@code players}
- * -&gt; {@code wallets} / {@code refresh_tokens} / {@code compliance_audit_logs}. Both registration
- * commit and future Slice 1.4 self-exclusion creation must acquire this lock first inside their
- * write transaction before locking {@code players} or inserting rows.
+ * -&gt; {@code wallets} / {@code self_exclusions} / {@code refresh_tokens} / {@code
+ * compliance_audit_logs}. Both registration commit and self-exclusion activation acquire this lock
+ * first inside their write transaction before locking {@code players} or inserting rows.
  */
 @Component
 public class IdentityHashAdvisoryLock {

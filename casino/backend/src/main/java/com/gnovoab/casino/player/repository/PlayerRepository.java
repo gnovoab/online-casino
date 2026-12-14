@@ -25,8 +25,8 @@ public interface PlayerRepository extends JpaRepository<Player, UUID> {
 
   /**
    * Loads the player under a row lock. Global lock order across flows is: {@code
-   * advisory(identity_hash)} -&gt; {@code players} -&gt; {@code wallets} / {@code refresh_tokens} /
-   * {@code compliance_audit_logs}.
+   * advisory(identity_hash)} -&gt; {@code players} -&gt; {@code wallets} / {@code self_exclusions}
+   * / {@code refresh_tokens} / {@code compliance_audit_logs}.
    */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT p FROM Player p WHERE p.id = :id")
