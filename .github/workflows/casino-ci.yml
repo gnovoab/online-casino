@@ -107,3 +107,10 @@ jobs:
           image-ref: casino-backend:ci
           severity: CRITICAL,HIGH
           exit-code: "1"
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Frontend dependency audit (production deps, high and critical)
+        working-directory: casino/frontend
+        run: npm audit --omit=dev --audit-level=high
