@@ -38,7 +38,7 @@ class RateLimitFilterTest {
       "H-1: Simultaneous burst of 10 register requests from same IP allows exact 5 and rejects"
           + " exact 5 with 429")
   void simultaneousBurstAllowsExactLimitAndRejectsExactExcess() throws Exception {
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter =
         new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
 
@@ -97,7 +97,7 @@ class RateLimitFilterTest {
   @DisplayName("M-2: Evicts expired window buckets on window rollover")
   void evictsExpiredWindowsOnRollover() throws Exception {
     MutableClock mutableClock = new MutableClock(WINDOW_1);
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter = new RateLimitFilter(properties, DEV_CORS, mutableClock);
     FilterChain passThrough = (req, res) -> {};
 
@@ -123,7 +123,7 @@ class RateLimitFilterTest {
           + " req/min per IP, shares canonical bucket for percent-encoded paths, and emits"
           + " Vary/CORS headers on 429")
   void rateLimitsRefreshAndLogoutAtTwentyPerMinute() throws Exception {
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter =
         new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
     FilterChain passThrough = (req, res) -> {};
@@ -168,7 +168,7 @@ class RateLimitFilterTest {
   @Test
   @DisplayName("SEC-1 & PD-1: Fails closed with 400 Bad Request on malformed percent-encoding")
   void failsClosedOnMalformedPercentEncoding() throws Exception {
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter =
         new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
     MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/%ZZ");
@@ -178,6 +178,47 @@ class RateLimitFilterTest {
 
     assertThat(res.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
     assertThat(res.getContentAsString()).contains("MALFORMED_REQUEST_PATH");
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: filter enforces only the per-IP login limit and never reads the body")
+  void loginFilterIsIpOnlyAndLeavesBodyUntouched() throws Exception {
+    RateLimitFilter filter =
+        new RateLimitFilter(
+            new RateLimitProperties(true, 5, 5, 20, 20, 60, 2),
+            DEV_CORS,
+            Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    String json = "{\"identifier\":\"alice\",\"password\":\"WrongPass123!\"}";
+    AtomicReference<String> seenBody = new AtomicReference<>();
+
+    for (int i = 1; i <= 5; i++) {
+      MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/login");
+      req.setRemoteAddr("192.0.2.7");
+      req.setContent(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      MockHttpServletResponse res = new MockHttpServletResponse();
+      filter.doFilter(
+          req,
+          res,
+          (request, response) ->
+              seenBody.set(
+                  new String(
+                      request.getInputStream().readAllBytes(),
+                      java.nio.charset.StandardCharsets.UTF_8)));
+      assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+      // The per-account limit (2) is not applied here; headers report the per-IP limit only.
+      assertThat(res.getHeader(RateLimitFilter.HEADER_LIMIT)).isEqualTo("5");
+      assertThat(res.getHeader(RateLimitFilter.HEADER_REMAINING)).isEqualTo(String.valueOf(5 - i));
+    }
+    assertThat(seenBody.get()).isEqualTo(json);
+
+    MockHttpServletRequest blocked = new MockHttpServletRequest("POST", "/v1/auth/login");
+    blocked.setRemoteAddr("192.0.2.7");
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    AtomicInteger reached = new AtomicInteger();
+    filter.doFilter(blocked, res, (r, s) -> reached.incrementAndGet());
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    assertThat(res.getContentAsString()).contains("RATE_LIMIT_EXCEEDED");
+    assertThat(reached.get()).isZero();
   }
 
   private static final class MutableClock extends Clock {

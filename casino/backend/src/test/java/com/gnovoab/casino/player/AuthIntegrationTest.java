@@ -23,6 +23,7 @@ import com.gnovoab.casino.shared.security.CookieAuthCsrfFilter;
 import com.gnovoab.casino.shared.security.CorsProperties;
 import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
+import com.gnovoab.casino.shared.web.AccountLoginRateLimiter;
 import com.gnovoab.casino.shared.web.RateLimitFilter;
 import jakarta.servlet.http.Cookie;
 import java.net.URI;
@@ -69,10 +70,16 @@ class AuthIntegrationTest {
   @Autowired private PasswordEncoder passwordEncoder;
   @Autowired private Clock clock;
   @Autowired private RateLimitFilter rateLimitFilter;
+  @Autowired private AccountLoginRateLimiter accountLoginRateLimiter;
+
+  private void resetRateLimits() {
+    rateLimitFilter.reset();
+    accountLoginRateLimiter.reset();
+  }
 
   @BeforeEach
   void setUp() {
-    rateLimitFilter.reset();
+    resetRateLimits();
     complianceAuditLogRepository.deleteAll();
     selfExclusionRepository.deleteAll();
     refreshTokenRepository.deleteAll();
@@ -158,7 +165,7 @@ class AuthIntegrationTest {
     savePlayer("lock@example.com", "lock_player", "StrongPass123!", PlayerStatus.ACTIVE);
 
     for (int i = 0; i < 5; i++) {
-      rateLimitFilter.reset();
+      resetRateLimits();
       mockMvc
           .perform(
               post("/v1/auth/login")
@@ -167,7 +174,7 @@ class AuthIntegrationTest {
           .andExpect(status().isUnauthorized());
     }
 
-    rateLimitFilter.reset();
+    resetRateLimits();
     mockMvc
         .perform(
             post("/v1/auth/login")
@@ -664,7 +671,7 @@ class AuthIntegrationTest {
         .andExpect(jsonPath("$.errorCode").value("INVALID_CLIENT_HEADER"));
 
     // Step 1 precedes Step 2: exceed 20 req/min on /v1/auth/logout with NO Origin -> 21st is 429
-    rateLimitFilter.reset();
+    resetRateLimits();
     for (int i = 0; i < 20; i++) {
       mockMvc.perform(post("/v1/auth/logout")).andExpect(status().isForbidden());
     }
@@ -740,7 +747,7 @@ class AuthIntegrationTest {
         .andExpect(jsonPath("$.errorCode").value("INVALID_CLIENT_HEADER"));
 
     // Encoded /v1/auth/%6cogin and /%761/auth/login share canonical /v1/auth/login bucket (limit 5)
-    rateLimitFilter.reset();
+    resetRateLimits();
     for (int i = 0; i < 3; i++) {
       mockMvc
           .perform(
@@ -936,6 +943,122 @@ class AuthIntegrationTest {
         .andExpect(header().string(RateLimitFilter.HEADER_LIMIT, "5"))
         .andExpect(header().string(RateLimitFilter.HEADER_REMAINING, "0"))
         .andExpect(jsonPath("$.errorCode").value("RATE_LIMIT_EXCEEDED"));
+  }
+
+  @Test
+  @DisplayName(
+      "AC-NFR-1: 6th login for one account is 429 with headers even from a new IP, while another"
+          + " account from that same IP is not blocked")
+  void loginPerAccountLimitIsIndependentOfIpAndOtherAccounts() throws Exception {
+    savePlayer("limited@example.com", "limited_user", "StrongPass123!", PlayerStatus.ACTIVE);
+    savePlayer("other@example.com", "other_user", "StrongPass123!", PlayerStatus.ACTIVE);
+
+    for (int i = 1; i <= 5; i++) {
+      int attempt = i;
+      mockMvc
+          .perform(
+              post("/v1/auth/login")
+                  .with(request -> withRemoteAddr(request, "198.51.100." + attempt))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"identifier\":\"limited_user\",\"password\":\"WrongPass123!\"}"))
+          .andExpect(status().isUnauthorized());
+    }
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .with(request -> withRemoteAddr(request, "198.51.100.200"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"  LIMITED_User \",\"password\":\"StrongPass123!\"}"))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+        .andExpect(header().string(RateLimitFilter.HEADER_LIMIT, "5"))
+        .andExpect(header().string(RateLimitFilter.HEADER_REMAINING, "0"))
+        .andExpect(header().exists(RateLimitFilter.HEADER_RESET))
+        .andExpect(jsonPath("$.errorCode").value("RATE_LIMIT_EXCEEDED"));
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .with(request -> withRemoteAddr(request, "198.51.100.200"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"other_user\",\"password\":\"StrongPass123!\"}"))
+        .andExpect(status().isOk())
+        .andExpect(header().string(RateLimitFilter.HEADER_LIMIT, "5"))
+        .andExpect(header().string(RateLimitFilter.HEADER_REMAINING, "3"));
+  }
+
+  @Test
+  @DisplayName(
+      "SEC-1: valid login JSON padded beyond 4 KiB is still subject to the per-account limit")
+  void paddedLoginBodyIsStillSubjectToPerAccountLimit() throws Exception {
+    savePlayer("padded@example.com", "padded_user", "StrongPass123!", PlayerStatus.ACTIVE);
+    String padding = " ".repeat(8192);
+    String paddedBody =
+        "{\"identifier\":\"padded_user\"," + padding + "\"password\":\"WrongPass123!\"}";
+
+    for (int i = 1; i <= 5; i++) {
+      int attempt = i;
+      mockMvc
+          .perform(
+              post("/v1/auth/login")
+                  .with(request -> withRemoteAddr(request, "203.0.113." + attempt))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(paddedBody))
+          .andExpect(status().isUnauthorized());
+    }
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .with(request -> withRemoteAddr(request, "203.0.113.200"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(paddedBody))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+        .andExpect(header().string(RateLimitFilter.HEADER_REMAINING, "0"))
+        .andExpect(jsonPath("$.errorCode").value("RATE_LIMIT_EXCEEDED"));
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: an IP-rejected login never consumes the per-account budget")
+  void ipRejectedLoginDoesNotConsumeAccountBudget() throws Exception {
+    savePlayer("budget@example.com", "budget_user", "StrongPass123!", PlayerStatus.ACTIVE);
+
+    for (int i = 0; i < 5; i++) {
+      mockMvc
+          .perform(
+              post("/v1/auth/login")
+                  .with(request -> withRemoteAddr(request, "192.0.2.1"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"identifier\":\"noise_user\",\"password\":\"WrongPass123!\"}"))
+          .andExpect(status().isUnauthorized());
+    }
+    for (int i = 0; i < 3; i++) {
+      mockMvc
+          .perform(
+              post("/v1/auth/login")
+                  .with(request -> withRemoteAddr(request, "192.0.2.1"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"identifier\":\"budget_user\",\"password\":\"StrongPass123!\"}"))
+          .andExpect(status().isTooManyRequests());
+    }
+
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .with(request -> withRemoteAddr(request, "192.0.2.50"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"budget_user\",\"password\":\"StrongPass123!\"}"))
+        .andExpect(status().isOk())
+        .andExpect(header().string(RateLimitFilter.HEADER_REMAINING, "4"));
+  }
+
+  private static org.springframework.mock.web.MockHttpServletRequest withRemoteAddr(
+      org.springframework.mock.web.MockHttpServletRequest request, String remoteAddr) {
+    request.setRemoteAddr(remoteAddr);
+    return request;
   }
 
   @Test

@@ -10,6 +10,7 @@ import com.gnovoab.casino.shared.config.OpenApiConfig;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.CookieAuthCsrfFilter;
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
+import com.gnovoab.casino.shared.web.AccountLoginRateLimiter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -19,6 +20,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -40,14 +42,17 @@ public class AuthController {
   private final AuthService authService;
   private final RegistrationService registrationService;
   private final RefreshCookieSupport refreshCookieSupport;
+  private final AccountLoginRateLimiter accountLoginRateLimiter;
 
   public AuthController(
       AuthService authService,
       RegistrationService registrationService,
-      RefreshCookieSupport refreshCookieSupport) {
+      RefreshCookieSupport refreshCookieSupport,
+      AccountLoginRateLimiter accountLoginRateLimiter) {
     this.authService = authService;
     this.registrationService = registrationService;
     this.refreshCookieSupport = refreshCookieSupport;
+    this.accountLoginRateLimiter = accountLoginRateLimiter;
   }
 
   @PostMapping("/register")
@@ -94,7 +99,13 @@ public class AuthController {
     @ApiResponse(responseCode = "429", description = "Rate limit exceeded"),
     @ApiResponse(responseCode = "503", description = "Compliance check unavailable")
   })
-  public ResponseEntity<AuthTokenResponse> login(@Valid @RequestBody LoginRequest request) {
+  public ResponseEntity<AuthTokenResponse> login(
+      @Valid @RequestBody LoginRequest request,
+      HttpServletRequest httpRequest,
+      HttpServletResponse response) {
+    // Per-account limit (AC-NFR-1): on the validated identifier, before any DB/BCrypt work so
+    // AC-LOG-9 timing parity is untouched. The per-IP limit already ran in RateLimitFilter.
+    accountLoginRateLimiter.enforce(request.identifier(), httpRequest, response);
     AuthService.AuthSessionResult session = authService.login(request);
     return ResponseEntity.ok()
         .header(

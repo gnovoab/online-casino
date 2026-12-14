@@ -9,8 +9,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -49,20 +47,22 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
   private final RateLimitProperties properties;
   private final Set<String> allowedOrigins;
-  private final Clock clock;
-  private final ConcurrentHashMap<String, WindowCounter> counters = new ConcurrentHashMap<>();
-  private final AtomicLong lastCleanupWindow = new AtomicLong(Long.MIN_VALUE);
+  private final FixedWindowCounter counters;
 
   public RateLimitFilter(
       RateLimitProperties properties, CorsProperties corsProperties, Clock clock) {
     this.properties = properties;
     this.allowedOrigins = Set.copyOf(corsProperties.effectiveAllowedOrigins());
-    this.clock = clock;
+    this.counters = new FixedWindowCounter(clock, properties.windowSeconds());
   }
 
+  /** Per-IP decision published on the request for downstream tighter-limit logic. */
+  public record Decision(int limit, int remaining, long resetSeconds) {}
+
+  public static final String DECISION_ATTRIBUTE = RateLimitFilter.class.getName() + ".DECISION";
+
   public void reset() {
-    counters.clear();
-    lastCleanupWindow.set(Long.MIN_VALUE);
+    counters.reset();
   }
 
   int trackedBucketCount() {
@@ -95,31 +95,17 @@ public class RateLimitFilter extends OncePerRequestFilter {
       return;
     }
 
-    long windowSeconds = properties.windowSeconds();
-    long nowEpochSec = clock.instant().getEpochSecond();
-    long windowStart = (nowEpochSec / windowSeconds) * windowSeconds;
-    long resetSeconds = Math.max(1L, (windowStart + windowSeconds) - nowEpochSec);
-
-    evictExpiredWindowsIfRolledOver(windowStart);
-
     // Proxy headers are resolved by Tomcat RemoteIp (trusted internal proxies only); never trust
     // X-Forwarded-For directly, or clients can mint a new rate-limit bucket per request.
     String clientIp = request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     String bucketKey = routeLimit.canonicalRoute() + ":" + clientIp;
 
-    WindowCounter counter =
-        counters.compute(
-            bucketKey,
-            (k, existing) -> {
-              if (existing == null || existing.windowStart() != windowStart) {
-                return new WindowCounter(windowStart, 1);
-              }
-              return new WindowCounter(windowStart, existing.count() + 1);
-            });
-
-    int currentCount = counter.count();
+    FixedWindowCounter.Hit hit = counters.hit(bucketKey);
+    int currentCount = hit.count();
+    long resetSeconds = hit.resetSeconds();
     int limit = routeLimit.limit();
     int remaining = Math.max(0, limit - currentCount);
+    request.setAttribute(DECISION_ATTRIBUTE, new Decision(limit, remaining, resetSeconds));
 
     response.setHeader(HEADER_LIMIT, String.valueOf(limit));
     response.setHeader(HEADER_REMAINING, String.valueOf(remaining));
@@ -163,15 +149,5 @@ public class RateLimitFilter extends OncePerRequestFilter {
     return null;
   }
 
-  private void evictExpiredWindowsIfRolledOver(long currentWindowStart) {
-    long previous = lastCleanupWindow.get();
-    if (currentWindowStart > previous
-        && lastCleanupWindow.compareAndSet(previous, currentWindowStart)) {
-      counters.entrySet().removeIf(entry -> entry.getValue().windowStart() < currentWindowStart);
-    }
-  }
-
   private record RouteLimit(String canonicalRoute, int limit) {}
-
-  private record WindowCounter(long windowStart, int count) {}
 }
