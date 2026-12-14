@@ -17,6 +17,8 @@ import com.gnovoab.casino.player.service.RegistrationService;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.JwtProperties;
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
+import com.gnovoab.casino.shared.web.AccountLoginRateLimiter;
+import com.gnovoab.casino.shared.web.RateLimitProperties;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -28,14 +30,19 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 @DisplayName("AuthController Unit Tests (ADR-005)")
 class AuthControllerTest {
+
+  private static final java.time.Clock CLOCK =
+      java.time.Clock.fixed(Instant.parse("2026-12-11T12:00:00Z"), java.time.ZoneOffset.UTC);
 
   private AuthService authService;
   private RegistrationService registrationService;
   private RefreshCookieSupport refreshCookieSupport;
   private AuthController controller;
+  private AccountLoginRateLimiter limiter;
 
   @BeforeEach
   void setUp() {
@@ -43,7 +50,10 @@ class AuthControllerTest {
     registrationService = mock(RegistrationService.class);
     refreshCookieSupport =
         new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true));
-    controller = new AuthController(authService, registrationService, refreshCookieSupport);
+    limiter =
+        new AccountLoginRateLimiter(new RateLimitProperties(true, 5, 5, 20, 20, 60, 3), CLOCK);
+    controller =
+        new AuthController(authService, registrationService, refreshCookieSupport, limiter);
   }
 
   @Test
@@ -89,7 +99,8 @@ class AuthControllerTest {
     when(authService.login(request))
         .thenReturn(new AuthService.AuthSessionResult(body, "rt_token"));
 
-    ResponseEntity<AuthTokenResponse> response = controller.login(request);
+    ResponseEntity<AuthTokenResponse> response =
+        controller.login(request, new MockHttpServletResponse());
 
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     assertThat(response.getBody()).isEqualTo(body);
@@ -102,6 +113,72 @@ class AuthControllerTest {
         .contains("SameSite=Strict")
         .doesNotContain("Domain=");
     verify(authService).login(request);
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: tighter account limit overrides IP RateLimit headers on a passing login")
+  void loginAccountLimitOverridesTighterHeaders() {
+    LoginRequest request = new LoginRequest("jane_doe", "StrongPass123!");
+    when(authService.login(request))
+        .thenReturn(
+            new AuthService.AuthSessionResult(
+                new AuthTokenResponse("jwt", "Bearer", 900L, null), "rt"));
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    response.setHeader("RateLimit-Limit", "5");
+    response.setHeader("RateLimit-Remaining", "4");
+    response.setHeader("RateLimit-Reset", "60");
+
+    controller.login(request, response);
+
+    assertThat(response.getHeader("RateLimit-Limit")).isEqualTo("3");
+    assertThat(response.getHeader("RateLimit-Remaining")).isEqualTo("2");
+    assertThat(response.getHeader("RateLimit-Reset")).isEqualTo("60");
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: tighter IP headers are kept when the account budget is looser")
+  void loginKeepsIpHeadersWhenIpIsTighter() {
+    LoginRequest request = new LoginRequest("jane_doe", "StrongPass123!");
+    when(authService.login(request))
+        .thenReturn(
+            new AuthService.AuthSessionResult(
+                new AuthTokenResponse("jwt", "Bearer", 900L, null), "rt"));
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    response.setHeader("RateLimit-Limit", "5");
+    response.setHeader("RateLimit-Remaining", "0");
+
+    controller.login(request, response);
+
+    assertThat(response.getHeader("RateLimit-Limit")).isEqualTo("5");
+    assertThat(response.getHeader("RateLimit-Remaining")).isEqualTo("0");
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1 & AC-LOG-9: exhausted account budget throws 429 before AuthService.login")
+  void loginOverAccountLimitThrows429BeforeService() {
+    LoginRequest request = new LoginRequest("Jane_Doe", "StrongPass123!");
+    when(authService.login(request))
+        .thenReturn(
+            new AuthService.AuthSessionResult(
+                new AuthTokenResponse("jwt", "Bearer", 900L, null), "rt"));
+    for (int i = 0; i < 3; i++) {
+      controller.login(request, new MockHttpServletResponse());
+    }
+    MockHttpServletResponse response = new MockHttpServletResponse();
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> controller.login(new LoginRequest(" jane_doe ", "Other12345!"), response))
+        .isInstanceOfSatisfying(
+            com.gnovoab.casino.shared.error.CasinoException.class,
+            ex -> {
+              assertThat(ex.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+              assertThat(ex.getErrorCode()).isEqualTo("RATE_LIMIT_EXCEEDED");
+              assertThat(ex.getRetryAfterSeconds()).isEqualTo(60L);
+            });
+    assertThat(response.getHeader("RateLimit-Remaining")).isEqualTo("0");
+    verify(authService, org.mockito.Mockito.times(3)).login(request);
+    verify(authService, org.mockito.Mockito.never())
+        .login(new LoginRequest(" jane_doe ", "Other12345!"));
   }
 
   @Test
