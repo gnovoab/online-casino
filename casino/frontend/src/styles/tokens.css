@@ -1,0 +1,87 @@
+/* Generated from casino/design/tokens.json (prefix --casino). Do not hand-edit. */
+:root {
+  --casino-color-surface-canvas: #f8fafc;
+  --casino-color-surface-primary: #ffffff;
+  --casino-color-surface-secondary: #f1f5f9;
+  --casino-color-surface-tertiary: #e2e8f0;
+  --casino-color-surface-overlay: rgba(15, 23, 42, 0.6);
+  --casino-color-text-primary: #0f172a;
+  --casino-color-text-secondary: #475569;
+  --casino-color-text-muted: #526071;
+  --casino-color-text-inverse: #ffffff;
+  --casino-color-border-subtle: #cbd5e1;
+  --casino-color-border-default: #64748b;
+  --casino-color-border-strong: #334155;
+  --casino-color-focus-ring: #1d4ed8;
+  --casino-color-focus-ring-offset: #ffffff;
+  --casino-color-brand-primary: #1d4ed8;
+  --casino-color-brand-primary-hover: #1e40af;
+  --casino-color-brand-primary-active: #1e3a8a;
+  --casino-color-brand-subtle: #eff6ff;
+  --casino-color-brand-subtle-text: #1e40af;
+  --casino-color-status-info-bg: #eff6ff;
+  --casino-color-status-info-border: #2563eb;
+  --casino-color-status-info-text: #1e40af;
+  --casino-color-status-success-bg: #ecfdf5;
+  --casino-color-status-success-border: #047857;
+  --casino-color-status-success-text: #065f46;
+  --casino-color-status-warning-bg: #fffbeb;
+  --casino-color-status-warning-border: #b45309;
+  --casino-color-status-warning-text: #92400e;
+  --casino-color-status-danger-bg: #fef2f2;
+  --casino-color-status-danger-border: #b91c1c;
+  --casino-color-status-danger-text: #991b1b;
+  --casino-color-status-danger-solid: #b91c1c;
+  --casino-color-status-danger-solid-hover: #991b1b;
+  --casino-color-status-neutral-bg: #f1f5f9;
+  --casino-color-status-neutral-border: #64748b;
+  --casino-color-status-neutral-text: #334155;
+  --casino-color-disabled-bg: #e2e8f0;
+  --casino-color-disabled-text: #64748b;
+  --casino-color-disabled-border: #cbd5e1;
+  --casino-spacing-0: 0px;
+  --casino-spacing-1: 0.25rem;
+  --casino-spacing-2: 0.5rem;
+  --casino-spacing-3: 0.75rem;
+  --casino-spacing-4: 1rem;
+  --casino-spacing-5: 1.25rem;
+  --casino-spacing-6: 1.5rem;
+  --casino-spacing-8: 2rem;
+  --casino-spacing-10: 2.5rem;
+  --casino-spacing-11: 2.75rem;
+  --casino-spacing-12: 3rem;
+  --casino-spacing-16: 4rem;
+  --casino-radius-none: 0px;
+  --casino-radius-sm: 0.25rem;
+  --casino-radius-md: 0.5rem;
+  --casino-radius-lg: 0.75rem;
+  --casino-radius-full: 9999px;
+  --casino-elevation-none: none;
+  --casino-elevation-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.06);
+  --casino-elevation-md:
+    0 4px 6px -1px rgba(15, 23, 42, 0.1), 0 2px 4px -2px rgba(15, 23, 42, 0.06);
+  --casino-elevation-lg:
+    0 10px 15px -3px rgba(15, 23, 42, 0.12), 0 4px 6px -4px rgba(15, 23, 42, 0.08);
+  --casino-font-sans:
+    "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --casino-font-mono:
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --casino-text-xs: 0.75rem;
+  --casino-text-sm: 0.875rem;
+  --casino-text-base: 1rem;
+  --casino-text-lg: 1.125rem;
+  --casino-text-xl: 1.25rem;
+  --casino-text-2xl: 1.5rem;
+  --casino-text-3xl: 1.875rem;
+  --casino-z-base: 0;
+  --casino-z-sticky: 100;
+  --casino-z-dropdown: 200;
+  --casino-z-overlay: 300;
+  --casino-z-modal: 400;
+  --casino-z-toast: 500;
+  --casino-duration-instant: 0ms;
+  --casino-duration-fast: 120ms;
+  --casino-duration-normal: 200ms;
+  --casino-duration-slow: 300ms;
+  --casino-duration-reduced: 0ms;
+}
