@@ -13,8 +13,10 @@ permissions:
   contents: read
   pull-requests: read
 
+# Keep event types in separate groups so a comment-triggered run never cancels a
+# pull_request-triggered run for the same PR.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: true
 
 jobs:
@@ -23,12 +25,21 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Read-only on every event. This job never holds checks: write, so PR-controlled
+    # code cannot forge check runs.
     permissions:
       contents: read
       pull-requests: read
-      checks: write
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      sha: ${{ steps.pr.outputs.sha }}
+      rc: ${{ steps.verify.outputs.rc }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Always run the default branch's script, never the PR's copy of it.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
       - name: Resolve PR number and head SHA
         id: pr
         env:
@@ -50,15 +61,28 @@ jobs:
           set +e
           scripts/check-pr-approvals.sh --strict "$PR_NUMBER"
           echo "rc=$?" >> "$GITHUB_OUTPUT"
-      - name: Report check run on PR head SHA (comment-triggered)
-        # A check created from an issue_comment event attaches to the default branch SHA,
-        # so post it explicitly on the PR head where the required check is evaluated.
-        if: github.event_name == 'issue_comment' && always()
+      - name: Fail job when approvals are missing or stale
+        if: always()
+        env:
+          RC: ${{ steps.verify.outputs.rc }}
+        run: exit "${RC:-1}"
+
+  report-check:
+    # Comment-triggered runs post the check on the PR head SHA explicitly. This is the
+    # only job with checks: write, and it never checks out or executes PR code.
+    needs: pr-approvals
+    if: github.event_name == 'issue_comment' && !cancelled() && needs.pr-approvals.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: Report check run on PR head SHA
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ steps.pr.outputs.sha }}
-          RC: ${{ steps.verify.outputs.rc }}
+          HEAD_SHA: ${{ needs.pr-approvals.outputs.sha }}
+          RC: ${{ needs.pr-approvals.outputs.rc }}
         run: |
           if [[ "$RC" == "0" ]]; then CONCLUSION=success; else CONCLUSION=failure; fi
           gh api -X POST "repos/$REPO/check-runs" \
@@ -66,8 +90,3 @@ jobs:
             -f head_sha="$HEAD_SHA" \
             -f status=completed \
             -f conclusion="$CONCLUSION"
-      - name: Fail job when approvals are missing or stale
-        if: always()
-        env:
-          RC: ${{ steps.verify.outputs.rc }}
-        run: exit "${RC:-1}"

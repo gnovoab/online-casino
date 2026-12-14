@@ -110,6 +110,9 @@ def is_tier2:
     test("(^|/)backend/")
     or test("\\.java$")
     or test("(^|/)build\\.gradle(\\.kts)?$")
+    or test("^\\.github/workflows/")
+    or test("^scripts/")
+    or test("(^|/)Dockerfile$")
     or (test("(^|/)frontend/|\\.(ts|tsx|js|jsx)$"; "i") and test("(^|/)(auth|session|idempotency|self-?exclusion|canvas-?bridge)"; "i"))
   ));
 
