@@ -37,6 +37,8 @@ public class SimulatedGamstopAdapter implements GamstopPort {
     // Runs inside the Resilience4j proxies, so every attempt gets its own span; observe() records
     // any thrown exception on the span before rethrowing so retry/fallback behaviour is unchanged.
     Observation observation = Observation.createNotStarted(OBSERVATION_NAME, observationRegistry);
+    // Default keeps the tag key set identical on the error path (Prometheus needs consistent keys).
+    observation.lowCardinalityKeyValue(OUTCOME_KEY, "ERROR");
     return observation.observe(() -> {
       GamstopOutcome outcome = evaluate(request);
       observation.lowCardinalityKeyValue(OUTCOME_KEY, outcome.name());
