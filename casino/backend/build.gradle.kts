@@ -119,6 +119,48 @@ tasks.jacocoTestCoverageVerification {
     }
 }
 
+// Guards against a vacuous coverage gate: the verification rule above silently passes when its
+// include patterns match no classes, so assert the report really contains code in every
+// package the gate is meant to measure.
+val verifyJacocoScope = tasks.register("verifyJacocoScope") {
+    val report = layout.buildDirectory.file("reports/jacoco/test/jacocoTestReport.xml")
+    val requiredPackagePrefixes = listOf(
+        "com/gnovoab/casino/player/",
+        "com/gnovoab/casino/wallet/",
+        "com/gnovoab/casino/player/compliance"
+    )
+    inputs.file(report)
+    dependsOn(tasks.jacocoTestReport)
+    doLast {
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        val root = factory.newDocumentBuilder().parse(report.get().asFile).documentElement
+        val coveredLines = mutableMapOf<String, Int>()
+        val packages = root.getElementsByTagName("package")
+        for (i in 0 until packages.length) {
+            val pkg = packages.item(i) as org.w3c.dom.Element
+            val name = pkg.getAttribute("name")
+            val counters = pkg.childNodes
+            for (j in 0 until counters.length) {
+                val node = counters.item(j)
+                if (node is org.w3c.dom.Element && node.tagName == "counter" && node.getAttribute("type") == "LINE") {
+                    val total = node.getAttribute("missed").toInt() + node.getAttribute("covered").toInt()
+                    requiredPackagePrefixes.filter { name.startsWith(it) }
+                        .forEach { coveredLines.merge(it, total, Int::plus) }
+                }
+            }
+        }
+        val empty = requiredPackagePrefixes.filter { (coveredLines[it] ?: 0) == 0 }
+        check(empty.isEmpty()) {
+            "JaCoCo report measures no lines under $empty; the coverage gate would be vacuous"
+        }
+    }
+}
+
+tasks.jacocoTestCoverageVerification {
+    dependsOn(verifyJacocoScope)
+}
+
 tasks.check {
     dependsOn(tasks.jacocoTestCoverageVerification)
 }
