@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
@@ -50,56 +51,78 @@ public class RefreshCookieSupport {
   }
 
   public CookieExtraction extractRefreshToken(HttpServletRequest request) {
-    List<String> values = collectRefreshCookieValues(request);
-    if (values.isEmpty()) {
-      return new CookieExtraction.Missing();
-    }
-    if (values.size() > 1) {
+    RawHeaderScan rawScan = collectFromRawHeaders(request);
+    List<String> servletValues = collectFromServletCookies(request);
+
+    if (rawScan.values().size() > 1 || servletValues.size() > 1) {
       return new CookieExtraction.Duplicate();
     }
-    String value = values.getFirst();
+
+    List<String> authoritative = rawScan.headerPresent() ? rawScan.values() : servletValues;
+    if (authoritative.isEmpty()) {
+      return new CookieExtraction.Missing();
+    }
+    String value = authoritative.getFirst();
     if (value == null || value.isBlank()) {
       return new CookieExtraction.Missing();
     }
     return new CookieExtraction.Present(value);
   }
 
-  private static List<String> collectRefreshCookieValues(HttpServletRequest request) {
+  private static RawHeaderScan collectFromRawHeaders(HttpServletRequest request) {
     List<String> values = new ArrayList<>();
-    Cookie[] cookies = request.getCookies();
-    if (cookies != null) {
-      for (Cookie cookie : cookies) {
-        if (COOKIE_NAME.equals(cookie.getName())) {
-          values.add(cookie.getValue());
-        }
-      }
-      return values;
-    }
-
-    // Fallback for raw Cookie headers when the servlet container/mock did not pre-parse cookies.
+    boolean headerPresent = false;
     Enumeration<String> cookieHeaders = request.getHeaders(HttpHeaders.COOKIE);
     if (cookieHeaders == null) {
-      return values;
+      return new RawHeaderScan(false, values);
     }
     while (cookieHeaders.hasMoreElements()) {
+      headerPresent = true;
       String header = cookieHeaders.nextElement();
       if (header == null || header.isBlank()) {
         continue;
       }
-      for (String pair : header.split(";", -1)) {
-        String trimmed = pair.trim();
-        int eqIdx = trimmed.indexOf('=');
-        if (eqIdx <= 0) {
+      for (String segment : header.split(";", -1)) {
+        String trimmed = segment.trim();
+        if (trimmed.isEmpty()) {
           continue;
         }
-        String name = trimmed.substring(0, eqIdx).trim();
+        int eqIdx = trimmed.indexOf('=');
+        String name = eqIdx >= 0 ? trimmed.substring(0, eqIdx).trim() : trimmed;
         if (COOKIE_NAME.equals(name)) {
-          values.add(trimmed.substring(eqIdx + 1).trim());
+          String rawValue = eqIdx >= 0 ? trimmed.substring(eqIdx + 1).trim() : "";
+          values.add(unwrapQuotes(rawValue));
         }
+      }
+    }
+    return new RawHeaderScan(headerPresent, values);
+  }
+
+  private static List<String> collectFromServletCookies(HttpServletRequest request) {
+    List<String> values = new ArrayList<>();
+    Cookie[] cookies = request.getCookies();
+    if (cookies == null) {
+      return values;
+    }
+    for (Cookie cookie : cookies) {
+      if (COOKIE_NAME.equals(cookie.getName())) {
+        values.add(unwrapQuotes(cookie.getValue()));
       }
     }
     return values;
   }
+
+  private static String unwrapQuotes(@Nullable String value) {
+    if (value == null) {
+      return "";
+    }
+    if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+      return value.substring(1, value.length() - 1);
+    }
+    return value;
+  }
+
+  private record RawHeaderScan(boolean headerPresent, List<String> values) {}
 
   public sealed interface CookieExtraction {
     record Missing() implements CookieExtraction {}

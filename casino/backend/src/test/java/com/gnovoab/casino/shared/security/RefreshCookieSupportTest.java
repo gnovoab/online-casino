@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockHttpServletRequest;
 
-@DisplayName("RefreshCookieSupport Unit Tests (ADR-005)")
+@DisplayName("RefreshCookieSupport Unit Tests (ADR-005, SEC-4, PD-2)")
 class RefreshCookieSupportTest {
 
   private RefreshCookieSupport cookieSupport;
@@ -78,17 +78,39 @@ class RefreshCookieSupportTest {
   }
 
   @Test
-  @DisplayName("ADR-005: extractRefreshToken detects duplicates in raw Cookie header")
-  void extractRefreshTokenDetectsRawHeaderDuplicates() {
-    MockHttpServletRequest rawDup = new MockHttpServletRequest();
-    rawDup.addHeader(
-        HttpHeaders.COOKIE, "__Secure-casino_rt=rt_one; other=1; __Secure-casino_rt=rt_two");
-    assertThat(cookieSupport.extractRefreshToken(rawDup))
+  @DisplayName(
+      "SEC-4 & PD-2: Inspects raw Cookie headers first, detects duplicates across multiple Cookie"
+          + " headers and valueless/malformed segments, and unwraps RFC 6265 quotes")
+  void extractRefreshTokenHandlesRawHeadersQuotesAndMalformedDuplicates() {
+    // Multiple separate Cookie headers
+    MockHttpServletRequest multiHeader = new MockHttpServletRequest();
+    multiHeader.addHeader(HttpHeaders.COOKIE, "__Secure-casino_rt=rt_one");
+    multiHeader.addHeader(HttpHeaders.COOKIE, "__Secure-casino_rt=rt_two");
+    assertThat(cookieSupport.extractRefreshToken(multiHeader))
         .isInstanceOf(RefreshCookieSupport.CookieExtraction.Duplicate.class);
 
-    MockHttpServletRequest rawSingle = new MockHttpServletRequest();
-    rawSingle.addHeader(HttpHeaders.COOKIE, "other=1; __Secure-casino_rt=rt_only");
-    assertThat(cookieSupport.extractRefreshToken(rawSingle))
-        .isEqualTo(new RefreshCookieSupport.CookieExtraction.Present("rt_only"));
+    // Valueless duplicate segment + valid cookie
+    MockHttpServletRequest valuelessDup = new MockHttpServletRequest();
+    valuelessDup.addHeader(HttpHeaders.COOKIE, "__Secure-casino_rt; __Secure-casino_rt=rt_valid");
+    assertThat(cookieSupport.extractRefreshToken(valuelessDup))
+        .isInstanceOf(RefreshCookieSupport.CookieExtraction.Duplicate.class);
+
+    // Raw header takes precedence over servlet getCookies() even when servlet parsed only one
+    MockHttpServletRequest bothPresent = new MockHttpServletRequest();
+    bothPresent.setCookies(new Cookie("__Secure-casino_rt", "rt_valid"));
+    bothPresent.addHeader(HttpHeaders.COOKIE, "__Secure-casino_rt; __Secure-casino_rt=rt_valid");
+    assertThat(cookieSupport.extractRefreshToken(bothPresent))
+        .isInstanceOf(RefreshCookieSupport.CookieExtraction.Duplicate.class);
+
+    // RFC 6265 quoted value unwrapping on raw header and servlet cookie
+    MockHttpServletRequest quotedRaw = new MockHttpServletRequest();
+    quotedRaw.addHeader(HttpHeaders.COOKIE, "other=1; __Secure-casino_rt=\"rt_quoted_value\"");
+    assertThat(cookieSupport.extractRefreshToken(quotedRaw))
+        .isEqualTo(new RefreshCookieSupport.CookieExtraction.Present("rt_quoted_value"));
+
+    MockHttpServletRequest quotedServlet = new MockHttpServletRequest();
+    quotedServlet.setCookies(new Cookie("__Secure-casino_rt", "\"rt_servlet_quoted\""));
+    assertThat(cookieSupport.extractRefreshToken(quotedServlet))
+        .isEqualTo(new RefreshCookieSupport.CookieExtraction.Present("rt_servlet_quoted"));
   }
 }
