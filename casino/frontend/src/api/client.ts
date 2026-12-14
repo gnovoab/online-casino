@@ -18,18 +18,29 @@ export class ApiError extends Error {
   }
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+const CLIENT_HEADERS = { "X-Casino-Client": "web" } as const;
+
+async function post<T>(
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body),
+      headers: {
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        Accept: "application/json",
+        ...extraHeaders,
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
     throw new ApiError(0, "NETWORK_ERROR");
   }
+  if (res.status === 204) return undefined as T;
   if (res.ok) return (await res.json()) as T;
   let problem: Partial<components["schemas"]["ProblemDetail"]> = {};
   try {
@@ -50,3 +61,6 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 export const registerPlayer = (req: RegisterPlayerRequest) =>
   post<PlayerProfileResponse>("/v1/auth/register", req);
 export const loginPlayer = (req: LoginRequest) => post<AuthTokenResponse>("/v1/auth/login", req);
+export const refreshSession = () =>
+  post<AuthTokenResponse>("/v1/auth/refresh", undefined, CLIENT_HEADERS);
+export const logoutPlayer = () => post<void>("/v1/auth/logout", undefined, CLIENT_HEADERS);

@@ -1,9 +1,23 @@
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useState, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/authContext";
+import { Button } from "./Button";
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { session } = useAuth();
+  const { session, logout } = useAuth();
+  const navigate = useNavigate();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    try {
+      await logout();
+      navigate("/");
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
   return (
     <>
       <a className="skip-link" href="#main-content">
@@ -17,6 +31,16 @@ export function Shell({ children }: { children: ReactNode }) {
           <Link to="/responsible-gambling">Responsible Gambling</Link>
           {!session && <Link to="/login">Log In</Link>}
           {!session && <Link to="/register">Register</Link>}
+          {session && (
+            <>
+              <span className="badge" role="status">
+                Signed in
+              </span>
+              <Button type="button" variant="secondary" loading={loggingOut} onClick={handleLogout}>
+                Log Out
+              </Button>
+            </>
+          )}
         </nav>
       </header>
       <main id="main-content" tabIndex={-1}>

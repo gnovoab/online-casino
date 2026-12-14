@@ -83,15 +83,19 @@ describe("LoginPage", () => {
 
   it("disables submit and shows loading while in flight, preventing double submit", async () => {
     let resolve: (r: Response) => void = () => {};
-    const fetchMock = vi.fn().mockReturnValue(new Promise<Response>((r) => (resolve = r)));
-    vi.stubGlobal("fetch", fetchMock);
+    const loginCalls = vi.fn().mockReturnValue(new Promise<Response>((r) => (resolve = r)));
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url === "/v1/auth/refresh"
+        ? Promise.resolve(new Response(null, { status: 401 }))
+        : loginCalls(url, init),
+    );
     renderAt("/login");
     submit();
     const button = await screen.findByRole("button", { name: "Signing in..." });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("aria-busy", "true");
     fireEvent.submit(button.closest("form")!);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(loginCalls).toHaveBeenCalledTimes(1);
     resolve(new Response(JSON.stringify(problem(401, "INVALID_CREDENTIALS")), { status: 401 }));
     await screen.findByRole("alert");
   });

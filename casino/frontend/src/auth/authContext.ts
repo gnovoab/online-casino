@@ -9,8 +9,10 @@ export interface Session {
 }
 export interface AuthState {
   session: Session | null;
+  loading: boolean;
   setSession: (session: Session) => void;
   clearSession: () => void;
+  logout: () => Promise<void>;
 }
 
 export const AuthContext = createContext<AuthState | null>(null);
