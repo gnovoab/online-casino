@@ -95,16 +95,66 @@ tasks.jacocoTestReport {
     }
 }
 
-tasks.jacocoTestCoverageVerification {
+// Single source of truth for the packages the coverage gate measures. Both the verification
+// rule and verifyJacocoScope read this list, so they cannot drift apart.
+val gatedPackageIncludes = listOf(
+    "com.gnovoab.casino.player.*",
+    "com.gnovoab.casino.wallet.*",
+    "com.gnovoab.casino.player.compliance"
+)
+
+// Guards against a vacuous coverage gate: the verification rule silently passes when its
+// include patterns match no classes, so assert every include matches at least one measured line
+// in the report. Matching mirrors JaCoCo's WildcardMatcher ('*' any sequence, '?' one char)
+// applied to dotted PACKAGE element names.
+val verifyJacocoScope = tasks.register("verifyJacocoScope") {
+    group = "verification"
+    description = "Fails if any jacocoTestCoverageVerification include matches no measured lines"
+    val report: Provider<RegularFile> = tasks.jacocoTestReport.map { it.reports.xml.outputLocation.get() }
+    val includes = gatedPackageIncludes
+    inputs.file(report)
     dependsOn(tasks.jacocoTestReport)
+    doLast {
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        val root = factory.newDocumentBuilder().parse(report.get().asFile).documentElement
+        val totalLines = mutableMapOf<String, Int>()
+        val matchers = includes.associateWith { pattern ->
+            Regex(pattern.split(Regex("(?<=[*?])|(?=[*?])")).joinToString("") {
+                when (it) {
+                    "*" -> ".*"
+                    "?" -> "."
+                    else -> Regex.escape(it)
+                }
+            })
+        }
+        val packages = root.getElementsByTagName("package")
+        for (i in 0 until packages.length) {
+            val pkg = packages.item(i) as org.w3c.dom.Element
+            val name = pkg.getAttribute("name").replace('/', '.')
+            val counters = pkg.childNodes
+            for (j in 0 until counters.length) {
+                val node = counters.item(j)
+                if (node is org.w3c.dom.Element && node.tagName == "counter" && node.getAttribute("type") == "LINE") {
+                    val total = node.getAttribute("missed").toInt() + node.getAttribute("covered").toInt()
+                    matchers.filter { it.value.matches(name) }
+                        .forEach { totalLines.merge(it.key, total, Int::plus) }
+                }
+            }
+        }
+        val empty = includes.filter { (totalLines[it] ?: 0) == 0 }
+        check(empty.isEmpty()) {
+            "JaCoCo report measures no lines for includes $empty; the coverage gate would be vacuous"
+        }
+    }
+}
+
+tasks.jacocoTestCoverageVerification {
+    dependsOn(tasks.jacocoTestReport, verifyJacocoScope)
     violationRules {
         rule {
             element = "PACKAGE"
-            includes = listOf(
-                "com.gnovoab.casino.player.*",
-                "com.gnovoab.casino.wallet.*",
-                "com.gnovoab.casino.player.compliance.*"
-            )
+            includes = gatedPackageIncludes
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"
@@ -117,48 +167,6 @@ tasks.jacocoTestCoverageVerification {
             }
         }
     }
-}
-
-// Guards against a vacuous coverage gate: the verification rule above silently passes when its
-// include patterns match no classes, so assert the report really contains code in every
-// package the gate is meant to measure.
-val verifyJacocoScope = tasks.register("verifyJacocoScope") {
-    val report = layout.buildDirectory.file("reports/jacoco/test/jacocoTestReport.xml")
-    val requiredPackagePrefixes = listOf(
-        "com/gnovoab/casino/player/",
-        "com/gnovoab/casino/wallet/",
-        "com/gnovoab/casino/player/compliance"
-    )
-    inputs.file(report)
-    dependsOn(tasks.jacocoTestReport)
-    doLast {
-        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
-        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-        val root = factory.newDocumentBuilder().parse(report.get().asFile).documentElement
-        val coveredLines = mutableMapOf<String, Int>()
-        val packages = root.getElementsByTagName("package")
-        for (i in 0 until packages.length) {
-            val pkg = packages.item(i) as org.w3c.dom.Element
-            val name = pkg.getAttribute("name")
-            val counters = pkg.childNodes
-            for (j in 0 until counters.length) {
-                val node = counters.item(j)
-                if (node is org.w3c.dom.Element && node.tagName == "counter" && node.getAttribute("type") == "LINE") {
-                    val total = node.getAttribute("missed").toInt() + node.getAttribute("covered").toInt()
-                    requiredPackagePrefixes.filter { name.startsWith(it) }
-                        .forEach { coveredLines.merge(it, total, Int::plus) }
-                }
-            }
-        }
-        val empty = requiredPackagePrefixes.filter { (coveredLines[it] ?: 0) == 0 }
-        check(empty.isEmpty()) {
-            "JaCoCo report measures no lines under $empty; the coverage gate would be vacuous"
-        }
-    }
-}
-
-tasks.jacocoTestCoverageVerification {
-    dependsOn(verifyJacocoScope)
 }
 
 tasks.check {
