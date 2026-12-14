@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Read-only approval-freshness CLI for open pull requests.
+# Checks whether SHA-bound approval comments match the current PR head SHA:
+#   - Code Reviewer: APPROVED @ <full head SHA> (all PRs)
+#   - Principal Developer: APPROVED @ <full head SHA> (Tier-2 PRs: backend or high-risk frontend primitives)
+#
+# Advisory by default (exits 0). Pass --strict to exit non-zero when any PR is STALE or MISSING.
+# Read-only: never posts comments, approves, merges, or prints tokens.
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/check-pr-approvals.sh [options] [PR_NUMBER]
+
+Checks open pull requests (or a single PR) for fresh SHA-bound reviewer approvals.
+
+Options:
+  --repo <owner/repo>  Target GitHub repository (defaults to current git repo)
+  --strict             Exit non-zero if any checked PR is STALE or MISSING
+  -h, --help           Show this help message
+
+Statuses:
+  PASS     Approval comment matches the current full head SHA
+  STALE    Approval comment exists only for an older SHA
+  MISSING  No approval comment found
+  N/A      Tier-2 Principal Developer approval not required for this PR
+EOF
+}
+
+REPO=""
+STRICT=0
+PR_NUMBER=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --repo)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --repo requires a value (owner/repo)." >&2
+        exit 1
+      fi
+      REPO="$2"
+      shift 2
+      ;;
+    --strict)
+      STRICT=1
+      shift
+      ;;
+    -*)
+      echo "Error: unknown option '$1'." >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      if [[ -n "$PR_NUMBER" ]]; then
+        echo "Error: unexpected extra argument '$1'." >&2
+        usage >&2
+        exit 1
+      fi
+      if [[ ! "$1" =~ ^[0-9]+$ ]]; then
+        echo "Error: PR_NUMBER must be numeric (got '$1')." >&2
+        exit 1
+      fi
+      PR_NUMBER="$1"
+      shift
+      ;;
+  esac
+done
+
+fail_or_advise() {
+  local msg="$1"
+  printf '%s\n' "$msg" >&2
+  if [[ "$STRICT" -eq 1 ]]; then
+    exit 1
+  fi
+  exit 0
+}
+
+if ! command -v gh >/dev/null 2>&1; then
+  fail_or_advise "Advisory: GitHub CLI ('gh') is not installed or not on PATH; skipping PR approval check."
+fi
+
+if ! gh auth status >/dev/null 2>&1; then
+  fail_or_advise "Advisory: GitHub CLI is unauthenticated or GitHub is unreachable; skipping PR approval check."
+fi
+
+# Build repo flag array safely for bash 3.2+ with set -u
+GH_REPO_ARGS=()
+if [[ -n "$REPO" ]]; then
+  GH_REPO_ARGS=(-R "$REPO")
+fi
+
+# Fetch PR data as tab-delimited summary lines via gh's built-in --jq:
+#   number \t headRefOid \t tier2_flag \t cr_status \t pd_status
+#
+# Tier-2 applies to:
+#   - Backend PRs (label contains "backend", or changed paths under projects/*/backend/ or backend/,
+#     or Java/Gradle files)
+#   - High-risk frontend primitives (label contains "tier-2"/"principal"/"high-risk", or changed paths
+#     matching auth, session, idempotency, self-exclusion, or canvas-bridge)
+JQ_PROGRAM='
+def is_tier2:
+  ((.labels // []) | map(.name | ascii_downcase) | any(test("backend|tier-2|principal|high-risk")))
+  or
+  ((.files // []) | map(.path) | any(
+    test("^projects/[^/]+/backend/")
+    or test("^backend/")
+    or test("\\.java$")
+    or test("(^|/)build\\.gradle(\\.kts)?$")
+    or (test("(^|/)frontend/|\\.(ts|tsx|js|jsx)$"; "i") and test("(^|/)(auth|session|idempotency|self-?exclusion|canvas-?bridge)"; "i"))
+  ));
+
+def role_status($role; $sha):
+  ((.comments // []) | map(.body // "")) as $bodies
+  | ($role + ": APPROVED @ " + $sha) as $exact
+  | if ($bodies | any(contains($exact))) then
+      "PASS"
+    elif ($bodies | any(test($role + ": APPROVED @ [0-9a-fA-F]{7,40}"))) then
+      "STALE"
+    else
+      "MISSING"
+    end;
+
+(if type == "array" then . else [.] end)[]
+| .headRefOid as $sha
+| is_tier2 as $t2
+| role_status("Code Reviewer"; $sha) as $cr
+| (if $t2 then role_status("Principal Developer"; $sha) else "N/A" end) as $pd
+| [(.number | tostring), $sha, (if $t2 then "T2" else "T1" end), $cr, $pd]
+| @tsv
+'
+
+RAW_ROWS=""
+if [[ -n "$PR_NUMBER" ]]; then
+  if ! RAW_ROWS="$(gh pr view "$PR_NUMBER" ${GH_REPO_ARGS[@]+"${GH_REPO_ARGS[@]}"} \
+    --json number,headRefOid,labels,files,comments \
+    --jq "$JQ_PROGRAM" 2>/dev/null)"; then
+    fail_or_advise "Advisory: unable to query PR #$PR_NUMBER via gh; skipping PR approval check."
+  fi
+else
+  if ! RAW_ROWS="$(gh pr list ${GH_REPO_ARGS[@]+"${GH_REPO_ARGS[@]}"} --state open \
+    --json number,headRefOid,labels,files,comments \
+    --jq "$JQ_PROGRAM" 2>/dev/null)"; then
+    fail_or_advise "Advisory: unable to list open PRs via gh; skipping PR approval check."
+  fi
+fi
+
+if [[ -z "$RAW_ROWS" ]]; then
+  printf '  (no open PRs)\n'
+  exit 0
+fi
+
+printf '  %-7s %-9s %-5s %-14s %-14s %-8s\n' "PR" "HEAD" "TIER" "CODE REVIEWER" "PRINCIPAL DEV" "OVERALL"
+printf '  %-7s %-9s %-5s %-14s %-14s %-8s\n' "-------" "---------" "-----" "--------------" "--------------" "--------"
+
+FAILURES=0
+while IFS=$'\t' read -r num sha tier cr pd; do
+  [[ -z "$num" ]] && continue
+  short_sha="${sha:0:7}"
+
+  overall="PASS"
+  if [[ "$cr" == "MISSING" || "$pd" == "MISSING" ]]; then
+    overall="MISSING"
+    FAILURES=$((FAILURES + 1))
+  elif [[ "$cr" == "STALE" || "$pd" == "STALE" ]]; then
+    overall="STALE"
+    FAILURES=$((FAILURES + 1))
+  fi
+
+  printf '  %-7s %-9s %-5s %-14s %-14s %-8s\n' "#$num" "$short_sha" "$tier" "$cr" "$pd" "$overall"
+done <<< "$RAW_ROWS"
+
+if [[ "$STRICT" -eq 1 && "$FAILURES" -gt 0 ]]; then
+  exit 1
+fi
+
+exit 0
