@@ -2,6 +2,7 @@ package com.gnovoab.casino.shared.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gnovoab.casino.shared.security.CorsProperties;
 import jakarta.servlet.FilterChain;
 import java.time.Clock;
 import java.time.Instant;
@@ -29,6 +30,8 @@ import org.springframework.mock.web.MockHttpServletResponse;
 class RateLimitFilterTest {
 
   private static final Instant WINDOW_1 = Instant.parse("2026-12-11T12:00:00Z");
+  private static final CorsProperties DEV_CORS =
+      new CorsProperties(List.of("http://localhost:5173"), true);
 
   @Test
   @DisplayName(
@@ -36,7 +39,8 @@ class RateLimitFilterTest {
           + " exact 5 with 429")
   void simultaneousBurstAllowsExactLimitAndRejectsExactExcess() throws Exception {
     RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
-    RateLimitFilter filter = new RateLimitFilter(properties, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    RateLimitFilter filter =
+        new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
 
     int threads = 10;
     CountDownLatch ready = new CountDownLatch(threads);
@@ -94,7 +98,7 @@ class RateLimitFilterTest {
   void evictsExpiredWindowsOnRollover() throws Exception {
     MutableClock mutableClock = new MutableClock(WINDOW_1);
     RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
-    RateLimitFilter filter = new RateLimitFilter(properties, mutableClock);
+    RateLimitFilter filter = new RateLimitFilter(properties, DEV_CORS, mutableClock);
     FilterChain passThrough = (req, res) -> {};
 
     for (String ip : List.of("203.0.113.1", "203.0.113.2", "203.0.113.3")) {
@@ -115,10 +119,13 @@ class RateLimitFilterTest {
 
   @Test
   @DisplayName(
-      "ADR-005 & AC-NFR-1: Rate-limits /v1/auth/refresh and /v1/auth/logout at 20 req/min per IP")
+      "ADR-005, AC-NFR-1, SEC-1 & SEC-5: Rate-limits /v1/auth/refresh and /v1/auth/logout at 20"
+          + " req/min per IP, shares canonical bucket for percent-encoded paths, and emits"
+          + " Vary/CORS headers on 429")
   void rateLimitsRefreshAndLogoutAtTwentyPerMinute() throws Exception {
     RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
-    RateLimitFilter filter = new RateLimitFilter(properties, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    RateLimitFilter filter =
+        new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
     FilterChain passThrough = (req, res) -> {};
 
     for (String path : List.of("/v1/auth/refresh", "/v1/auth/logout")) {
@@ -131,15 +138,46 @@ class RateLimitFilterTest {
         assertThat(res.getHeader(RateLimitFilter.HEADER_LIMIT)).isEqualTo("20");
       }
 
-      MockHttpServletRequest req21 = new MockHttpServletRequest("POST", path);
+      String encodedPath =
+          path.equals("/v1/auth/refresh") ? "/v1/auth/%72efresh" : "/v1/auth/%6cogout";
+      MockHttpServletRequest req21 = new MockHttpServletRequest("POST", encodedPath);
       req21.setRemoteAddr("198.51.100.20");
+      req21.addHeader(HttpHeaders.ORIGIN, "http://localhost:5173");
       MockHttpServletResponse res21 = new MockHttpServletResponse();
       filter.doFilter(req21, res21, passThrough);
       assertThat(res21.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
       assertThat(res21.getHeader(HttpHeaders.RETRY_AFTER)).isNotNull();
       assertThat(res21.getHeader(RateLimitFilter.HEADER_REMAINING)).isEqualTo("0");
+      assertThat(res21.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+      assertThat(res21.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+          .isEqualTo("http://localhost:5173");
+      assertThat(res21.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS)).isEqualTo("true");
       assertThat(res21.getContentAsString()).contains("RATE_LIMIT_EXCEEDED");
+
+      MockHttpServletRequest reqForeign = new MockHttpServletRequest("POST", path);
+      reqForeign.setRemoteAddr("198.51.100.20");
+      reqForeign.addHeader(HttpHeaders.ORIGIN, "https://evil.example");
+      MockHttpServletResponse resForeign = new MockHttpServletResponse();
+      filter.doFilter(reqForeign, resForeign, passThrough);
+      assertThat(resForeign.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+      assertThat(resForeign.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+      assertThat(resForeign.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)).isNull();
     }
+  }
+
+  @Test
+  @DisplayName("SEC-1 & PD-1: Fails closed with 400 Bad Request on malformed percent-encoding")
+  void failsClosedOnMalformedPercentEncoding() throws Exception {
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitFilter filter =
+        new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/%ZZ");
+    MockHttpServletResponse res = new MockHttpServletResponse();
+
+    filter.doFilter(req, res, (r, s) -> {});
+
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+    assertThat(res.getContentAsString()).contains("MALFORMED_REQUEST_PATH");
   }
 
   private static final class MutableClock extends Clock {

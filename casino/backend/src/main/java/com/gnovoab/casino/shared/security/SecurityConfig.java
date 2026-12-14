@@ -1,11 +1,15 @@
 package com.gnovoab.casino.shared.security;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
+import java.util.Set;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -38,6 +42,24 @@ public class SecurityConfig {
           "RateLimit-Remaining",
           "RateLimit-Reset",
           HttpHeaders.RETRY_AFTER);
+
+  private static final String EXPOSED_CORS_HEADERS_VALUE = String.join(", ", EXPOSED_CORS_HEADERS);
+
+  /**
+   * Emits {@code Vary: Origin} on short-circuit filter responses (429 / 403) and attaches CORS
+   * credentials/allow-origin headers only when a single incoming {@code Origin} header exactly
+   * matches the configured allowlist (SEC-5 / PD-3).
+   */
+  public static void applyShortCircuitCorsHeaders(
+      HttpServletRequest request, HttpServletResponse response, Set<String> allowedOrigins) {
+    response.addHeader(HttpHeaders.VARY, HttpHeaders.ORIGIN);
+    String origin = CookieAuthCsrfFilter.singleHeaderValue(request, HttpHeaders.ORIGIN);
+    if (origin != null && allowedOrigins.contains(origin)) {
+      response.setHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+      response.setHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
+      response.setHeader(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, EXPOSED_CORS_HEADERS_VALUE);
+    }
+  }
 
   @Bean
   public PasswordEncoder passwordEncoder() {
@@ -92,8 +114,9 @@ public class SecurityConfig {
             }))
         .authorizeHttpRequests(auth -> {
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
+          auth.requestMatchers(HttpMethod.GET, "/v1/lobby/games").permitAll();
           auth.requestMatchers(
-                  "/v1/lobby/games",
+                  HttpMethod.POST,
                   "/v1/auth/register",
                   "/v1/auth/login",
                   "/v1/auth/refresh",

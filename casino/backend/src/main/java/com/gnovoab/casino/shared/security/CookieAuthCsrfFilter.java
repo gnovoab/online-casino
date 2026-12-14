@@ -6,12 +6,18 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Enumeration;
+import java.util.Locale;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.PathContainer;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ServletRequestPathUtils;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
  * Enforces ADR-005 CSRF checks on cookie-authenticated endpoints ({@code POST /v1/auth/refresh} and
@@ -25,14 +31,18 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * </ol>
  *
  * <p>Never emits {@code Set-Cookie} ({@code ClearCookie}) and never echoes rejected header values
- * in the response body.
+ * in the response body. Always emits {@code Vary: Origin} on short-circuit {@code 403} responses,
+ * and writes CORS response headers only when the incoming {@code Origin} matched the allowlist.
  */
 public class CookieAuthCsrfFilter extends OncePerRequestFilter {
 
   public static final String CLIENT_HEADER_NAME = "X-Casino-Client";
   public static final String EXPECTED_CLIENT_VALUE = "web";
 
-  private static final Set<String> PROTECTED_PATHS = Set.of("/v1/auth/refresh", "/v1/auth/logout");
+  private static final PathPattern REFRESH_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/auth/refresh");
+  private static final PathPattern LOGOUT_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/auth/logout");
 
   private final Set<String> allowedOrigins;
 
@@ -44,12 +54,30 @@ public class CookieAuthCsrfFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    if (!requiresCsrfCheck(request)) {
+    boolean protectedRoute;
+    try {
+      protectedRoute = requiresCsrfCheck(request);
+    } catch (IllegalArgumentException ex) {
+      response.setStatus(HttpStatus.BAD_REQUEST.value());
+      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+      response
+          .getWriter()
+          .write(
+              "{\"type\":\"https://casino.gnovoab.com/errors/malformed-request-path\","
+                  + "\"title\":\"Bad Request\","
+                  + "\"status\":400,"
+                  + "\"detail\":\"Request path contains malformed percent-encoding.\","
+                  + "\"errorCode\":\"MALFORMED_REQUEST_PATH\"}");
+      return;
+    }
+
+    if (!protectedRoute) {
       filterChain.doFilter(request, response);
       return;
     }
 
     if (!hasAllowedExactOrigin(request)) {
+      response.addHeader(HttpHeaders.VARY, HttpHeaders.ORIGIN);
       writeForbidden(
           response,
           "CSRF_ORIGIN_REJECTED",
@@ -59,6 +87,7 @@ public class CookieAuthCsrfFilter extends OncePerRequestFilter {
     }
 
     if (!hasValidClientHeader(request)) {
+      SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
       writeForbidden(
           response,
           "INVALID_CLIENT_HEADER",
@@ -71,8 +100,11 @@ public class CookieAuthCsrfFilter extends OncePerRequestFilter {
   }
 
   private static boolean requiresCsrfCheck(HttpServletRequest request) {
-    return HttpMethod.POST.matches(request.getMethod())
-        && PROTECTED_PATHS.contains(request.getRequestURI());
+    if (!HttpMethod.POST.matches(request.getMethod())) {
+      return false;
+    }
+    PathContainer path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
+    return REFRESH_PATTERN.matches(path) || LOGOUT_PATTERN.matches(path);
   }
 
   private boolean hasAllowedExactOrigin(HttpServletRequest request) {
@@ -91,8 +123,7 @@ public class CookieAuthCsrfFilter extends OncePerRequestFilter {
     return EXPECTED_CLIENT_VALUE.equals(client);
   }
 
-  private static @org.jspecify.annotations.Nullable String singleHeaderValue(
-      HttpServletRequest request, String headerName) {
+  static @Nullable String singleHeaderValue(HttpServletRequest request, String headerName) {
     Enumeration<String> headers = request.getHeaders(headerName);
     if (headers == null || !headers.hasMoreElements()) {
       return null;
@@ -109,7 +140,7 @@ public class CookieAuthCsrfFilter extends OncePerRequestFilter {
       throws IOException {
     response.setStatus(HttpStatus.FORBIDDEN.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-    String typeSuffix = errorCode.toLowerCase(java.util.Locale.ROOT).replace('_', '-');
+    String typeSuffix = errorCode.toLowerCase(Locale.ROOT).replace('_', '-');
     response
         .getWriter()
         .write(

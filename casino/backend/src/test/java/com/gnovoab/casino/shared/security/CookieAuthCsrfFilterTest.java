@@ -14,7 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
-@DisplayName("CookieAuthCsrfFilter Unit Tests (ADR-005)")
+@DisplayName("CookieAuthCsrfFilter Unit Tests (ADR-005, SEC-1, SEC-5)")
 class CookieAuthCsrfFilterTest {
 
   private static final String ALLOWED_ORIGIN = "http://localhost:5173";
@@ -23,7 +23,7 @@ class CookieAuthCsrfFilterTest {
 
   @BeforeEach
   void setUp() {
-    filter = new CookieAuthCsrfFilter(new CorsProperties(List.of(ALLOWED_ORIGIN)));
+    filter = new CookieAuthCsrfFilter(new CorsProperties(List.of(ALLOWED_ORIGIN), true));
   }
 
   @ParameterizedTest
@@ -43,6 +43,37 @@ class CookieAuthCsrfFilterTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"/v1/auth/%72efresh", "/v1/auth/%6cogout"})
+  @DisplayName("SEC-1 & PD-1: Enforces CSRF checks on percent-encoded refresh and logout paths")
+  void enforcesCsrfOnPercentEncodedPaths(String encodedPath) throws Exception {
+    MockHttpServletRequest req = new MockHttpServletRequest("POST", encodedPath);
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    AtomicBoolean passed = new AtomicBoolean(false);
+
+    filter.doFilter(req, res, (r, s) -> passed.set(true));
+
+    assertThat(passed).isFalse();
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
+    assertThat(res.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+    assertThat(res.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)).isNull();
+    assertThat(res.getContentAsString()).contains("CSRF_ORIGIN_REJECTED");
+  }
+
+  @Test
+  @DisplayName("SEC-1 & PD-1: Fails closed with 400 Bad Request on malformed percent-encoding")
+  void failsClosedOnMalformedPercentEncoding() throws Exception {
+    MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/%ZZ");
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    AtomicBoolean passed = new AtomicBoolean(false);
+
+    filter.doFilter(req, res, (r, s) -> passed.set(true));
+
+    assertThat(passed).isFalse();
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+    assertThat(res.getContentAsString()).contains("MALFORMED_REQUEST_PATH");
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"/v1/auth/refresh", "/v1/auth/logout"})
   @DisplayName(
       "ADR-005: Rejects missing Origin even when Referer matches (no Referer fallback) with 403"
@@ -59,6 +90,8 @@ class CookieAuthCsrfFilterTest {
     assertThat(passed).isFalse();
     assertThat(res.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
     assertThat(res.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    assertThat(res.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+    assertThat(res.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)).isNull();
     assertThat(res.getContentAsString()).contains("CSRF_ORIGIN_REJECTED");
   }
 
@@ -66,7 +99,8 @@ class CookieAuthCsrfFilterTest {
   @ValueSource(
       strings = {"", "   ", "null", "NULL", "*", "https://evil.example", "http://localhost:5173/"})
   @DisplayName(
-      "ADR-005: Rejects blank, null, wildcard, or foreign Origin with 403 and no Set-Cookie")
+      "ADR-005 & SEC-5: Rejects invalid Origin with 403, Vary: Origin, no CORS allow-origin, and no"
+          + " Set-Cookie")
   void rejectsInvalidOriginValues(String invalidOrigin) throws Exception {
     MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/refresh");
     req.addHeader(HttpHeaders.ORIGIN, invalidOrigin);
@@ -77,18 +111,27 @@ class CookieAuthCsrfFilterTest {
 
     assertThat(res.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
     assertThat(res.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    assertThat(res.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+    assertThat(res.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)).isNull();
     assertThat(res.getContentAsString()).contains("CSRF_ORIGIN_REJECTED");
   }
 
   @Test
-  @DisplayName("ADR-005: Rejects missing or invalid X-Casino-Client with 403 and no Set-Cookie")
-  void rejectsMissingOrInvalidClientHeader() throws Exception {
+  @DisplayName(
+      "ADR-005 & SEC-5: Rejects missing/invalid X-Casino-Client with 403, Vary: Origin, CORS"
+          + " headers for allowed origin, and no Set-Cookie")
+  void rejectsMissingOrInvalidClientHeaderWithCorsHeaders() throws Exception {
     MockHttpServletRequest missing = new MockHttpServletRequest("POST", "/v1/auth/logout");
     missing.addHeader(HttpHeaders.ORIGIN, ALLOWED_ORIGIN);
     MockHttpServletResponse resMissing = new MockHttpServletResponse();
     filter.doFilter(missing, resMissing, (r, s) -> {});
     assertThat(resMissing.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
     assertThat(resMissing.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    assertThat(resMissing.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+    assertThat(resMissing.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+        .isEqualTo(ALLOWED_ORIGIN);
+    assertThat(resMissing.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS))
+        .isEqualTo("true");
     assertThat(resMissing.getContentAsString()).contains("INVALID_CLIENT_HEADER");
 
     MockHttpServletRequest wrong = new MockHttpServletRequest("POST", "/v1/auth/refresh");
@@ -98,6 +141,8 @@ class CookieAuthCsrfFilterTest {
     filter.doFilter(wrong, resWrong, (r, s) -> {});
     assertThat(resWrong.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
     assertThat(resWrong.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    assertThat(resWrong.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+        .isEqualTo(ALLOWED_ORIGIN);
     assertThat(resWrong.getContentAsString()).contains("INVALID_CLIENT_HEADER");
   }
 
