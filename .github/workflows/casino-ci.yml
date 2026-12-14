@@ -107,3 +107,6 @@ jobs:
           image-ref: casino-backend:ci
           severity: CRITICAL,HIGH
           exit-code: "1"
+      - name: Frontend dependency audit (production deps, high and critical)
+        working-directory: casino/frontend
+        run: npm audit --omit=dev --audit-level=high
