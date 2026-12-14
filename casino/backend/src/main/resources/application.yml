@@ -51,7 +51,8 @@ casino:
   security:
     cors:
       allowed-origins:
-        - ${CASINO_ALLOWED_ORIGIN:http://localhost:5173}
+        - ${CASINO_ALLOWED_ORIGIN:}
+      allow-dev-default: false
     jwt:
       issuer: https://casino.gnovoab.com
       audience: casino-api

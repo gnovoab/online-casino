@@ -35,7 +35,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @SpringBootTest(
     properties = {
       "casino.security.jwt.allow-ephemeral-keys=true",
-      "casino.security.identity-hash.allow-dev-default=true"
+      "casino.security.identity-hash.allow-dev-default=true",
+      "casino.security.cors.allow-dev-default=true"
     })
 @AutoConfigureMockMvc
 @Testcontainers
