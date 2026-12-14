@@ -180,6 +180,138 @@ class RateLimitFilterTest {
     assertThat(res.getContentAsString()).contains("MALFORMED_REQUEST_PATH");
   }
 
+  private static MockHttpServletRequest loginRequest(String ip, String identifier) {
+    MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/login");
+    req.setRemoteAddr(ip);
+    req.setContentType("application/json");
+    req.setContent(
+        ("{\"identifier\":\"" + identifier + "\",\"password\":\"WrongPass123!\"}")
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    return req;
+  }
+
+  private static MockHttpServletResponse doLogin(
+      RateLimitFilter filter, String ip, String identifier, AtomicReference<String> seenBody)
+      throws Exception {
+    MockHttpServletRequest req = loginRequest(ip, identifier);
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    filter.doFilter(
+        req,
+        res,
+        (request, response) ->
+            seenBody.set(
+                new String(
+                    request.getInputStream().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8)));
+    return res;
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: 6th login for one account is 429 even when each request has a new IP")
+  void perAccountLimitAppliesAcrossIps() throws Exception {
+    RateLimitFilter filter =
+        new RateLimitFilter(
+            new RateLimitProperties(true, 5, 5, 20, 20, 60, 5),
+            DEV_CORS,
+            Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    AtomicReference<String> body = new AtomicReference<>();
+
+    for (int i = 1; i <= 5; i++) {
+      MockHttpServletResponse res = doLogin(filter, "198.51.100." + i, "Victim@Example.com", body);
+      assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+      assertThat(res.getHeader(RateLimitFilter.HEADER_LIMIT)).isEqualTo("5");
+      assertThat(res.getHeader(RateLimitFilter.HEADER_REMAINING)).isEqualTo(String.valueOf(5 - i));
+    }
+
+    MockHttpServletResponse blocked =
+        doLogin(filter, "198.51.100.99", " victim@example.com ", body);
+    assertThat(blocked.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    assertThat(blocked.getHeader(HttpHeaders.RETRY_AFTER)).isNotNull();
+    assertThat(blocked.getHeader(RateLimitFilter.HEADER_REMAINING)).isEqualTo("0");
+    assertThat(blocked.getHeader(RateLimitFilter.HEADER_RESET)).isNotNull();
+    assertThat(blocked.getContentAsString()).contains("RATE_LIMIT_EXCEEDED");
+    assertThat(blocked.getContentAsString()).doesNotContain("victim");
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: another account from a fresh IP is not blocked by a different account")
+  void otherAccountNotAffected() throws Exception {
+    RateLimitFilter filter =
+        new RateLimitFilter(
+            new RateLimitProperties(true, 5, 5, 20, 20, 60, 5),
+            DEV_CORS,
+            Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    AtomicReference<String> body = new AtomicReference<>();
+    for (int i = 1; i <= 6; i++) {
+      doLogin(filter, "203.0.113." + i, "victim", body);
+    }
+
+    MockHttpServletResponse res = doLogin(filter, "203.0.113.50", "bystander", body);
+
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: per-IP limit still wins first and does not consume account budget")
+  void ipLimitCheckedFirstAndDoesNotConsumeAccountBudget() throws Exception {
+    RateLimitFilter filter =
+        new RateLimitFilter(
+            new RateLimitProperties(true, 5, 5, 20, 20, 60, 5),
+            DEV_CORS,
+            Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    AtomicReference<String> body = new AtomicReference<>();
+    for (int i = 0; i < 5; i++) {
+      doLogin(filter, "192.0.2.1", "noisy-" + i, body);
+    }
+
+    assertThat(doLogin(filter, "192.0.2.1", "target", body).getStatus()).isEqualTo(429);
+    // The rejected request must not have counted against "target": 5 more from other IPs pass.
+    for (int i = 1; i <= 5; i++) {
+      assertThat(doLogin(filter, "192.0.2." + (10 + i), "target", body).getStatus()).isEqualTo(200);
+    }
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: request body is fully replayed to the controller after inspection")
+  void bodyReplayedDownstream() throws Exception {
+    RateLimitFilter filter =
+        new RateLimitFilter(
+            new RateLimitProperties(true, 5, 5, 20, 20, 60, 5),
+            DEV_CORS,
+            Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    AtomicReference<String> body = new AtomicReference<>();
+
+    doLogin(filter, "192.0.2.7", "alice", body);
+
+    assertThat(body.get()).isEqualTo("{\"identifier\":\"alice\",\"password\":\"WrongPass123!\"}");
+  }
+
+  @Test
+  @DisplayName("AC-NFR-1: oversized or malformed login bodies skip the account limit but pass on")
+  void unparseableBodiesFallBackToIpLimitOnly() throws Exception {
+    RateLimitFilter filter =
+        new RateLimitFilter(
+            new RateLimitProperties(true, 5, 5, 20, 20, 60, 5),
+            DEV_CORS,
+            Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    AtomicInteger reached = new AtomicInteger();
+    FilterChain chain = (request, response) -> reached.incrementAndGet();
+
+    MockHttpServletRequest malformed = new MockHttpServletRequest("POST", "/v1/auth/login");
+    malformed.setRemoteAddr("192.0.2.20");
+    malformed.setContent("{oops".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    filter.doFilter(malformed, new MockHttpServletResponse(), chain);
+
+    MockHttpServletRequest huge = new MockHttpServletRequest("POST", "/v1/auth/login");
+    huge.setRemoteAddr("192.0.2.21");
+    huge.setContent(
+        ("{\"identifier\":\"" + "a".repeat(9000) + "\"}")
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    filter.doFilter(huge, new MockHttpServletResponse(), chain);
+
+    assertThat(reached.get()).isEqualTo(2);
+  }
+
   private static final class MutableClock extends Clock {
     private final AtomicReference<Instant> current;
 

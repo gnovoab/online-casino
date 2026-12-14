@@ -33,6 +33,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
   public static final String HEADER_REMAINING = "RateLimit-Remaining";
   public static final String HEADER_RESET = "RateLimit-Reset";
 
+  private static final int MAX_LOGIN_BODY_BYTES = 4096;
   private static final String CANONICAL_LOGIN = "/v1/auth/login";
   private static final String CANONICAL_REGISTER = "/v1/auth/register";
   private static final String CANONICAL_REFRESH = "/v1/auth/refresh";
@@ -107,19 +108,29 @@ public class RateLimitFilter extends OncePerRequestFilter {
     String clientIp = request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     String bucketKey = routeLimit.canonicalRoute() + ":" + clientIp;
 
-    WindowCounter counter =
-        counters.compute(
-            bucketKey,
-            (k, existing) -> {
-              if (existing == null || existing.windowStart() != windowStart) {
-                return new WindowCounter(windowStart, 1);
-              }
-              return new WindowCounter(windowStart, existing.count() + 1);
-            });
-
-    int currentCount = counter.count();
     int limit = routeLimit.limit();
+    int currentCount = increment(bucketKey, windowStart);
     int remaining = Math.max(0, limit - currentCount);
+    HttpServletRequest downstream = request;
+
+    // Per-account login limit (AC-NFR-1). Evaluated here, before any credential work, so BCrypt
+    // timing parity (AC-LOG-9) is untouched. Skipped when the per-IP limit already rejected.
+    if (routeLimit.accountScoped() && currentCount <= limit) {
+      byte[] prefix = request.getInputStream().readNBytes(MAX_LOGIN_BODY_BYTES + 1);
+      downstream = new ReplayableBodyRequest(request, prefix);
+      String accountKey =
+          prefix.length > MAX_LOGIN_BODY_BYTES ? null : LoginAccountKey.fromBody(prefix);
+      if (accountKey != null) {
+        int accountLimit = properties.loginPerAccountPerMinute();
+        int accountCount = increment("login-account:" + accountKey, windowStart);
+        int accountRemaining = Math.max(0, accountLimit - accountCount);
+        if (accountCount > accountLimit || accountRemaining < remaining) {
+          limit = accountLimit;
+          currentCount = accountCount;
+          remaining = accountRemaining;
+        }
+      }
+    }
 
     response.setHeader(HEADER_LIMIT, String.valueOf(limit));
     response.setHeader(HEADER_REMAINING, String.valueOf(remaining));
@@ -140,7 +151,18 @@ public class RateLimitFilter extends OncePerRequestFilter {
       return;
     }
 
-    filterChain.doFilter(request, response);
+    filterChain.doFilter(downstream, response);
+  }
+
+  private int increment(String key, long windowStart) {
+    return counters
+        .compute(
+            key,
+            (k, existing) ->
+                existing == null || existing.windowStart() != windowStart
+                    ? new WindowCounter(windowStart, 1)
+                    : new WindowCounter(windowStart, existing.count() + 1))
+        .count();
   }
 
   private @Nullable RouteLimit resolveRouteLimit(HttpServletRequest request) {
@@ -149,16 +171,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
     PathContainer path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
     if (LOGIN_PATTERN.matches(path)) {
-      return new RouteLimit(CANONICAL_LOGIN, properties.loginPerMinute());
+      return new RouteLimit(CANONICAL_LOGIN, properties.loginPerMinute(), true);
     }
     if (REGISTER_PATTERN.matches(path)) {
-      return new RouteLimit(CANONICAL_REGISTER, properties.registerPerMinute());
+      return new RouteLimit(CANONICAL_REGISTER, properties.registerPerMinute(), false);
     }
     if (REFRESH_PATTERN.matches(path)) {
-      return new RouteLimit(CANONICAL_REFRESH, properties.refreshPerMinute());
+      return new RouteLimit(CANONICAL_REFRESH, properties.refreshPerMinute(), false);
     }
     if (LOGOUT_PATTERN.matches(path)) {
-      return new RouteLimit(CANONICAL_LOGOUT, properties.logoutPerMinute());
+      return new RouteLimit(CANONICAL_LOGOUT, properties.logoutPerMinute(), false);
     }
     return null;
   }
@@ -171,7 +193,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
   }
 
-  private record RouteLimit(String canonicalRoute, int limit) {}
+  private record RouteLimit(String canonicalRoute, int limit, boolean accountScoped) {}
 
   private record WindowCounter(long windowStart, int count) {}
 }
