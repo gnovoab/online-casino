@@ -29,6 +29,8 @@ Before implementing or modifying `casino/`, read the relevant specs:
 | Phase 1 Requirements & SDD Plan | `casino/requirements-phase-1.md` |
 | Architecture & ADRs | `casino/architecture-phase-1.md` |
 | OpenAPI 3.1 Contract | `casino/openapi-phase-1.yaml` |
+| Phase 1 UI Specification | `casino/design/ui-spec.md` |
+| Phase 1 Design Tokens | `casino/design/tokens.json` |
 | Phase 1 Test Plan & Matrix | `casino/test-plan-phase-1.md` |
 | Feature Specs (SDD) | `casino/specs/player-registration.md`, `player-login.md`, `site-and-lobby.md`, `self-exclusion.md`, `wallet.md`, `cross-cutting-nfr.md` |
 
