@@ -81,10 +81,15 @@ resilience4j:
         wait-duration: 200ms
         enable-exponential-backoff: true
         exponential-backoff-multiplier: 2
+        # An open circuit must fail closed immediately, not be retried.
+        ignore-exceptions:
+          - io.github.resilience4j.circuitbreaker.CallNotPermittedException
   circuitbreaker:
     instances:
       gamstop:
         sliding-window-size: 20
+        # Default (100) exceeds the window, so the breaker could never open.
+        minimum-number-of-calls: 20
         failure-rate-threshold: 50
         wait-duration-in-open-state: 30s
         permitted-number-of-calls-in-half-open-state: 3
