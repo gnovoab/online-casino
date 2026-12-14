@@ -2,10 +2,13 @@
 # Read-only approval-freshness CLI for open pull requests.
 # Checks whether SHA-bound approval comments match the current PR head SHA:
 #   - Code Reviewer: APPROVED @ <full head SHA> (all PRs)
-#   - Principal Developer: APPROVED @ <full head SHA> (Tier-2 PRs: backend or high-risk frontend primitives)
+#   - Principal Developer: APPROVED @ <full head SHA> (Tier-2 PRs: high-risk paths or labels)
 #
 # Advisory by default (exits 0). Pass --strict to exit non-zero when any PR is STALE or MISSING.
 # Read-only: never posts comments, approves, merges, or prints tokens.
+# Run the MAIN copy of this script before merging, not the PR branch's copy:
+#   git show origin/main:scripts/check-pr-approvals.sh | bash -s -- --strict <PR_NUMBER>
+# (bash -s reads from stdin; the script then needs no file on disk.)
 
 set -euo pipefail
 
@@ -112,30 +115,36 @@ def is_tier2:
     test("(^|/)build\\.gradle(\\.kts)?$|(^|/)settings\\.gradle(\\.kts)?$|(^|/)libs\\.versions\\.toml$")
     or test("^\\.github/workflows/")
     or test("^scripts/")
-    or test("(^|/)Dockerfile[^/]*$")
+    or test("(^|/)dockerfile[^/]*$|\\.dockerfile$"; "i")
     # Config that carries secrets, OIDC, pool, or resilience settings
-    or test("(^|/)application[^/]*\\.ya?ml$|(^|/)\\.env")
+    or test("(^|/)application[^/]*\\.(ya?ml|properties)$|(^|/)\\.env")
+    # Domain entities and the player/wallet domain model
+    or test("(^|/)(player|wallet)/domain/.*\\.java$")
+    # Frontend auth client carrying cookie-bearing requests
+    or test("(^|/)frontend/src/api/client\\.ts$")
     # High-risk domain and infrastructure areas (keep in sync with workflows/pr-review-loop.md)
     or test("db/migration/|\\.sql$"; "i")
-    or test("auth|session|refresh|self-?exclusion|compliance|wallet|ledger|registration|idempot|lock|persistence|entity|repository|resilience|cache|rate-?limit|jwt|oidc|security|canvas-?bridge|transaction"; "i")
+    or test("auth|session|refresh|token|access-?status|self-?exclusion|compliance|wallet|ledger|registration|idempot|lock|persistence|entity|repository|resilience|cache|rate-?limit|fixed-?window|flyway|datasource|hikari|secret|gamstop|jwt|oidc|security|canvas-?bridge|transaction"; "i")
   ));
 
 def trusted_association:
   (.authorAssociation // "") | IN("OWNER", "MEMBER", "COLLABORATOR");
 
 def role_status($role; $sha):
-  # Only maintainer-authored comments count, and the verdict must be its own line
-  # (so quoted or embedded text does not satisfy the gate).
+  # Only maintainer-authored comments count. The verdict must be its own line, and text inside
+  # fenced code blocks is ignored. The LATEST verdict for the role wins, so a later
+  # "Request Changes" revokes an earlier approval on the same SHA.
   # Normalize CRLF/CR line endings (GitHub web UI comments) so whole-line matching works.
-  ((.comments // []) | map(select(trusted_association)) | map((.body // "") | gsub("\r\n?"; "\n"))) as $bodies
+  ((.comments // []) | sort_by(.createdAt) | map(select(trusted_association))
+    | map((.body // "") | gsub("\r\n?"; "\n") | gsub("(?s)```.*?```"; ""))) as $bodies
   | ($role + ": APPROVED @ " + $sha) as $exact
-  | if ($bodies | any(test("(^|\n)[ \t]*" + $exact + "[ \t]*(\n|$)"))) then
-      "PASS"
-    elif ($bodies | any(test("(^|\n)[ \t]*" + $role + ": APPROVED @ [0-9a-fA-F]{7,40}[ \t]*(\n|$)"))) then
-      "STALE"
-    else
-      "MISSING"
-    end;
+  | [ $bodies[]
+      | if test("(^|\n)[ \t]*" + $role + ": Request Changes[ \t]*(\n|$)") then "MISSING"
+        elif test("(^|\n)[ \t]*" + $exact + "[ \t]*(\n|$)") then "PASS"
+        elif test("(^|\n)[ \t]*" + $role + ": APPROVED @ [0-9a-fA-F]{7,40}[ \t]*(\n|$)") then "STALE"
+        else empty end
+    ]
+  | if length == 0 then "MISSING" else last end;
 
 (if type == "array" then . else [.] end)[]
 | .headRefOid as $sha
