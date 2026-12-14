@@ -58,9 +58,21 @@ async function post<T>(
   );
 }
 
+let inFlightRefresh: Promise<AuthTokenResponse> | null = null;
+
 export const registerPlayer = (req: RegisterPlayerRequest) =>
   post<PlayerProfileResponse>("/v1/auth/register", req);
 export const loginPlayer = (req: LoginRequest) => post<AuthTokenResponse>("/v1/auth/login", req);
-export const refreshSession = () =>
-  post<AuthTokenResponse>("/v1/auth/refresh", undefined, CLIENT_HEADERS);
+export function refreshSession(): Promise<AuthTokenResponse> {
+  if (!inFlightRefresh) {
+    inFlightRefresh = post<AuthTokenResponse>(
+      "/v1/auth/refresh",
+      undefined,
+      CLIENT_HEADERS,
+    ).finally(() => {
+      inFlightRefresh = null;
+    });
+  }
+  return inFlightRefresh;
+}
 export const logoutPlayer = () => post<void>("/v1/auth/logout", undefined, CLIENT_HEADERS);

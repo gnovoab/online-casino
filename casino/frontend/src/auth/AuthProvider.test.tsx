@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -96,5 +97,34 @@ describe("AuthProvider session lifecycle", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
     });
+  });
+
+  it("deduplicates boot refresh under React StrictMode so rotating refresh cookies are never reused", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          accessToken: "jwt-strict",
+          tokenType: "Bearer",
+          expiresInSeconds: 900,
+          lastLoginAt: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      <StrictMode>
+        <MemoryRouter>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </MemoryRouter>
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
