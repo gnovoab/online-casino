@@ -1,8 +1,12 @@
 package com.gnovoab.casino.shared.security;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -77,8 +81,63 @@ class JwtActiveStatusGuardIntegrationTest {
         .andExpect(
             header()
                 .string(
-                    HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN,
-                    CorsProperties.DEFAULT_ALLOWED_ORIGIN));
+                    HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, CorsProperties.DEFAULT_ALLOWED_ORIGIN))
+        .andExpect(header().stringValues(HttpHeaders.VARY, hasItem("Origin")))
+        .andExpect(result ->
+            assertThat(
+                    result.getResponse().getHeaders(HttpHeaders.VARY).stream()
+                        .filter("Origin"::equals)
+                        .count())
+                .isEqualTo(1L));
+  }
+
+  @Test
+  @DisplayName("Same JWT: ACTIVE passes, then SELF_EXCLUDED is blocked live with 403")
+  void activeToSelfExcludedTransitionWithSameJwt() throws Exception {
+    Player player = savePlayer("flip@example.com", "flip_user", PlayerStatus.ACTIVE);
+    String accessToken = jwtService.issueAccessToken(player.getId(), player.getUsername());
+
+    mockMvc
+        .perform(
+            get("/v1/does-not-exist").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
+        .andExpect(status().isNotFound());
+
+    player.setStatus(PlayerStatus.SELF_EXCLUDED);
+    playerRepository.saveAndFlush(player);
+
+    mockMvc
+        .perform(
+            get("/v1/does-not-exist").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
+  }
+
+  @Test
+  @DisplayName("Stale Bearer JWT of a SELF_EXCLUDED player does not short-circuit public routes")
+  void staleBearerDoesNotShortCircuitPublicRoutes() throws Exception {
+    Player excluded = savePlayer("stale@example.com", "stale_user", PlayerStatus.SELF_EXCLUDED);
+    String bearer = "Bearer " + jwtService.issueAccessToken(excluded.getId(), "stale_user");
+    String origin = CorsProperties.DEFAULT_ALLOWED_ORIGIN;
+
+    mockMvc
+        .perform(get("/v1/lobby/games").header(HttpHeaders.AUTHORIZATION, bearer))
+        // Lobby controller is not implemented yet: 404 proves the guard did not short-circuit.
+        .andExpect(status().isNotFound())
+        .andExpect(content().string(not(containsString("SELF_EXCLUDED"))));
+    mockMvc
+        .perform(get("/actuator/health").header(HttpHeaders.AUTHORIZATION, bearer))
+        .andExpect(status().isOk());
+    for (String path : new String[] {"/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/login"}) {
+      mockMvc
+          .perform(
+              post(path)
+                  .header(HttpHeaders.AUTHORIZATION, bearer)
+                  .header(HttpHeaders.ORIGIN, origin)
+                  .header(CookieAuthCsrfFilter.CLIENT_HEADER_NAME, "web")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{}"))
+          .andExpect(content().string(not(containsString("SELF_EXCLUDED"))));
+    }
   }
 
   @Test

@@ -1,13 +1,15 @@
 package com.gnovoab.casino.shared.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import jakarta.servlet.FilterChain;
-import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -34,8 +36,7 @@ class JwtAuthenticationFilterTest {
     statusPort = mock(PlayerAccessStatusPort.class);
     RefreshCookieSupport cookieSupport =
         new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true));
-    CorsProperties corsProperties = new CorsProperties(List.of("http://localhost:5173"), true);
-    filter = new JwtAuthenticationFilter(jwtService, statusPort, cookieSupport, corsProperties);
+    filter = new JwtAuthenticationFilter(jwtService, statusPort, cookieSupport);
     SecurityContextHolder.clearContext();
   }
 
@@ -61,7 +62,7 @@ class JwtAuthenticationFilterTest {
 
     var auth = SecurityContextHolder.getContext().getAuthentication();
     assertThat(auth).isNotNull();
-    assertThat(java.util.Objects.requireNonNull(auth).getPrincipal()).isEqualTo(player);
+    assertThat(Objects.requireNonNull(auth).getPrincipal()).isEqualTo(player);
     verify(chain).doFilter(request, response);
   }
 
@@ -90,8 +91,7 @@ class JwtAuthenticationFilterTest {
     assertThat(response.getHeader(HttpHeaders.SET_COOKIE))
         .contains("__Secure-casino_rt=")
         .contains("Max-Age=0");
-    assertThat(response.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
-        .isEqualTo("http://localhost:5173");
+    assertThat(response.getHeaders(HttpHeaders.VARY)).isEmpty();
     assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
     verify(chain, never()).doFilter(request, response);
   }
@@ -127,5 +127,86 @@ class JwtAuthenticationFilterTest {
 
     assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
     verify(chain).doFilter(request, response);
+  }
+
+  @Test
+  @DisplayName("Status lookup failure returns 503 problem+json without ClearCookie or chain call")
+  void statusLookupFailureReturns503() throws Exception {
+    UUID playerId = UUID.randomUUID();
+    when(jwtService.verifyAccessToken("valid-token"))
+        .thenReturn(Optional.of(new AuthenticatedPlayer(playerId, "jane_doe")));
+    when(statusPort.lookupStatus(playerId))
+        .thenThrow(new IllegalStateException("jdbc:postgresql://secret-host timeout"));
+
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/wallets/me");
+    request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer valid-token");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(response.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(response.getContentAsString())
+        .contains("\"status\":503")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .doesNotContain("secret-host");
+    assertThat(response.getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+    assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    verify(chain, never()).doFilter(any(), any());
+  }
+
+  @Test
+  @DisplayName("Invalid Bearer token never consults the status port")
+  void invalidBearerDoesNotCallStatusPort() throws Exception {
+    when(jwtService.verifyAccessToken("bad-token")).thenReturn(Optional.empty());
+
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/wallets/me");
+    request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer bad-token");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    filter.doFilter(request, response, chain);
+
+    verifyNoInteractions(statusPort);
+    assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    verify(chain).doFilter(request, response);
+  }
+
+  @Test
+  @DisplayName("permitAll and cookie-auth routes are never guarded, even with a Bearer token")
+  void publicRoutesAreNotFiltered() throws Exception {
+    String[][] routes = {
+      {"POST", "/v1/auth/refresh"},
+      {"POST", "/v1/auth/logout"},
+      {"POST", "/v1/auth/login"},
+      {"POST", "/v1/auth/register"},
+      {"GET", "/v1/lobby/games"},
+      {"GET", "/actuator/health"},
+      {"GET", "/actuator/health/liveness"}
+    };
+    for (String[] route : routes) {
+      MockHttpServletRequest request = new MockHttpServletRequest(route[0], route[1]);
+      request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer stale-token");
+      FilterChain chain = mock(FilterChain.class);
+      MockHttpServletResponse response = new MockHttpServletResponse();
+
+      filter.doFilter(request, response, chain);
+
+      verify(chain).doFilter(request, response);
+    }
+    verifyNoInteractions(jwtService, statusPort);
+  }
+
+  @Test
+  @DisplayName("Method mismatch on a public path is still guarded")
+  void wrongMethodOnPublicPathIsGuarded() throws Exception {
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/auth/refresh");
+    request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer stale-token");
+    when(jwtService.verifyAccessToken("stale-token")).thenReturn(Optional.empty());
+
+    filter.doFilter(request, new MockHttpServletResponse(), mock(FilterChain.class));
+
+    verify(jwtService).verifyAccessToken("stale-token");
   }
 }
