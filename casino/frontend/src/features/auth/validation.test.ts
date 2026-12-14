@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { safeReturnTo } from "./returnTo";
+import { isAdult, validateLogin, validateRegister } from "./validation";
+
+const valid = {
+  firstName: "Jane",
+  lastName: "Doe",
+  dateOfBirth: "1990-01-01",
+  addressLine1: "10 Downing Street",
+  city: "London",
+  postcode: "SW1A 2AA",
+  country: "GB",
+  email: "jane@example.com",
+  username: "lucky_player",
+  password: "StrongPass123!",
+};
+
+describe("validation", () => {
+  it("accepts a valid registration and login", () => {
+    expect(validateRegister(valid)).toEqual({});
+    expect(validateLogin({ identifier: "lucky_player", password: "StrongPass123!" })).toEqual({});
+  });
+
+  it("mirrors OpenAPI bounds", () => {
+    const errors = validateRegister({
+      ...valid,
+      firstName: "",
+      postcode: "S",
+      country: "gb",
+      email: "nope",
+      username: "a!",
+      password: "short",
+      dateOfBirth: "",
+    });
+    expect(Object.keys(errors).sort()).toEqual(
+      ["country", "dateOfBirth", "email", "firstName", "password", "postcode", "username"].sort(),
+    );
+    expect(validateLogin({ identifier: "ab", password: "x" })).toHaveProperty("identifier");
+  });
+
+  it("enforces the 18+ boundary", () => {
+    const today = new Date("2026-12-14T12:00:00Z");
+    expect(isAdult("2008-12-14", today)).toBe(true);
+    expect(isAdult("2008-12-15", today)).toBe(false);
+    expect(isAdult("garbage", today)).toBe(false);
+    expect(validateRegister({ ...valid, dateOfBirth: "2999-01-01" })).toHaveProperty("dateOfBirth");
+  });
+});
+
+describe("safeReturnTo", () => {
+  it.each(["/wallet", "/profile?x=1", "/"])("keeps safe path %s", (p) => {
+    expect(safeReturnTo(p)).toBe(p);
+  });
+  it.each([
+    null,
+    "",
+    "wallet",
+    "//evil.com",
+    "https://evil.com",
+    "javascript:alert(1)",
+    "/\\evil.com",
+    "/login",
+    "/register?x=1",
+    "/\t/evil.com",
+  ])("rejects %s", (p) => {
+    expect(safeReturnTo(p)).toBe("/");
+  });
+});
