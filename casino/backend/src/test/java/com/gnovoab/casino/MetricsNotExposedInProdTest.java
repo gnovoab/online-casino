@@ -12,6 +12,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -33,23 +34,38 @@ class MetricsNotExposedInProdTest {
 
   @Autowired private MockMvc mockMvc;
 
+  // Outside dev, neither endpoint is in management.endpoints.web.exposure.include and neither is
+  // permitAll in SecurityConfig, so anyRequest().authenticated() rejects an anonymous request with
+  // exactly 401 before endpoint resolution (it never reaches a 404). The body checks prove no
+  // metrics content leaks either way.
   @Test
-  @DisplayName("GET /actuator/prometheus is not served outside dev profile")
+  @DisplayName(
+      "GET /actuator/prometheus is 401 (unauthenticated, no permitAll) outside dev profile")
   void prometheusIsNotExposedOutsideDev() throws Exception {
-    String body =
-        mockMvc.perform(get("/actuator/prometheus")).andReturn().getResponse().getContentAsString();
-    int status = mockMvc.perform(get("/actuator/prometheus")).andReturn().getResponse().getStatus();
+    MvcResult result =
+        mockMvc
+            .perform(get("/actuator/prometheus"))
+            .andExpect(status().isUnauthorized())
+            .andReturn();
 
-    assertThat(status).isIn(401, 403, 404);
-    assertThat(body).doesNotContain("http_server_requests").doesNotContain("hikaricp_");
+    assertNoMetricsContent(result.getResponse().getContentAsString());
   }
 
   @Test
-  @DisplayName("GET /actuator/metrics is not served outside dev profile")
+  @DisplayName("GET /actuator/metrics is 401 (unauthenticated, no permitAll) outside dev profile")
   void metricsEndpointIsNotExposedOutsideDev() throws Exception {
-    int status = mockMvc.perform(get("/actuator/metrics")).andReturn().getResponse().getStatus();
+    MvcResult result =
+        mockMvc.perform(get("/actuator/metrics")).andExpect(status().isUnauthorized()).andReturn();
 
-    assertThat(status).isIn(401, 403, 404);
+    assertNoMetricsContent(result.getResponse().getContentAsString());
+  }
+
+  private static void assertNoMetricsContent(String body) {
+    assertThat(body)
+        .doesNotContain("# HELP")
+        .doesNotContain("# TYPE")
+        .doesNotContain("http_server_requests")
+        .doesNotContain("hikaricp_");
   }
 
   @Test
