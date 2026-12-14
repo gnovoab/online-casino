@@ -38,7 +38,7 @@ class RateLimitFilterTest {
       "H-1: Simultaneous burst of 10 register requests from same IP allows exact 5 and rejects"
           + " exact 5 with 429")
   void simultaneousBurstAllowsExactLimitAndRejectsExactExcess() throws Exception {
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter =
         new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
 
@@ -97,7 +97,7 @@ class RateLimitFilterTest {
   @DisplayName("M-2: Evicts expired window buckets on window rollover")
   void evictsExpiredWindowsOnRollover() throws Exception {
     MutableClock mutableClock = new MutableClock(WINDOW_1);
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter = new RateLimitFilter(properties, DEV_CORS, mutableClock);
     FilterChain passThrough = (req, res) -> {};
 
@@ -123,7 +123,7 @@ class RateLimitFilterTest {
           + " req/min per IP, shares canonical bucket for percent-encoded paths, and emits"
           + " Vary/CORS headers on 429")
   void rateLimitsRefreshAndLogoutAtTwentyPerMinute() throws Exception {
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter =
         new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
     FilterChain passThrough = (req, res) -> {};
@@ -168,7 +168,7 @@ class RateLimitFilterTest {
   @Test
   @DisplayName("SEC-1 & PD-1: Fails closed with 400 Bad Request on malformed percent-encoding")
   void failsClosedOnMalformedPercentEncoding() throws Exception {
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
     RateLimitFilter filter =
         new RateLimitFilter(properties, DEV_CORS, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
     MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/%ZZ");

@@ -9,7 +9,8 @@ public record RateLimitProperties(
     int registerPerMinute,
     int refreshPerMinute,
     int logoutPerMinute,
-    int windowSeconds) {
+    int windowSeconds,
+    int loginPerAccountPerMinute) {
 
   public RateLimitProperties {
     if (loginPerMinute <= 0) {
@@ -26,6 +27,9 @@ public record RateLimitProperties(
     }
     if (windowSeconds <= 0) {
       windowSeconds = 60;
+    }
+    if (loginPerAccountPerMinute <= 0) {
+      loginPerAccountPerMinute = 5;
     }
   }
 }

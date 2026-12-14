@@ -67,6 +67,7 @@ casino:
   rate-limit:
     enabled: true
     login-per-minute: 5
+    login-per-account-per-minute: 5
     register-per-minute: 5
     refresh-per-minute: 20
     logout-per-minute: 20
