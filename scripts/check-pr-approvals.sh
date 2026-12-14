@@ -98,7 +98,7 @@ fi
 #   number \t headRefOid \t tier2_flag \t cr_status \t pd_status
 #
 # Tier-2 applies to:
-#   - Backend PRs (label contains "backend", or changed paths under projects/*/backend/ or backend/,
+#   - Backend PRs (label contains "backend", or changed paths under any backend/ directory,
 #     or Java/Gradle files)
 #   - High-risk frontend primitives (label contains "tier-2"/"principal"/"high-risk", or changed paths
 #     matching auth, session, idempotency, self-exclusion, or canvas-bridge)
@@ -107,8 +107,7 @@ def is_tier2:
   ((.labels // []) | map(.name | ascii_downcase) | any(test("backend|tier-2|principal|high-risk")))
   or
   ((.files // []) | map(.path) | any(
-    test("^projects/[^/]+/backend/")
-    or test("^backend/")
+    test("(^|/)backend/")
     or test("\\.java$")
     or test("(^|/)build\\.gradle(\\.kts)?$")
     or (test("(^|/)frontend/|\\.(ts|tsx|js|jsx)$"; "i") and test("(^|/)(auth|session|idempotency|self-?exclusion|canvas-?bridge)"; "i"))
@@ -120,7 +119,8 @@ def trusted_association:
 def role_status($role; $sha):
   # Only maintainer-authored comments count, and the verdict must be its own line
   # (so quoted or embedded text does not satisfy the gate).
-  ((.comments // []) | map(select(trusted_association)) | map(.body // "")) as $bodies
+  # Normalize CRLF/CR line endings (GitHub web UI comments) so whole-line matching works.
+  ((.comments // []) | map(select(trusted_association)) | map((.body // "") | gsub("\r\n?"; "\n"))) as $bodies
   | ($role + ": APPROVED @ " + $sha) as $exact
   | if ($bodies | any(test("(^|\n)[ \t]*" + $exact + "[ \t]*(\n|$)"))) then
       "PASS"
