@@ -1,0 +1,65 @@
+package com.gnovoab.casino;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+// Runs without the dev profile, so dev defaults must be opted into explicitly for this test.
+@SpringBootTest(
+    properties = {
+      "casino.security.jwt.allow-ephemeral-keys=true",
+      "casino.security.identity-hash.allow-dev-default=true",
+      "casino.security.cors.allow-dev-default=true"
+    })
+@AutoConfigureMockMvc
+@Testcontainers
+@DisplayName("[P1-NFR-OBS] Production Hygiene — Metrics Not Exposed Outside Dev Profile")
+class MetricsNotExposedInProdTest {
+
+  @Container @ServiceConnection
+  static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+  @Autowired private MockMvc mockMvc;
+
+  @Test
+  @DisplayName("GET /actuator/prometheus is not served outside dev profile")
+  void prometheusIsNotExposedOutsideDev() throws Exception {
+    String body =
+        mockMvc.perform(get("/actuator/prometheus")).andReturn().getResponse().getContentAsString();
+    int status = mockMvc.perform(get("/actuator/prometheus")).andReturn().getResponse().getStatus();
+
+    assertThat(status).isIn(401, 403, 404);
+    assertThat(body).doesNotContain("http_server_requests").doesNotContain("hikaricp_");
+  }
+
+  @Test
+  @DisplayName("GET /actuator/metrics is not served outside dev profile")
+  void metricsEndpointIsNotExposedOutsideDev() throws Exception {
+    int status = mockMvc.perform(get("/actuator/metrics")).andReturn().getResponse().getStatus();
+
+    assertThat(status).isIn(401, 403, 404);
+  }
+
+  @Test
+  @DisplayName("GET /actuator/health stays minimal outside dev profile")
+  void healthIsMinimalOutsideDev() throws Exception {
+    mockMvc
+        .perform(get("/actuator/health"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("UP"))
+        .andExpect(jsonPath("$.components").doesNotExist())
+        .andExpect(jsonPath("$.details").doesNotExist());
+  }
+}
