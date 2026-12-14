@@ -98,22 +98,26 @@ fi
 #   number \t headRefOid \t tier2_flag \t cr_status \t pd_status
 #
 # Tier-2 applies to:
-#   - Backend PRs (label contains "backend", or changed paths under any backend/ directory,
-#     or Java/Gradle files)
-#   - High-risk frontend primitives (label contains "tier-2"/"principal"/"high-risk", or changed paths
-#     matching auth, session, idempotency, self-exclusion, or canvas-bridge)
+#   - PRs labeled "tier-2", "principal", or "high-risk"
+#   - PRs touching a high-risk path (migrations, auth/session/refresh, compliance, wallet/ledger,
+#     locking, persistence, resilience/cache/rate-limit config, CI workflows, scripts, Dockerfiles,
+#     and application config). The path list lives in the is_tier2 jq definition below and must
+#     stay in sync with workflows/pr-review-loop.md.
 JQ_PROGRAM='
 def is_tier2:
-  ((.labels // []) | map(.name | ascii_downcase) | any(test("backend|tier-2|principal|high-risk")))
+  ((.labels // []) | map(.name | ascii_downcase) | any(test("tier-2|principal|high-risk")))
   or
   ((.files // []) | map(.path) | any(
-    test("(^|/)backend/")
-    or test("\\.java$")
-    or test("(^|/)build\\.gradle(\\.kts)?$")
+    # Build, CI, container, and approval tooling
+    test("(^|/)build\\.gradle(\\.kts)?$|(^|/)settings\\.gradle(\\.kts)?$|(^|/)libs\\.versions\\.toml$")
     or test("^\\.github/workflows/")
     or test("^scripts/")
-    or test("(^|/)Dockerfile$")
-    or (test("(^|/)frontend/|\\.(ts|tsx|js|jsx)$"; "i") and test("(^|/)(auth|session|idempotency|self-?exclusion|canvas-?bridge)"; "i"))
+    or test("(^|/)Dockerfile[^/]*$")
+    # Config that carries secrets, OIDC, pool, or resilience settings
+    or test("(^|/)application[^/]*\\.ya?ml$|(^|/)\\.env")
+    # High-risk domain and infrastructure areas (keep in sync with workflows/pr-review-loop.md)
+    or test("db/migration/|\\.sql$"; "i")
+    or test("auth|session|refresh|self-?exclusion|compliance|wallet|ledger|registration|idempot|lock|persistence|entity|repository|resilience|cache|rate-?limit|jwt|oidc|security|canvas-?bridge|transaction"; "i")
   ));
 
 def trusted_association:
