@@ -11,7 +11,6 @@ import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.CookieAuthCsrfFilter;
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
 import com.gnovoab.casino.shared.web.AccountLoginRateLimiter;
-import com.gnovoab.casino.shared.web.RateLimitFilter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -101,45 +100,18 @@ public class AuthController {
     @ApiResponse(responseCode = "503", description = "Compliance check unavailable")
   })
   public ResponseEntity<AuthTokenResponse> login(
-      @Valid @RequestBody LoginRequest request, HttpServletResponse response) {
+      @Valid @RequestBody LoginRequest request,
+      HttpServletRequest httpRequest,
+      HttpServletResponse response) {
     // Per-account limit (AC-NFR-1): on the validated identifier, before any DB/BCrypt work so
     // AC-LOG-9 timing parity is untouched. The per-IP limit already ran in RateLimitFilter.
-    enforceAccountRateLimit(request.identifier(), response);
+    accountLoginRateLimiter.enforce(request.identifier(), httpRequest, response);
     AuthService.AuthSessionResult session = authService.login(request);
     return ResponseEntity.ok()
         .header(
             HttpHeaders.SET_COOKIE,
             refreshCookieSupport.createRefreshCookie(session.refreshToken()).toString())
         .body(session.tokenResponse());
-  }
-
-  private void enforceAccountRateLimit(String identifier, HttpServletResponse response) {
-    AccountLoginRateLimiter.Decision decision = accountLoginRateLimiter.check(identifier);
-    if (decision.remaining() < ipRemaining(response)) {
-      response.setHeader(RateLimitFilter.HEADER_LIMIT, String.valueOf(decision.limit()));
-      response.setHeader(RateLimitFilter.HEADER_REMAINING, String.valueOf(decision.remaining()));
-      response.setHeader(RateLimitFilter.HEADER_RESET, String.valueOf(decision.resetSeconds()));
-    }
-    if (!decision.allowed()) {
-      throw new CasinoException(
-          HttpStatus.TOO_MANY_REQUESTS,
-          "RATE_LIMIT_EXCEEDED",
-          "Too Many Requests",
-          "Rate limit exceeded. Please retry later.",
-          decision.resetSeconds());
-    }
-  }
-
-  private static int ipRemaining(HttpServletResponse response) {
-    String header = response.getHeader(RateLimitFilter.HEADER_REMAINING);
-    if (header == null) {
-      return Integer.MAX_VALUE;
-    }
-    try {
-      return Integer.parseInt(header);
-    } catch (NumberFormatException ex) {
-      return Integer.MAX_VALUE;
-    }
   }
 
   @PostMapping("/refresh")

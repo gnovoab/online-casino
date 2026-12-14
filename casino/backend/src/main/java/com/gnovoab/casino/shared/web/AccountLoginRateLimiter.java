@@ -1,15 +1,16 @@
 package com.gnovoab.casino.shared.web;
 
+import com.gnovoab.casino.shared.error.CasinoException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.HexFormat;
-import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 /**
@@ -31,14 +32,12 @@ public class AccountLoginRateLimiter {
   private static final String HMAC_ALGORITHM = "HmacSHA256";
 
   private final RateLimitProperties properties;
-  private final Clock clock;
   private final SecretKeySpec hmacKey;
-  private final ConcurrentHashMap<String, WindowCounter> counters = new ConcurrentHashMap<>();
-  private final AtomicLong lastCleanupWindow = new AtomicLong(Long.MIN_VALUE);
+  private final FixedWindowCounter counters;
 
   public AccountLoginRateLimiter(RateLimitProperties properties, Clock clock) {
     this.properties = properties;
-    this.clock = clock;
+    this.counters = new FixedWindowCounter(clock, properties.windowSeconds());
     byte[] key = new byte[32];
     new SecureRandom().nextBytes(key);
     this.hmacKey = new SecretKeySpec(key, HMAC_ALGORITHM);
@@ -55,29 +54,40 @@ public class AccountLoginRateLimiter {
     if (!properties.enabled()) {
       return new Decision(true, Integer.MAX_VALUE, Integer.MAX_VALUE, 0L);
     }
-    long windowSeconds = properties.windowSeconds();
-    long nowEpochSec = clock.instant().getEpochSecond();
-    long windowStart = (nowEpochSec / windowSeconds) * windowSeconds;
-    long resetSeconds = Math.max(1L, (windowStart + windowSeconds) - nowEpochSec);
-
-    evictExpiredWindowsIfRolledOver(windowStart);
-
     int limit = properties.loginPerAccountPerMinute();
-    int count =
-        counters
-            .compute(
-                accountKey(identifier),
-                (k, existing) ->
-                    existing == null || existing.windowStart() != windowStart
-                        ? new WindowCounter(windowStart, 1)
-                        : new WindowCounter(windowStart, existing.count() + 1))
-            .count();
-    return new Decision(count <= limit, limit, Math.max(0, limit - count), resetSeconds);
+    FixedWindowCounter.Hit hit = counters.hit(accountKey(identifier));
+    return new Decision(
+        hit.count() <= limit, limit, Math.max(0, limit - hit.count()), hit.resetSeconds());
+  }
+
+  /**
+   * Checks the account budget, emits the tighter of the per-IP and per-account RateLimit headers,
+   * and throws 429 when the account budget is exhausted.
+   */
+  public void enforce(String identifier, HttpServletRequest request, HttpServletResponse response) {
+    Decision decision = check(identifier);
+    int ipRemaining =
+        request.getAttribute(RateLimitFilter.DECISION_ATTRIBUTE)
+                instanceof RateLimitFilter.Decision ip
+            ? ip.remaining()
+            : Integer.MAX_VALUE;
+    if (properties.enabled() && decision.remaining() < ipRemaining) {
+      response.setHeader(RateLimitFilter.HEADER_LIMIT, String.valueOf(decision.limit()));
+      response.setHeader(RateLimitFilter.HEADER_REMAINING, String.valueOf(decision.remaining()));
+      response.setHeader(RateLimitFilter.HEADER_RESET, String.valueOf(decision.resetSeconds()));
+    }
+    if (!decision.allowed()) {
+      throw new CasinoException(
+          HttpStatus.TOO_MANY_REQUESTS,
+          "RATE_LIMIT_EXCEEDED",
+          "Too Many Requests",
+          "Rate limit exceeded. Please retry later.",
+          decision.resetSeconds());
+    }
   }
 
   public void reset() {
-    counters.clear();
-    lastCleanupWindow.set(Long.MIN_VALUE);
+    counters.reset();
   }
 
   int trackedKeyCount() {
@@ -85,7 +95,15 @@ public class AccountLoginRateLimiter {
   }
 
   String accountKey(String identifier) {
-    String normalized = identifier.trim().toLowerCase(Locale.ROOT);
+    // Per code point, matching PostgreSQL libc LOWER(); String.toLowerCase expands U+0130 to two
+    // chars, which would key an account differently from the one the database matches.
+    String normalized =
+        identifier
+            .trim()
+            .codePoints()
+            .map(Character::toLowerCase)
+            .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
+            .toString();
     try {
       Mac mac = Mac.getInstance(HMAC_ALGORITHM);
       mac.init(hmacKey);
@@ -94,14 +112,4 @@ public class AccountLoginRateLimiter {
       throw new IllegalStateException("HmacSHA256 unavailable", ex);
     }
   }
-
-  private void evictExpiredWindowsIfRolledOver(long currentWindowStart) {
-    long previous = lastCleanupWindow.get();
-    if (currentWindowStart > previous
-        && lastCleanupWindow.compareAndSet(previous, currentWindowStart)) {
-      counters.entrySet().removeIf(entry -> entry.getValue().windowStart() < currentWindowStart);
-    }
-  }
-
-  private record WindowCounter(long windowStart, int count) {}
 }

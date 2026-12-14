@@ -100,7 +100,7 @@ class AuthControllerTest {
         .thenReturn(new AuthService.AuthSessionResult(body, "rt_token"));
 
     ResponseEntity<AuthTokenResponse> response =
-        controller.login(request, new MockHttpServletResponse());
+        controller.login(request, loginRequest(), new MockHttpServletResponse());
 
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     assertThat(response.getBody()).isEqualTo(body);
@@ -115,6 +115,10 @@ class AuthControllerTest {
     verify(authService).login(request);
   }
 
+  private static MockHttpServletRequest loginRequest() {
+    return new MockHttpServletRequest("POST", "/v1/auth/login");
+  }
+
   @Test
   @DisplayName("AC-NFR-1: tighter account limit overrides IP RateLimit headers on a passing login")
   void loginAccountLimitOverridesTighterHeaders() {
@@ -127,8 +131,12 @@ class AuthControllerTest {
     response.setHeader("RateLimit-Limit", "5");
     response.setHeader("RateLimit-Remaining", "4");
     response.setHeader("RateLimit-Reset", "60");
+    MockHttpServletRequest httpRequest = loginRequest();
+    httpRequest.setAttribute(
+        com.gnovoab.casino.shared.web.RateLimitFilter.DECISION_ATTRIBUTE,
+        new com.gnovoab.casino.shared.web.RateLimitFilter.Decision(5, 4, 60L));
 
-    controller.login(request, response);
+    controller.login(request, httpRequest, response);
 
     assertThat(response.getHeader("RateLimit-Limit")).isEqualTo("3");
     assertThat(response.getHeader("RateLimit-Remaining")).isEqualTo("2");
@@ -146,8 +154,12 @@ class AuthControllerTest {
     MockHttpServletResponse response = new MockHttpServletResponse();
     response.setHeader("RateLimit-Limit", "5");
     response.setHeader("RateLimit-Remaining", "0");
+    MockHttpServletRequest httpRequest = loginRequest();
+    httpRequest.setAttribute(
+        com.gnovoab.casino.shared.web.RateLimitFilter.DECISION_ATTRIBUTE,
+        new com.gnovoab.casino.shared.web.RateLimitFilter.Decision(5, 0, 60L));
 
-    controller.login(request, response);
+    controller.login(request, httpRequest, response);
 
     assertThat(response.getHeader("RateLimit-Limit")).isEqualTo("5");
     assertThat(response.getHeader("RateLimit-Remaining")).isEqualTo("0");
@@ -162,12 +174,13 @@ class AuthControllerTest {
             new AuthService.AuthSessionResult(
                 new AuthTokenResponse("jwt", "Bearer", 900L, null), "rt"));
     for (int i = 0; i < 3; i++) {
-      controller.login(request, new MockHttpServletResponse());
+      controller.login(request, loginRequest(), new MockHttpServletResponse());
     }
     MockHttpServletResponse response = new MockHttpServletResponse();
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> controller.login(new LoginRequest(" jane_doe ", "Other12345!"), response))
+    org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            controller.login(
+                new LoginRequest(" jane_doe ", "Other12345!"), loginRequest(), response))
         .isInstanceOfSatisfying(
             com.gnovoab.casino.shared.error.CasinoException.class,
             ex -> {
