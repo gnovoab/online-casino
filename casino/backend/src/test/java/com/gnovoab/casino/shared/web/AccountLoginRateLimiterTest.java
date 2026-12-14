@@ -6,6 +6,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -148,5 +154,78 @@ class AccountLoginRateLimiterTest {
     limiter.reset();
 
     assertThat(limiter.check("victim").remaining()).isEqualTo(4);
+  }
+
+  @Test
+  @DisplayName("PD-1: dotted capital I (U+0130) normalizes per code point like PostgreSQL LOWER()")
+  void normalizesPerCodePoint() {
+    AccountLoginRateLimiter limiter = limiter(true, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+
+    assertThat(limiter.accountKey("L\u0130MITED_USER"))
+        .isEqualTo(limiter.accountKey("limited_user"));
+  }
+
+  @Test
+  @DisplayName("PD-6: 32 parallel attempts on one account allow exactly the limit")
+  void parallelAttemptsAllowExactlyLimit() throws Exception {
+    AccountLoginRateLimiter limiter = limiter(true, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    int threads = 32;
+    CyclicBarrier barrier = new CyclicBarrier(threads);
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      List<Future<Boolean>> results = new ArrayList<>();
+      for (int i = 0; i < threads; i++) {
+        results.add(
+            pool.submit(() -> {
+              barrier.await();
+              return limiter.check("victim").allowed();
+            }));
+      }
+      int allowed = 0;
+      for (Future<Boolean> f : results) {
+        if (f.get()) {
+          allowed++;
+        }
+      }
+      assertThat(allowed).isEqualTo(5);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("PD-2: a late request carrying an older window never reopens the budget")
+  void lateRequestFromOlderWindowStaysRejected() {
+    AtomicReference<Instant> now = new AtomicReference<>(Instant.ofEpochSecond(120));
+    Clock clock =
+        new Clock() {
+          @Override
+          public ZoneId getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(ZoneId zone) {
+            return this;
+          }
+
+          @Override
+          public Instant instant() {
+            return java.util.Objects.requireNonNull(now.get());
+          }
+        };
+    AccountLoginRateLimiter limiter = limiter(true, clock);
+    for (int i = 0; i < 6; i++) {
+      limiter.check("victim");
+    }
+
+    now.set(Instant.ofEpochSecond(119));
+    limiter.check("victim");
+
+    now.set(Instant.ofEpochSecond(121));
+    AccountLoginRateLimiter.Decision d = limiter.check("victim");
+    assertThat(d.allowed()).isFalse();
+    assertThat(d.remaining()).isZero();
+    assertThat(d.resetSeconds()).isEqualTo(59L);
   }
 }
