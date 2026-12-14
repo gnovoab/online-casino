@@ -6,14 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.gnovoab.casino.player.compliance.GamstopCheckRequest;
 import com.gnovoab.casino.player.compliance.GamstopOutcome;
 import com.gnovoab.casino.player.compliance.GamstopPort;
-import com.gnovoab.casino.player.domain.AuthTokenResponse;
 import com.gnovoab.casino.player.domain.ComplianceCheckType;
 import com.gnovoab.casino.player.domain.ComplianceOutcome;
 import com.gnovoab.casino.player.domain.LoginRequest;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.domain.RefreshToken;
-import com.gnovoab.casino.player.domain.RefreshTokenRequest;
 import com.gnovoab.casino.player.domain.SelfExclusion;
 import com.gnovoab.casino.player.repository.ComplianceAuditLogRepository;
 import com.gnovoab.casino.player.repository.PlayerRepository;
@@ -162,14 +160,14 @@ class AuthConcurrencyIntegrationTest {
   void concurrentRefreshTokenRotationAllowsSingleWinnerAndRevokesAllOnReuse() throws Exception {
     Player player =
         savePlayer("refrace@example.com", "refrace_player", "StrongPass123!", PlayerStatus.ACTIVE);
-    AuthTokenResponse initial =
+    AuthService.AuthSessionResult initial =
         authService.login(new LoginRequest("refrace_player", "StrongPass123!"));
     String r1 = initial.refreshToken();
 
     int threads = 10;
     CountDownLatch ready = new CountDownLatch(threads);
     CountDownLatch start = new CountDownLatch(1);
-    ConcurrentLinkedQueue<AuthTokenResponse> winners = new ConcurrentLinkedQueue<>();
+    ConcurrentLinkedQueue<AuthService.AuthSessionResult> winners = new ConcurrentLinkedQueue<>();
     AtomicInteger reuseRejected = new AtomicInteger();
     ConcurrentLinkedQueue<Throwable> unexpected = new ConcurrentLinkedQueue<>();
 
@@ -181,7 +179,7 @@ class AuthConcurrencyIntegrationTest {
               ready.countDown();
               try {
                 assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-                winners.add(authService.refresh(new RefreshTokenRequest(r1)));
+                winners.add(authService.refresh(r1));
               } catch (CasinoException ex) {
                 if (ex.getStatus() == HttpStatus.UNAUTHORIZED
                     && "INVALID_REFRESH_TOKEN".equals(ex.getErrorCode())) {
@@ -211,7 +209,7 @@ class AuthConcurrencyIntegrationTest {
     assertThat(allTokens).hasSize(2).allMatch(RefreshToken::isRevoked);
 
     String r2 = Objects.requireNonNull(winners.peek()).refreshToken();
-    assertThatThrownBy(() -> authService.refresh(new RefreshTokenRequest(r2)))
+    assertThatThrownBy(() -> authService.refresh(r2))
         .isInstanceOf(CasinoException.class)
         .satisfies(ex ->
             assertThat(((CasinoException) ex).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
@@ -291,7 +289,7 @@ class AuthConcurrencyIntegrationTest {
                 ready.countDown();
                 try {
                   assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-                  authService.refresh(new RefreshTokenRequest(token));
+                  authService.refresh(token);
                 } catch (CasinoException ex) {
                   if (ex.getStatus() != HttpStatus.UNAUTHORIZED
                       && ex.getStatus() != HttpStatus.FORBIDDEN) {
