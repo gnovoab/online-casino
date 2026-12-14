@@ -2,6 +2,8 @@ package com.gnovoab.casino.player.compliance;
 
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +14,18 @@ public class SimulatedGamstopAdapter implements GamstopPort {
 
   private static final Logger LOG = LoggerFactory.getLogger(SimulatedGamstopAdapter.class);
 
+  /** Operation-level span / observation name. Carries no PII (NFR observability, ADR section 7). */
+  static final String OBSERVATION_NAME = "casino.gamstop.check";
+
+  /** Low-cardinality, non-PII attribute holding the {@link GamstopOutcome} name. */
+  static final String OUTCOME_KEY = "gamstop.outcome";
+
+  private final ObservationRegistry observationRegistry;
+
+  public SimulatedGamstopAdapter(ObservationRegistry observationRegistry) {
+    this.observationRegistry = observationRegistry;
+  }
+
   /**
    * Simulated Phase 1 GAMSTOP adapter protected by Resilience4j CircuitBreaker and Retry.
    * Fail-closed fallback returns UNAVAILABLE on any unhandled error or open circuit.
@@ -20,6 +34,17 @@ public class SimulatedGamstopAdapter implements GamstopPort {
   @CircuitBreaker(name = "gamstop", fallbackMethod = "fallbackUnavailable")
   @Retry(name = "gamstop", fallbackMethod = "fallbackUnavailable")
   public GamstopOutcome check(GamstopCheckRequest request) {
+    // Runs inside the Resilience4j proxies, so every attempt gets its own span; observe() records
+    // any thrown exception on the span before rethrowing so retry/fallback behaviour is unchanged.
+    Observation observation = Observation.createNotStarted(OBSERVATION_NAME, observationRegistry);
+    return observation.observe(() -> {
+      GamstopOutcome outcome = evaluate(request);
+      observation.lowCardinalityKeyValue(OUTCOME_KEY, outcome.name());
+      return outcome;
+    });
+  }
+
+  private static GamstopOutcome evaluate(GamstopCheckRequest request) {
     String email = request.email().toLowerCase(Locale.ROOT);
     if (email.startsWith("gamstop-excluded")) {
       return GamstopOutcome.EXCLUDED;

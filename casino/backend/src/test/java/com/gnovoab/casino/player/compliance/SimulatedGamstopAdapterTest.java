@@ -2,6 +2,7 @@ package com.gnovoab.casino.player.compliance;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.micrometer.observation.ObservationRegistry;
 import java.time.LocalDate;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -9,7 +10,8 @@ import org.junit.jupiter.api.Test;
 @DisplayName("SimulatedGamstopAdapter Unit Tests")
 class SimulatedGamstopAdapterTest {
 
-  private final SimulatedGamstopAdapter adapter = new SimulatedGamstopAdapter();
+  private final SimulatedGamstopAdapter adapter =
+      new SimulatedGamstopAdapter(ObservationRegistry.NOOP);
 
   @Test
   @DisplayName("Returns NOT_EXCLUDED for standard email")
