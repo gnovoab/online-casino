@@ -1,6 +1,7 @@
 package com.gnovoab.casino.player.repository;
 
 import com.gnovoab.casino.player.domain.Player;
+import com.gnovoab.casino.player.domain.PlayerStatus;
 import jakarta.persistence.LockModeType;
 import java.util.Optional;
 import java.util.UUID;
@@ -30,4 +31,7 @@ public interface PlayerRepository extends JpaRepository<Player, UUID> {
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT p FROM Player p WHERE p.id = :id")
   Optional<Player> findByIdForUpdate(@Param("id") UUID id);
+
+  @Query("SELECT p.status FROM Player p WHERE p.id = :id")
+  Optional<PlayerStatus> findStatusById(@Param("id") UUID id);
 }
