@@ -4,6 +4,7 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPac
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -27,10 +28,29 @@ class ArchitectureRulesTest {
   void ruleScopesMustSelectRealClasses() {
     for (String pkg :
         new String[] {
-          "..player..", "..wallet..", "..compliance..", "..controller..", "..repository.."
+          "..player..",
+          "..wallet..",
+          "..compliance..",
+          "..controller..",
+          "..player.controller..",
+          "..repository.."
         }) {
       assertThat(CLASSES.that(resideInAPackage(pkg))).as("classes in %s", pkg).isNotEmpty();
     }
+  }
+
+  @Test
+  @DisplayName("failOnEmptyShould is live: a rule on an empty selection must fail")
+  void emptySelectionMustFailTheRule() {
+    assertThatThrownBy(() ->
+            noClasses()
+                .that()
+                .resideInAPackage("..nonexistent..")
+                .should()
+                .dependOnClassesThat()
+                .resideInAPackage("..repository..")
+                .check(CLASSES))
+        .isInstanceOf(AssertionError.class);
   }
 
   @Test
