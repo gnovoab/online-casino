@@ -1,7 +1,9 @@
 package com.gnovoab.casino;
 
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -19,6 +21,17 @@ class ArchitectureRulesTest {
       new ClassFileImporter()
           .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
           .importPackages("com.gnovoab.casino");
+
+  @Test
+  @DisplayName("Rule scopes must select real classes so no rule can pass vacuously")
+  void ruleScopesMustSelectRealClasses() {
+    for (String pkg :
+        new String[] {
+          "..player..", "..wallet..", "..compliance..", "..controller..", "..repository.."
+        }) {
+      assertThat(CLASSES.that(resideInAPackage(pkg))).as("classes in %s", pkg).isNotEmpty();
+    }
+  }
 
   @Test
   @DisplayName("Controllers must not access repositories directly")
