@@ -4,22 +4,67 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  # Approval verdicts are posted as PR comments. Re-run the check when a comment
+  # lands so a newly posted SHA-bound verdict turns the check green without a push.
+  issue_comment:
+    types: [created, edited, deleted]
 
 permissions:
   contents: read
   pull-requests: read
+  checks: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: true
 
 jobs:
   pr-approvals:
+    # issue_comment fires for issues too; only run it for pull request comments.
+    if: github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Verify SHA-bound PR approvals
+      - name: Resolve PR number and head SHA
+        id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/check-pr-approvals.sh --strict "${{ github.event.pull_request.number }}"
+          REPO: ${{ github.repository }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_ISSUE: ${{ github.event.issue.number }}
+        run: |
+          PR_NUMBER="${EVENT_PR:-$EVENT_ISSUE}"
+          HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq .headRefOid)"
+          echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Verify SHA-bound PR approvals
+        id: verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set +e
+          scripts/check-pr-approvals.sh --strict "$PR_NUMBER"
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Report check run on PR head SHA (comment-triggered)
+        # A check created from an issue_comment event attaches to the default branch SHA,
+        # so post it explicitly on the PR head where the required check is evaluated.
+        if: github.event_name == 'issue_comment' && always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.pr.outputs.sha }}
+          RC: ${{ steps.verify.outputs.rc }}
+        run: |
+          if [[ "$RC" == "0" ]]; then CONCLUSION=success; else CONCLUSION=failure; fi
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name=pr-approvals \
+            -f head_sha="$HEAD_SHA" \
+            -f status=completed \
+            -f conclusion="$CONCLUSION"
+      - name: Fail job when approvals are missing or stale
+        if: always()
+        env:
+          RC: ${{ steps.verify.outputs.rc }}
+        run: exit "${RC:-1}"
