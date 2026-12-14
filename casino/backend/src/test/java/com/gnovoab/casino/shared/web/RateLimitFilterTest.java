@@ -35,7 +35,7 @@ class RateLimitFilterTest {
       "H-1: Simultaneous burst of 10 register requests from same IP allows exact 5 and rejects"
           + " exact 5 with 429")
   void simultaneousBurstAllowsExactLimitAndRejectsExactExcess() throws Exception {
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
     RateLimitFilter filter = new RateLimitFilter(properties, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
 
     int threads = 10;
@@ -93,7 +93,7 @@ class RateLimitFilterTest {
   @DisplayName("M-2: Evicts expired window buckets on window rollover")
   void evictsExpiredWindowsOnRollover() throws Exception {
     MutableClock mutableClock = new MutableClock(WINDOW_1);
-    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 60);
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
     RateLimitFilter filter = new RateLimitFilter(properties, mutableClock);
     FilterChain passThrough = (req, res) -> {};
 
@@ -111,6 +111,35 @@ class RateLimitFilterTest {
     filter.doFilter(nextWindowReq, new MockHttpServletResponse(), passThrough);
 
     assertThat(filter.trackedBucketCount()).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName(
+      "ADR-005 & AC-NFR-1: Rate-limits /v1/auth/refresh and /v1/auth/logout at 20 req/min per IP")
+  void rateLimitsRefreshAndLogoutAtTwentyPerMinute() throws Exception {
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60);
+    RateLimitFilter filter = new RateLimitFilter(properties, Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    FilterChain passThrough = (req, res) -> {};
+
+    for (String path : List.of("/v1/auth/refresh", "/v1/auth/logout")) {
+      for (int i = 0; i < 20; i++) {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
+        req.setRemoteAddr("198.51.100.20");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilter(req, res, passThrough);
+        assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+        assertThat(res.getHeader(RateLimitFilter.HEADER_LIMIT)).isEqualTo("20");
+      }
+
+      MockHttpServletRequest req21 = new MockHttpServletRequest("POST", path);
+      req21.setRemoteAddr("198.51.100.20");
+      MockHttpServletResponse res21 = new MockHttpServletResponse();
+      filter.doFilter(req21, res21, passThrough);
+      assertThat(res21.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+      assertThat(res21.getHeader(HttpHeaders.RETRY_AFTER)).isNotNull();
+      assertThat(res21.getHeader(RateLimitFilter.HEADER_REMAINING)).isEqualTo("0");
+      assertThat(res21.getContentAsString()).contains("RATE_LIMIT_EXCEEDED");
+    }
   }
 
   private static final class MutableClock extends Clock {

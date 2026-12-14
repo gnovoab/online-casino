@@ -1,5 +1,6 @@
 package com.gnovoab.casino.shared.error;
 
+import com.gnovoab.casino.shared.security.RefreshCookieSupport;
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
@@ -22,6 +23,12 @@ public class GlobalExceptionHandler {
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
   private static final String ERROR_TYPE_PREFIX = "https://casino.gnovoab.com/errors/";
 
+  private final RefreshCookieSupport refreshCookieSupport;
+
+  public GlobalExceptionHandler(RefreshCookieSupport refreshCookieSupport) {
+    this.refreshCookieSupport = refreshCookieSupport;
+  }
+
   @ExceptionHandler(CasinoException.class)
   public ResponseEntity<ProblemDetail> handleCasinoException(CasinoException ex) {
     if (ex.getStatus().is5xxServerError()) {
@@ -37,6 +44,9 @@ public class GlobalExceptionHandler {
         ResponseEntity.status(ex.getStatus()).contentType(MediaType.APPLICATION_PROBLEM_JSON);
     if (ex.getRetryAfterSeconds() != null) {
       builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()));
+    }
+    if (ex.isClearRefreshCookie()) {
+      builder.header(HttpHeaders.SET_COOKIE, refreshCookieSupport.clearRefreshCookie().toString());
     }
     return builder.body(problem);
   }

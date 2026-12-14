@@ -4,7 +4,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "casino.rate-limit")
 public record RateLimitProperties(
-    boolean enabled, int loginPerMinute, int registerPerMinute, int windowSeconds) {
+    boolean enabled,
+    int loginPerMinute,
+    int registerPerMinute,
+    int refreshPerMinute,
+    int logoutPerMinute,
+    int windowSeconds) {
 
   public RateLimitProperties {
     if (loginPerMinute <= 0) {
@@ -12,6 +17,12 @@ public record RateLimitProperties(
     }
     if (registerPerMinute <= 0) {
       registerPerMinute = 5;
+    }
+    if (refreshPerMinute <= 0) {
+      refreshPerMinute = 20;
+    }
+    if (logoutPerMinute <= 0) {
+      logoutPerMinute = 20;
     }
     if (windowSeconds <= 0) {
       windowSeconds = 60;

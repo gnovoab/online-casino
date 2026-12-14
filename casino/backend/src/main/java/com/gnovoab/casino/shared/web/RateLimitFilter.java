@@ -111,6 +111,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
     if ("/v1/auth/register".equals(uri)) {
       return properties.registerPerMinute();
     }
+    if ("/v1/auth/refresh".equals(uri)) {
+      return properties.refreshPerMinute();
+    }
+    if ("/v1/auth/logout".equals(uri)) {
+      return properties.logoutPerMinute();
+    }
     return 0;
   }
 

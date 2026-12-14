@@ -49,6 +49,9 @@ springdoc:
 
 casino:
   security:
+    cors:
+      allowed-origins:
+        - ${CASINO_ALLOWED_ORIGIN:http://localhost:5173}
     jwt:
       issuer: https://casino.gnovoab.com
       audience: casino-api
@@ -64,6 +67,8 @@ casino:
     enabled: true
     login-per-minute: 5
     register-per-minute: 5
+    refresh-per-minute: 20
+    logout-per-minute: 20
     window-seconds: 60
 
 resilience4j:
