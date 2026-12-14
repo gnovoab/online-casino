@@ -8,6 +8,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.domain.SelfExclusion;
@@ -21,6 +25,7 @@ import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
 import com.gnovoab.casino.shared.web.RateLimitFilter;
 import jakarta.servlet.http.Cookie;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -295,13 +300,17 @@ class AuthIntegrationTest {
         savePlayer(
             "gamstop-excluded@example.com", "gs_excluded", "StrongPass123!", PlayerStatus.ACTIVE);
 
-    mockMvc
-        .perform(
-            post("/v1/auth/login")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"identifier\":\"gs_excluded\",\"password\":\"StrongPass123!\"}"))
-        .andExpect(status().isForbidden())
-        .andExpect(jsonPath("$.errorCode").value("GAMSTOP_EXCLUDED"));
+    MvcResult gamstopResult =
+        mockMvc
+            .perform(
+                post("/v1/auth/login")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"identifier\":\"gs_excluded\",\"password\":\"StrongPass123!\"}"))
+            .andExpect(status().isForbidden())
+            .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+            .andExpect(jsonPath("$.errorCode").value("GAMSTOP_EXCLUDED"))
+            .andReturn();
+    assertClearCookieAttributes(gamstopResult.getResponse().getHeader(HttpHeaders.SET_COOKIE));
 
     Player updated = playerRepository.findById(player.getId()).orElseThrow();
     assertThat(updated.getStatus()).isEqualTo(PlayerStatus.SELF_EXCLUDED);
@@ -549,7 +558,6 @@ class AuthIntegrationTest {
     savePlayer("logout@example.com", "logout_player", "StrongPass123!", PlayerStatus.ACTIVE);
 
     String session1Token = loginAndExtractRefreshCookie("logout_player", "StrongPass123!");
-    String session2Token = loginAndExtractRefreshCookie("logout_player", "StrongPass123!");
 
     // Logout session 1 WITHOUT Authorization header (works even with missing/expired Bearer token)
     MvcResult logoutResult =
@@ -574,9 +582,6 @@ class AuthIntegrationTest {
                 .cookie(new Cookie(RefreshCookieSupport.COOKIE_NAME, session1Token)))
         .andExpect(status().isUnauthorized());
 
-    // Session 2 was NOT revoked by session 1's logout? Wait: session 1's refresh above triggered
-    // reuse detection! Let's verify session isolation BEFORE replaying session 1 in a dedicated
-    // assertion below.
     // Idempotent logout with already-revoked cookie -> 204 + ClearCookie
     MvcResult alreadyRevoked =
         mockMvc
@@ -619,7 +624,6 @@ class AuthIntegrationTest {
                 .cookie(new Cookie(RefreshCookieSupport.COOKIE_NAME, freshB)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.accessToken").isNotEmpty());
-    assertThat(session2Token).isNotBlank();
   }
 
   @Test
@@ -699,6 +703,176 @@ class AuthIntegrationTest {
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST"))
         .andExpect(status().isForbidden())
         .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+
+    // CR-3: Non-allowlisted header must be rejected on CORS preflight
+    mockMvc
+        .perform(
+            options("/v1/auth/refresh")
+                .header(HttpHeaders.ORIGIN, ALLOWED_ORIGIN)
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "X-Unexpected-Header"))
+        .andExpect(status().isForbidden())
+        .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+  }
+
+  @Test
+  @DisplayName(
+      "SEC-1 & PD-1: Percent-encoded auth paths enforce shared canonical rate-limit buckets, CSRF"
+          + " guards, and Cache-Control: no-store")
+  void percentEncodedPathsEnforceCsrfRateLimitAndNoStore() throws Exception {
+    // Encoded /v1/auth/%72efresh -> 403 CSRF_ORIGIN_REJECTED + no-store
+    mockMvc
+        .perform(post(URI.create("/v1/auth/%72efresh")))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(header().string(HttpHeaders.VARY, HttpHeaders.ORIGIN))
+        .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+        .andExpect(jsonPath("$.errorCode").value("CSRF_ORIGIN_REJECTED"));
+
+    // Encoded /v1/auth/%6cogout with valid Origin but missing X-Casino-Client -> 403 + CORS headers
+    mockMvc
+        .perform(post(URI.create("/v1/auth/%6cogout")).header(HttpHeaders.ORIGIN, ALLOWED_ORIGIN))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(header().string(HttpHeaders.VARY, HttpHeaders.ORIGIN))
+        .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, ALLOWED_ORIGIN))
+        .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"))
+        .andExpect(jsonPath("$.errorCode").value("INVALID_CLIENT_HEADER"));
+
+    // Encoded /v1/auth/%6cogin and /%761/auth/login share canonical /v1/auth/login bucket (limit 5)
+    rateLimitFilter.reset();
+    for (int i = 0; i < 3; i++) {
+      mockMvc
+          .perform(
+              post(URI.create("/v1/auth/%6cogin"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"identifier\":\"ghost_enc\",\"password\":\"WrongPass123!\"}"))
+          .andExpect(status().isUnauthorized())
+          .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+    }
+    for (int i = 0; i < 2; i++) {
+      mockMvc
+          .perform(
+              post(URI.create("/%761/auth/login"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"identifier\":\"ghost_enc\",\"password\":\"WrongPass123!\"}"))
+          .andExpect(status().isUnauthorized())
+          .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+    }
+    // 6th request via canonical path hits 429 with Vary: Origin and CORS headers for allowed origin
+    mockMvc
+        .perform(
+            post("/v1/auth/login")
+                .header(HttpHeaders.ORIGIN, ALLOWED_ORIGIN)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"identifier\":\"ghost_enc\",\"password\":\"WrongPass123!\"}"))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(header().string(HttpHeaders.VARY, HttpHeaders.ORIGIN))
+        .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, ALLOWED_ORIGIN))
+        .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"))
+        .andExpect(jsonPath("$.errorCode").value("RATE_LIMIT_EXCEEDED"));
+  }
+
+  @Test
+  @DisplayName(
+      "SEC-6: Non-POST methods on /v1/auth/login require auth (401) and return 405 ProblemDetail"
+          + " when authenticated")
+  void unsupportedMethodOnAuthEndpointReturns401UnauthenticatedAnd405Authenticated()
+      throws Exception {
+    mockMvc
+        .perform(get("/v1/auth/login"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+
+    savePlayer("method@example.com", "method_player", "StrongPass123!", PlayerStatus.ACTIVE);
+    MvcResult loginResult =
+        mockMvc
+            .perform(
+                post("/v1/auth/login")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"identifier\":\"method_player\",\"password\":\"StrongPass123!\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+    String accessToken =
+        new ObjectMapper()
+            .readTree(loginResult.getResponse().getContentAsString())
+            .get("accessToken")
+            .asText();
+
+    mockMvc
+        .perform(get("/v1/auth/login").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
+        .andExpect(status().isMethodNotAllowed())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(jsonPath("$.errorCode").value("METHOD_NOT_ALLOWED"));
+  }
+
+  @Test
+  @DisplayName(
+      "SEC-3 & ADR-005: Logs never contain raw Cookie, Set-Cookie, Authorization, or refresh token"
+          + " values on login, refresh, or logout (success and error paths)")
+  void logsNeverContainSensitiveHeadersOrTokens() throws Exception {
+    Logger rootLogger =
+        (Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    rootLogger.addAppender(appender);
+    try {
+      savePlayer("redact@example.com", "redact_player", "StrongPass123!", PlayerStatus.ACTIVE);
+      String secretBearer = "Bearer eyJ_super_secret_bearer_token_for_log_test";
+      String bogusCookie = "rt_super_secret_bogus_cookie_value_for_log_test";
+
+      // Login success
+      String realRefreshToken = loginAndExtractRefreshCookie("redact_player", "StrongPass123!");
+
+      // Refresh success
+      MvcResult refreshed =
+          mockMvc
+              .perform(
+                  post("/v1/auth/refresh")
+                      .header(HttpHeaders.ORIGIN, ALLOWED_ORIGIN)
+                      .header(CookieAuthCsrfFilter.CLIENT_HEADER_NAME, "web")
+                      .header(HttpHeaders.AUTHORIZATION, secretBearer)
+                      .cookie(new Cookie(RefreshCookieSupport.COOKIE_NAME, realRefreshToken)))
+              .andExpect(status().isOk())
+              .andReturn();
+      String rotatedRefreshToken =
+          extractCookieValue(refreshed.getResponse().getHeader(HttpHeaders.SET_COOKIE));
+
+      // Refresh error (401 invalid token)
+      mockMvc
+          .perform(
+              post("/v1/auth/refresh")
+                  .header(HttpHeaders.ORIGIN, ALLOWED_ORIGIN)
+                  .header(CookieAuthCsrfFilter.CLIENT_HEADER_NAME, "web")
+                  .header(HttpHeaders.AUTHORIZATION, secretBearer)
+                  .cookie(new Cookie(RefreshCookieSupport.COOKIE_NAME, bogusCookie)))
+          .andExpect(status().isUnauthorized());
+
+      // Logout success
+      mockMvc
+          .perform(
+              post("/v1/auth/logout")
+                  .header(HttpHeaders.ORIGIN, ALLOWED_ORIGIN)
+                  .header(CookieAuthCsrfFilter.CLIENT_HEADER_NAME, "web")
+                  .header(HttpHeaders.AUTHORIZATION, secretBearer)
+                  .cookie(new Cookie(RefreshCookieSupport.COOKIE_NAME, rotatedRefreshToken)))
+          .andExpect(status().isNoContent());
+
+      String allLogs =
+          appender.list.stream()
+              .map(ILoggingEvent::getFormattedMessage)
+              .reduce("", (a, b) -> a + "\n" + b);
+      assertThat(allLogs)
+          .doesNotContain(realRefreshToken)
+          .doesNotContain(rotatedRefreshToken)
+          .doesNotContain(bogusCookie)
+          .doesNotContain(secretBearer);
+    } finally {
+      rootLogger.detachAppender(appender);
+      appender.stop();
+    }
   }
 
   @Test

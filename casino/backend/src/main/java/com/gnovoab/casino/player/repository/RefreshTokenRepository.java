@@ -24,7 +24,7 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
 
   List<RefreshToken> findAllByPlayerId(UUID playerId);
 
-  @Modifying
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       "UPDATE RefreshToken rt SET rt.revokedAt = :revokedAt "
           + "WHERE rt.playerId = :playerId AND rt.revokedAt IS NULL")

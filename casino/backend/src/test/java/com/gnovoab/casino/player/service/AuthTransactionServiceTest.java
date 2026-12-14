@@ -287,12 +287,13 @@ class AuthTransactionServiceTest {
 
     assertThat(result)
         .isInstanceOf(AuthTransactionService.RefreshRotationResult.PlayerExcluded.class);
+    verify(refreshTokenRepository).revokeAllActiveByPlayerId(player.getId(), FIXED_NOW);
   }
 
   @Test
   @DisplayName(
-      "rotateRefreshToken returns PlayerExcluded when an active self-exclusion matches"
-          + " identity_hash for an ACTIVE player")
+      "rotateRefreshToken returns PlayerExcluded and revokes all active sessions when an active"
+          + " self-exclusion matches identity_hash for an ACTIVE player")
   void rotateRefreshTokenActiveIdentityHashSelfExclusionReturnsPlayerExcluded() {
     Player player = samplePlayer(PlayerStatus.ACTIVE);
     RefreshToken valid = refreshToken(player.getId(), "valid-hash", FIXED_NOW.plusSeconds(3600));
@@ -309,7 +310,7 @@ class AuthTransactionServiceTest {
 
     assertThat(result)
         .isInstanceOf(AuthTransactionService.RefreshRotationResult.PlayerExcluded.class);
-    assertThat(valid.isRevoked()).isFalse();
+    verify(refreshTokenRepository).revokeAllActiveByPlayerId(player.getId(), FIXED_NOW);
     verify(refreshTokenRepository, never()).save(any());
   }
 

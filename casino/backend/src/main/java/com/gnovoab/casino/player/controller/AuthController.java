@@ -133,21 +133,20 @@ public class AuthController {
     @ApiResponse(responseCode = "429", description = "Rate limit exceeded")
   })
   public ResponseEntity<AuthTokenResponse> refresh(HttpServletRequest request) {
-    RefreshCookieSupport.CookieExtraction extraction =
-        refreshCookieSupport.extractRefreshToken(request);
-    if (extraction instanceof RefreshCookieSupport.CookieExtraction.Duplicate) {
-      throw duplicateRefreshCookie();
-    }
-    if (extraction instanceof RefreshCookieSupport.CookieExtraction.Missing) {
-      throw new CasinoException(
-          HttpStatus.UNAUTHORIZED,
-          "INVALID_REFRESH_TOKEN",
-          "Invalid Refresh Token",
-          "The provided refresh token is invalid, expired, or revoked.",
-          null,
-          true);
-    }
-    String rawRefreshToken = ((RefreshCookieSupport.CookieExtraction.Present) extraction).value();
+    String rawRefreshToken =
+        switch (refreshCookieSupport.extractRefreshToken(request)) {
+          case RefreshCookieSupport.CookieExtraction.Duplicate ignored ->
+              throw duplicateRefreshCookie();
+          case RefreshCookieSupport.CookieExtraction.Missing ignored ->
+              throw new CasinoException(
+                  HttpStatus.UNAUTHORIZED,
+                  "INVALID_REFRESH_TOKEN",
+                  "Invalid Refresh Token",
+                  "The provided refresh token is invalid, expired, or revoked.",
+                  null,
+                  true);
+          case RefreshCookieSupport.CookieExtraction.Present present -> present.value();
+        };
     AuthService.AuthSessionResult session = authService.refresh(rawRefreshToken);
     return ResponseEntity.ok()
         .header(
@@ -181,15 +180,13 @@ public class AuthController {
     @ApiResponse(responseCode = "429", description = "Rate limit exceeded")
   })
   public ResponseEntity<Void> logout(HttpServletRequest request) {
-    RefreshCookieSupport.CookieExtraction extraction =
-        refreshCookieSupport.extractRefreshToken(request);
-    if (extraction instanceof RefreshCookieSupport.CookieExtraction.Duplicate) {
-      throw duplicateRefreshCookie();
-    }
     String rawRefreshToken =
-        extraction instanceof RefreshCookieSupport.CookieExtraction.Present present
-            ? present.value()
-            : null;
+        switch (refreshCookieSupport.extractRefreshToken(request)) {
+          case RefreshCookieSupport.CookieExtraction.Duplicate ignored ->
+              throw duplicateRefreshCookie();
+          case RefreshCookieSupport.CookieExtraction.Missing ignored -> null;
+          case RefreshCookieSupport.CookieExtraction.Present present -> present.value();
+        };
     authService.logout(rawRefreshToken);
     return ResponseEntity.noContent()
         .header(HttpHeaders.SET_COOKIE, refreshCookieSupport.clearRefreshCookie().toString())

@@ -124,7 +124,7 @@ public class AuthService {
           ComplianceOutcome.EXCLUDED,
           player.getId());
       meterRegistry.counter("auth.login.total", "outcome", "self_excluded").increment();
-      throw selfExcludedAtLogin();
+      throw selfExcluded();
     }
 
     GamstopOutcome gamstopOutcome = checkGamstopFailClosed(player);
@@ -149,7 +149,9 @@ public class AuthService {
             HttpStatus.FORBIDDEN,
             "GAMSTOP_EXCLUDED",
             "GAMSTOP Excluded",
-            "Account is blocked due to GAMSTOP self-exclusion.");
+            "Account is blocked due to GAMSTOP self-exclusion.",
+            null,
+            true);
       }
       case UNAVAILABLE -> {
         txService.recordComplianceAudit(
@@ -195,7 +197,7 @@ public class AuthService {
         ComplianceOutcome.EXCLUDED,
         player.getId());
     meterRegistry.counter("auth.login.total", "outcome", "self_excluded").increment();
-    throw selfExcludedAtLogin();
+    throw selfExcluded();
   }
 
   public AuthSessionResult refresh(String rawRefreshToken) {
@@ -228,7 +230,7 @@ public class AuthService {
 
     if (result instanceof AuthTransactionService.RefreshRotationResult.PlayerExcluded) {
       meterRegistry.counter("auth.refresh.total", "outcome", "self_excluded").increment();
-      throw selfExcludedAtLogin();
+      throw selfExcluded();
     }
 
     meterRegistry.counter("auth.refresh.total", "outcome", "invalid").increment();
@@ -273,7 +275,7 @@ public class AuthService {
         "The provided credentials are invalid.");
   }
 
-  private static CasinoException selfExcludedAtLogin() {
+  private static CasinoException selfExcluded() {
     return new CasinoException(
         HttpStatus.FORBIDDEN,
         "SELF_EXCLUDED",

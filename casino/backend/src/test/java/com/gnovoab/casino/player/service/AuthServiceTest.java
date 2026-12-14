@@ -289,6 +289,7 @@ class AuthServiceTest {
           CasinoException ce = (CasinoException) ex;
           assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
           assertThat(ce.getErrorCode()).isEqualTo("GAMSTOP_EXCLUDED");
+          assertThat(ce.isClearRefreshCookie()).isTrue();
         });
 
     assertThat(meterRegistry.counter("auth.login.total", "outcome", "gamstop_excluded").count())

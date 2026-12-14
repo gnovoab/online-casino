@@ -331,6 +331,81 @@ class AuthConcurrencyIntegrationTest {
     }
   }
 
+  @Test
+  @DisplayName(
+      "PD-6: Concurrent refresh(R1) and logout(R1) serialize cleanly on the player row without"
+          + " deadlock")
+  void concurrentRefreshAndLogoutSerializeWithoutDeadlock() throws Exception {
+    for (int round = 0; round < 5; round++) {
+      String suffix = String.valueOf(round);
+      Player player =
+          savePlayer(
+              "reflog-" + suffix + "@example.com",
+              "reflog_player_" + suffix,
+              "StrongPass123!",
+              PlayerStatus.ACTIVE);
+      String r1 =
+          authService
+              .login(new LoginRequest("reflog_player_" + suffix, "StrongPass123!"))
+              .refreshToken();
+
+      CountDownLatch ready = new CountDownLatch(2);
+      CountDownLatch start = new CountDownLatch(1);
+      AtomicInteger refreshSucceeded = new AtomicInteger();
+      AtomicInteger refreshRejected = new AtomicInteger();
+      ConcurrentLinkedQueue<Throwable> unexpected = new ConcurrentLinkedQueue<>();
+
+      try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+        Future<?> refreshFuture =
+            pool.submit(() -> {
+              ready.countDown();
+              try {
+                assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+                authService.refresh(r1);
+                refreshSucceeded.incrementAndGet();
+              } catch (CasinoException ex) {
+                if (ex.getStatus() == HttpStatus.UNAUTHORIZED
+                    && "INVALID_REFRESH_TOKEN".equals(ex.getErrorCode())) {
+                  refreshRejected.incrementAndGet();
+                } else {
+                  unexpected.add(ex);
+                }
+              } catch (Throwable t) {
+                unexpected.add(t);
+              }
+            });
+        Future<?> logoutFuture =
+            pool.submit(() -> {
+              ready.countDown();
+              try {
+                assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
+                authService.logout(r1);
+              } catch (Throwable t) {
+                unexpected.add(t);
+              }
+            });
+
+        assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+        start.countDown();
+        refreshFuture.get(30, TimeUnit.SECONDS);
+        logoutFuture.get(30, TimeUnit.SECONDS);
+      }
+
+      assertThat(unexpected).isEmpty();
+      assertThat(refreshSucceeded.get() + refreshRejected.get()).isEqualTo(1);
+      List<RefreshToken> tokens = refreshTokenRepository.findAllByPlayerId(player.getId());
+      if (refreshSucceeded.get() == 1) {
+        // Refresh won: R1 revoked, R2 active; subsequent logout(R1) was a no-op.
+        assertThat(tokens).hasSize(2);
+        assertThat(tokens.stream().filter(RefreshToken::isRevoked).count()).isEqualTo(1);
+      } else {
+        // Logout won: R1 revoked before refresh; refresh detected reuse and left zero active
+        // tokens.
+        assertThat(tokens).hasSize(1).allMatch(RefreshToken::isRevoked);
+      }
+    }
+  }
+
   private void assertConcurrentExclusionAbortsLogin(
       Player player, String username, Runnable concurrentExclusionAction) throws Exception {
     CountDownLatch enteredGamstop = new CountDownLatch(1);

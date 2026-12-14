@@ -233,6 +233,7 @@ public class AuthTransactionService {
                 player.getDateOfBirth(),
                 player.getPostcode()),
             now)) {
+      refreshTokenRepository.revokeAllActiveByPlayerId(playerId, now);
       return new RefreshRotationResult.PlayerExcluded();
     }
 
