@@ -1,7 +1,10 @@
 package com.gnovoab.casino;
 
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -19,6 +22,36 @@ class ArchitectureRulesTest {
       new ClassFileImporter()
           .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
           .importPackages("com.gnovoab.casino");
+
+  @Test
+  @DisplayName("Rule scopes must select real classes so no rule can pass vacuously")
+  void ruleScopesMustSelectRealClasses() {
+    for (String pkg :
+        new String[] {
+          "..player..",
+          "..wallet..",
+          "..compliance..",
+          "..controller..",
+          "..player.controller..",
+          "..repository.."
+        }) {
+      assertThat(CLASSES.that(resideInAPackage(pkg))).as("classes in %s", pkg).isNotEmpty();
+    }
+  }
+
+  @Test
+  @DisplayName("failOnEmptyShould is live: a rule on an empty selection must fail")
+  void emptySelectionMustFailTheRule() {
+    assertThatThrownBy(() ->
+            noClasses()
+                .that()
+                .resideInAPackage("..nonexistent..")
+                .should()
+                .dependOnClassesThat()
+                .resideInAPackage("..repository..")
+                .check(CLASSES))
+        .isInstanceOf(AssertionError.class);
+  }
 
   @Test
   @DisplayName("Controllers must not access repositories directly")
