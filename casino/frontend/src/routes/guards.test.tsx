@@ -1,7 +1,11 @@
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiRequest } from "../api/client";
+import { App } from "../App";
+import { AuthProvider } from "../auth/AuthProvider";
 import { getStoredSession, setStoredSession } from "../auth/sessionStore";
+import { RouteErrorPage } from "../components/RouteFallbacks";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import { renderRouter } from "../test/renderRouter";
 
@@ -219,5 +223,53 @@ describe("route guards", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
     expect(getStoredSession()).toBeNull();
+  });
+
+  it("renders a catch-all 404 inside the shell for unknown URLs", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    renderRouter("/definitely-not-a-page");
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Page not found" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /skip to main content/i })).toHaveAttribute(
+      "href",
+      "#main-content",
+    );
+    expect(screen.getByRole("link", { name: "Go to the lobby" })).toHaveAttribute("href", "/");
+  });
+
+  it("renders the shell errorElement with landmarks when a route crashes", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+    const crash = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    function ThrowingPage(): never {
+      throw new Error("boom");
+    }
+    const router = createMemoryRouter(
+      [
+        {
+          element: <App />,
+          errorElement: <RouteErrorPage />,
+          children: [{ path: "/", element: <ThrowingPage /> }],
+        },
+      ],
+      { initialEntries: ["/"] },
+    );
+    render(
+      <AuthProvider>
+        <RouterProvider router={router} />
+      </AuthProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Something went wrong" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /skip to main content/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to the lobby" })).toBeInTheDocument();
+    expect(crash).toHaveBeenCalled();
   });
 });
