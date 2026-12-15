@@ -3,6 +3,13 @@
 *::after {
   box-sizing: border-box;
 }
+:root {
+  /* Pre-JS fallback (desktop header); Shell updates this var to the live header height. */
+  --casino-header-height: 69px;
+}
+html {
+  scroll-padding-top: calc(var(--casino-header-height) + 16px);
+}
 body {
   margin: 0;
   font-family: var(--casino-font-sans);
@@ -83,7 +90,7 @@ a {
 }
 :target,
 [tabindex="-1"] {
-  scroll-margin-top: 4.5rem;
+  scroll-margin-top: calc(var(--casino-header-height) + 16px);
 }
 .skip-link {
   position: absolute;

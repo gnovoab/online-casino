@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/authContext";
 import { Button } from "./Button";
@@ -9,6 +9,26 @@ export function Shell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
   const inFlightRef = useRef(false);
+  const headerRef = useRef<HTMLElement>(null);
+
+  // Keep --casino-header-height (scroll-padding/scroll-margin basis, WCAG 2.4.11)
+  // in sync with the sticky header, which wraps taller on narrow viewports.
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const root = document.documentElement;
+    const update = () =>
+      root.style.setProperty("--casino-header-height", `${header.offsetHeight}px`);
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    if (observer) observer.observe(header);
+    else window.addEventListener("resize", update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", update);
+      root.style.removeProperty("--casino-header-height");
+    };
+  }, []);
 
   async function handleLogout() {
     if (inFlightRef.current) return;
@@ -28,7 +48,7 @@ export function Shell({ children }: { children: ReactNode }) {
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
-      <header className="site-header">
+      <header ref={headerRef} className="site-header">
         <Link to="/">Online Casino</Link>
         <span className="badge">PLAY-MONEY ONLY · 18+</span>
         <nav aria-label="Primary">
