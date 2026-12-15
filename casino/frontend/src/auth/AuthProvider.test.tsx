@@ -101,6 +101,22 @@ describe("AuthProvider session lifecycle", () => {
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
 
+  it("shows the signed-out confirmation on the lobby after explicit logout", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(refreshOkResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    renderRouter("/wallet");
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+
+    expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
   it("broadcasts a token-free logged-out event to sibling tabs on logout", async () => {
     stubBroadcastChannel();
     const sibling = new FakeBroadcastChannel("casino-auth");

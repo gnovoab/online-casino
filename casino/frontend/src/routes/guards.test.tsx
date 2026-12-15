@@ -260,6 +260,38 @@ describe("route guards", () => {
     expect(getStoredSession()).toBeNull();
   });
 
+  it("shows the session-expired banner when bounced from a protected route to login", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    const { router } = renderRouter("/wallet");
+
+    expect(
+      await screen.findByText("Your session has expired. Please sign in again."),
+    ).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/login");
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
+  it("shows the other-tab banner (not session-expired) after a cross-tab logout", async () => {
+    stubBroadcastChannel();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    const { router } = renderRouter("/wallet");
+    await screen.findByRole("heading", { level: 1, name: "Play-Money Wallet" });
+
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    await act(async () => {
+      sibling.postMessage({ type: "logged-out" });
+    });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(
+      await screen.findByText("You were signed out in another tab. Sign in again to continue."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(getStoredSession()).toBeNull();
+  });
+
   it("renders a catch-all 404 inside the shell for unknown URLs", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
 

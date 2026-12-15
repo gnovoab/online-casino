@@ -23,9 +23,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const session = useSyncExternalStore(subscribeSession, getStoredSession);
   const excluded = useSyncExternalStore(subscribeSession, getExcluded);
   const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<"signed-out-other-tab" | null>(null);
 
   const setSession = useCallback((next: Session) => {
+    setNotice(null);
     replaceStoredSession(next);
+  }, []);
+
+  const clearNotice = useCallback(() => {
+    setNotice(null);
   }, []);
 
   const clearSession = useCallback(() => {
@@ -34,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    setNotice(null);
     wipeSession(false);
     broadcastAuthEvent("logged-out");
     try {
@@ -49,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () =>
       subscribeAuthEvents((type) => {
         wipeSession(type === "self-excluded");
+        setNotice(type === "self-excluded" ? null : "signed-out-other-tab");
       }),
     [],
   );
@@ -77,8 +85,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ session, excluded, loading, setSession, clearSession, logout }),
-    [session, excluded, loading, setSession, clearSession, logout],
+    () => ({ session, excluded, notice, loading, setSession, clearSession, clearNotice, logout }),
+    [session, excluded, notice, loading, setSession, clearSession, clearNotice, logout],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

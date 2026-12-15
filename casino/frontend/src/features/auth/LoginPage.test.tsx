@@ -29,6 +29,13 @@ describe("LoginPage", () => {
     window.localStorage.clear();
   });
 
+  it("shows no session banner on a plain login visit", async () => {
+    renderAt("/login");
+    expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
   it("shows field errors and focuses the first invalid input on a single error", () => {
     renderAt("/login");
     fireEvent.change(screen.getByLabelText("Email or username"), { target: { value: "lucky" } });

@@ -34,7 +34,7 @@ export function ProtectedRoute() {
     const returnTo = encodeURIComponent(
       safeReturnTo(location.pathname + location.search + location.hash),
     );
-    return <Navigate to={`/login?returnTo=${returnTo}`} replace />;
+    return <Navigate to={`/login?returnTo=${returnTo}`} replace state={{ sessionExpired: true }} />;
   }
   return <Outlet />;
 }

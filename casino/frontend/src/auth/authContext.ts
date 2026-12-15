@@ -11,9 +11,12 @@ export interface AuthState {
   session: Session | null;
   /** True after a terminal SELF_EXCLUDED/GAMSTOP_EXCLUDED wipe until next login. */
   excluded: boolean;
+  /** User-visible session notice (ui-spec §3), e.g. signed out in a sibling tab. */
+  notice: "signed-out-other-tab" | null;
   loading: boolean;
   setSession: (session: Session) => void;
   clearSession: () => void;
+  clearNotice: () => void;
   logout: () => Promise<void>;
 }
 

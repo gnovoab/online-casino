@@ -15,7 +15,7 @@ import { validateLogin, type Errors } from "./validation";
 const LABELS = { identifier: "Email or username", password: "Password" };
 
 export function LoginPage() {
-  const { session, setSession, clearSession } = useAuth();
+  const { session, notice, setSession, clearSession, clearNotice } = useAuth();
   const [params] = useSearchParams();
   const location = useLocation();
   const [values, setValues] = useState<LoginRequest>({ identifier: "", password: "" });
@@ -31,6 +31,7 @@ export function LoginPage() {
     e.preventDefault();
     if (inFlight.current || problem.cooling) return;
     problem.clear();
+    clearNotice();
     const found = validateLogin(values);
     setErrors(found);
     if (Object.keys(found).length > 0) return focusErrors(Object.keys(found));
@@ -56,13 +57,21 @@ export function LoginPage() {
 
   const set = (name: keyof LoginRequest) => (e: { target: { value: string } }) =>
     setValues((v) => ({ ...v, [name]: e.target.value }));
-  const registered = (location.state as { registered?: boolean } | null)?.registered;
+  const navState = location.state as { registered?: boolean; sessionExpired?: boolean } | null;
+  const registered = navState?.registered;
 
   return (
     <section className="card card-narrow" aria-labelledby="login-title">
       <h1 id="login-title">Sign In</h1>
       {registered && (
         <Banner tone="success">Account created. Sign in to start playing with play-money.</Banner>
+      )}
+      {notice === "signed-out-other-tab" ? (
+        <Banner tone="info">You were signed out in another tab. Sign in again to continue.</Banner>
+      ) : (
+        navState?.sessionExpired && (
+          <Banner tone="info">Your session has expired. Please sign in again.</Banner>
+        )
       )}
       {problem.view && <ProblemBanner view={problem.view} />}
       {Object.keys(errors).length > 1 && (
