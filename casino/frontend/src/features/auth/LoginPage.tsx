@@ -24,6 +24,9 @@ export function LoginPage() {
   const [sessionExpired, setSessionExpired] = useState(
     () => (location.state as { sessionExpired?: boolean } | null)?.sessionExpired ?? false,
   );
+  const [registered, setRegistered] = useState(
+    () => (location.state as { registered?: boolean } | null)?.registered ?? false,
+  );
   const inFlight = useRef(false);
   const problem = useAuthProblem("login");
   const { summaryRef, focusErrors } = useErrorFocus();
@@ -36,6 +39,7 @@ export function LoginPage() {
     problem.clear();
     clearNotice();
     setSessionExpired(false);
+    setRegistered(false);
     const found = validateLogin(values);
     setErrors(found);
     if (Object.keys(found).length > 0) return focusErrors(Object.keys(found));
@@ -61,9 +65,6 @@ export function LoginPage() {
 
   const set = (name: keyof LoginRequest) => (e: { target: { value: string } }) =>
     setValues((v) => ({ ...v, [name]: e.target.value }));
-  const navState = location.state as { registered?: boolean; sessionExpired?: boolean } | null;
-  const registered = navState?.registered;
-
   const showSessionBanner = !problem.view && (notice !== null || sessionExpired);
 
   return (
