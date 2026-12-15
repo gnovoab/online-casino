@@ -24,10 +24,8 @@ const EXCLUDED_CODES = new Set(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"]);
 
 export interface RequestOptions {
   body?: unknown;
-  /** Per-intent UUID v4 header, reused across retries of the same mutation. */
   idempotencyKey?: string;
   headers?: Record<string, string>;
-  /** Defaults to true; cookie-auth endpoints opt out so bearer tokens are never sent to them. */
   auth?: boolean;
 }
 

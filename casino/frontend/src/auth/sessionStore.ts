@@ -1,6 +1,5 @@
 import type { Session } from "./authContext";
 
-/** In-memory session shared by the auth provider and the API client (never Web Storage). */
 let current: Session | null = null;
 const listeners = new Set<() => void>();
 

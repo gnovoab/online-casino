@@ -4,7 +4,6 @@ import { Skeleton } from "../components/Skeleton";
 import { safeReturnTo } from "../features/auth/returnTo";
 
 type PublicRouteProps = {
-  /** When set, an authenticated session is redirected instead of rendering the route. */
   redirectAuthenticated?: "home" | "returnTo";
 };
 
