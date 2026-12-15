@@ -12,7 +12,7 @@ export function PublicRoute({ redirectAuthenticated }: PublicRouteProps = {}) {
   const [params] = useSearchParams();
 
   if (redirectAuthenticated) {
-    if (loading) return <Skeleton decorative label="Loading account" variant="card" />;
+    if (loading) return <Skeleton decorative variant="card" />;
     if (session) {
       const target =
         redirectAuthenticated === "returnTo" ? safeReturnTo(params.get("returnTo")) : "/";
@@ -26,7 +26,7 @@ export function ProtectedRoute() {
   const { session, excluded, loading } = useAuth();
   const location = useLocation();
 
-  if (loading) return <Skeleton decorative label="Loading page" variant="card" />;
+  if (loading) return <Skeleton decorative variant="card" />;
   if (!session) {
     // A terminal exclusion has its own non-promotional landing (AC-WAL-8/AC-SITE-4);
     // ordinary unauthenticated visits go to login with a validated returnTo.

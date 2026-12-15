@@ -1,13 +1,8 @@
-export function Skeleton({
-  label,
-  variant = "text",
-  decorative = false,
-}: {
-  label: string;
-  variant?: "text" | "card";
-  /** Visual-only placeholder: suppresses the live region (used when another skeleton announces). */
-  decorative?: boolean;
-}) {
+type SkeletonProps =
+  | { variant?: "text" | "card"; decorative: true; label?: string }
+  | { variant?: "text" | "card"; decorative?: false; label: string };
+
+export function Skeleton({ label, variant = "text", decorative = false }: SkeletonProps) {
   if (decorative) {
     return (
       <div className={`skeleton skeleton-${variant}`} aria-hidden="true">

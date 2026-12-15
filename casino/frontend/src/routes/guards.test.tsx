@@ -1,11 +1,10 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider, type RouteObject } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiRequest } from "../api/client";
-import { App } from "../App";
 import { AuthProvider } from "../auth/AuthProvider";
 import { getStoredSession, setStoredSession } from "../auth/sessionStore";
-import { RouteErrorPage } from "../components/RouteFallbacks";
+import { routes } from "../router";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import { renderRouter } from "../test/renderRouter";
 
@@ -129,6 +128,16 @@ describe("route guards", () => {
     expect(screen.getByRole("button", { name: "Log Out" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("href", "/wallet");
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("href", "/profile");
+    if (path === "/wallet") {
+      expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("link", { name: "Profile" })).not.toHaveAttribute("aria-current");
+    } else if (path === "/profile") {
+      expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("link", { name: "Wallet" })).not.toHaveAttribute("aria-current");
+    } else {
+      expect(screen.getByRole("link", { name: "Wallet" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Profile" })).not.toHaveAttribute("aria-current");
+    }
   });
 
   it("redirects an authenticated session from /login to a validated returnTo", async () => {
@@ -266,6 +275,39 @@ describe("route guards", () => {
     expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
   });
 
+  it("replaces the expired banner with the problem banner after a failed login", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) =>
+        path === "/v1/auth/refresh"
+          ? Promise.resolve(refreshUnauthorized())
+          : Promise.resolve(
+              new Response(JSON.stringify({ errorCode: "INVALID_CREDENTIALS" }), {
+                status: 401,
+                headers: { "Content-Type": "application/json" },
+              }),
+            ),
+      ),
+    );
+
+    renderRouter("/wallet");
+    expect(
+      await screen.findByText("Your session has expired. Please sign in again."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Email or username"), {
+      target: { value: "lucky_player" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "WrongPass123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+
+    expect(await screen.findByText("Invalid email/username or password.")).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
   it("shows the other-tab banner (not session-expired) after a cross-tab logout", async () => {
     stubBroadcastChannel();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
@@ -286,6 +328,23 @@ describe("route guards", () => {
     expect(getStoredSession()).toBeNull();
   });
 
+  it("shows no other-tab banner in a tab that never held a session", async () => {
+    stubBroadcastChannel();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    const { router } = renderRouter("/");
+    await screen.findByRole("link", { name: "Log In" });
+
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    await act(async () => {
+      sibling.postMessage({ type: "logged-out" });
+      await router.navigate("/login");
+    });
+
+    expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
   it("renders a catch-all 404 inside the shell for unknown URLs", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
 
@@ -303,22 +362,22 @@ describe("route guards", () => {
     expect(screen.getByRole("link", { name: "Go to the lobby" })).toHaveAttribute("href", "/");
   });
 
-  it("renders the shell errorElement with landmarks when a route crashes", async () => {
+  it("renders the production routes errorElement with landmarks when a route crashes", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
     const crash = vi.spyOn(console, "error").mockImplementation(() => undefined);
     function ThrowingPage(): never {
       throw new Error("boom");
     }
-    const router = createMemoryRouter(
-      [
-        {
-          element: <App />,
-          errorElement: <RouteErrorPage />,
-          children: [{ path: "/", element: <ThrowingPage /> }],
-        },
-      ],
-      { initialEntries: ["/"] },
-    );
+    expect(routes[0].errorElement).toBeDefined();
+    const [rootRoute] = routes;
+    const productionRoutes: RouteObject[] = [
+      {
+        element: rootRoute.element,
+        errorElement: rootRoute.errorElement,
+        children: [{ path: "/", element: <ThrowingPage /> }],
+      },
+    ];
+    const router = createMemoryRouter(productionRoutes, { initialEntries: ["/"] });
     render(
       <AuthProvider>
         <RouterProvider router={router} />
@@ -328,6 +387,7 @@ describe("route guards", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Something went wrong" }),
     ).toBeInTheDocument();
+    expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /skip to main content/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to the lobby" })).toBeInTheDocument();
