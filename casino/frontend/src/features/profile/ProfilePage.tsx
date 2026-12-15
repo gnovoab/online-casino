@@ -30,6 +30,7 @@ export function ProfilePage() {
       .then((res) => {
         if (cancelled) return;
         setProfile(res);
+        setError(false);
         setLoading(false);
       })
       .catch(() => {
@@ -46,18 +47,24 @@ export function ProfilePage() {
   // redirects; render nothing rather than flashing an error state.
   if (!session) return null;
 
-  if (loading) return <Skeleton label="Loading profile" variant="card" />;
+  // Initial load only: a refetch after failure keeps the error card mounted
+  // (below) with Retry disabled, instead of swapping back to the skeleton (S-5).
+  if (loading && !error) return <Skeleton label="Loading profile" variant="card" />;
 
   if (error || !profile) {
     return (
-      <section className="card card-narrow" aria-labelledby="profile-title">
+      <section
+        className="card card-narrow"
+        aria-labelledby="profile-title"
+        aria-busy={loading || undefined}
+      >
         <h1 id="profile-title">Player Profile</h1>
         <Banner tone="warning">We couldn’t load your profile right now.</Banner>
         <Button
           type="button"
           variant="secondary"
+          loading={loading}
           onClick={() => {
-            setError(false);
             setLoading(true);
             setAttempt((n) => n + 1);
           }}

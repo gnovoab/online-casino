@@ -97,13 +97,17 @@ describe("ProfilePage", () => {
     expect(await screen.findByText("First sign-in")).toBeInTheDocument();
   });
 
-  it("shows a retryable warning on 5xx and loads on retry", async () => {
+  it("keeps the error card mounted with Retry disabled while refetching, then loads", async () => {
     let calls = 0;
+    let resolveRetry: (res: Response) => void = () => undefined;
+    const retryResponse = new Promise<Response>((resolve) => {
+      resolveRetry = resolve;
+    });
     stubFetch(() => {
       calls += 1;
-      return Promise.resolve(
-        calls === 1 ? json({ errorCode: "INTERNAL_ERROR" }, 500) : json(PROFILE),
-      );
+      return calls === 1
+        ? Promise.resolve(json({ errorCode: "INTERNAL_ERROR" }, 500))
+        : retryResponse;
     });
 
     renderRouter("/profile");
@@ -111,6 +115,13 @@ describe("ProfilePage", () => {
     expect(await screen.findByText("We couldn’t load your profile right now.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toBeDisabled();
+    expect(retry).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("We couldn’t load your profile right now.")).toBeInTheDocument();
+    expect(screen.queryByText("Loading profile")).not.toBeInTheDocument();
+
+    resolveRetry(json(PROFILE));
     expect(await screen.findByText("lucky_player")).toBeInTheDocument();
     expect(calls).toBe(2);
   });
