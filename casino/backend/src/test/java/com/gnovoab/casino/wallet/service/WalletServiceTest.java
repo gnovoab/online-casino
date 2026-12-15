@@ -118,21 +118,17 @@ class WalletServiceTest {
 
   @Test
   @DisplayName(
-      "ACTIVE player without a wallet row fails closed with 404 NOT_FOUND (board #22 decision)")
-  void getMyWalletMissingWalletThrows404() {
+      "ACTIVE player without a wallet row is a corruption-class invariant violation:"
+          + " IllegalStateException with static message (CR-2)")
+  void getMyWalletMissingWalletThrowsIllegalState() {
     UUID playerId = UUID.randomUUID();
     when(playerAccessStatusPort.lookupStatus(playerId))
         .thenReturn(PlayerAccessStatusPort.AccessStatus.ACTIVE);
     when(walletRepository.findByPlayerId(playerId)).thenReturn(Optional.empty());
 
     assertThatThrownBy(() -> service.getMyWallet(playerId))
-        .isInstanceOf(CasinoException.class)
-        .satisfies(ex -> {
-          CasinoException ce = (CasinoException) ex;
-          assertThat(ce.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
-          assertThat(ce.getErrorCode()).isEqualTo("NOT_FOUND");
-          assertThat(ce.getTitle()).isEqualTo("Not Found");
-          assertThat(ce.isClearRefreshCookie()).isFalse();
-        });
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Wallet invariant violated: ACTIVE player has no wallet row")
+        .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain(playerId.toString()));
   }
 }

@@ -20,9 +20,13 @@ public record WalletResponse(
     @Schema(
             description = "Play-money balance with exact 2-decimal scale (NUMERIC(19,2))",
             example = "250.00",
-            format = "decimal")
+            format = "decimal",
+            minimum = "0")
         BigDecimal balance,
-    @Schema(description = "Currency code; Phase 1 is play-money only", example = "PLAY")
+    @Schema(
+            description = "Currency code; Phase 1 is play-money only",
+            allowableValues = {"PLAY"},
+            example = "PLAY")
         String currency,
     @Schema(
             description = "Last wallet update timestamp (UTC)",

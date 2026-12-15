@@ -18,14 +18,16 @@ import org.springframework.transaction.annotation.Transactional;
  * never accepted from the client. {@link
  * com.gnovoab.casino.shared.security.JwtAuthenticationFilter} already rejects unauthenticated (401)
  * and {@code SELF_EXCLUDED} (403) callers before the controller. The status re-check via {@link
- * PlayerAccessStatusPort} is defence in depth closing the race where the player's status flips
- * between the filter's lookup and this load, mirroring {@code PlayerProfileService} (#18).
+ * PlayerAccessStatusPort} is defence in depth mirroring {@code PlayerProfileService} (#18): it
+ * narrows the filter-to-load window in which the player's status could flip, but a residual
+ * post-snapshot window remains (own-data read, microseconds).
  *
  * <p>Every registered player is provisioned a {@code 0.00} PLAY wallet atomically at registration
- * (spec §1; {@link WalletProvisioningService}), so a missing wallet row for an {@code ACTIVE}
- * player is an invariant violation rather than a normal state. Per coordinator decision on board
- * #22 (spec/YAML do not pin this case), it fails closed with {@code 404 NOT_FOUND}; this read
- * endpoint never creates or synthesizes a wallet.
+ * (spec §1; {@link WalletProvisioningService} MUST-propagation, {@code UNIQUE player_id}), so a
+ * missing wallet row for an {@code ACTIVE} player is data corruption, not a client-visible state:
+ * it surfaces as a {@code 500} via {@link IllegalStateException} (generic handler + ERROR stack
+ * log), never a client-facing {@code 404}, and this read endpoint never creates or synthesizes a
+ * wallet.
  */
 @Service
 public class WalletService {
@@ -52,7 +54,11 @@ public class WalletService {
       throw unauthorized();
     }
     Wallet wallet =
-        walletRepository.findByPlayerId(playerId).orElseThrow(WalletService::walletNotFound);
+        walletRepository
+            .findByPlayerId(playerId)
+            .orElseThrow(() ->
+                new IllegalStateException(
+                    "Wallet invariant violated: ACTIVE player has no wallet row"));
     return WalletResponse.fromWallet(wallet);
   }
 
@@ -72,13 +78,5 @@ public class WalletService {
         "Account is blocked due to active self-exclusion.",
         null,
         true);
-  }
-
-  private static CasinoException walletNotFound() {
-    return new CasinoException(
-        HttpStatus.NOT_FOUND,
-        "NOT_FOUND",
-        "Not Found",
-        "Wallet does not exist for the authenticated player.");
   }
 }

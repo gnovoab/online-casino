@@ -2,6 +2,7 @@ package com.gnovoab.casino.wallet;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -224,27 +225,29 @@ class WalletBalanceIntegrationTest {
 
   @Test
   @DisplayName(
-      "ACTIVE player without a wallet row receives 404 NOT_FOUND and no wallet is"
-          + " created by the read (board #22 decision)")
-  void missingWalletReceives404AndIsNotCreated() throws Exception {
+      "ACTIVE player without a wallet row receives generic 500 INTERNAL_ERROR"
+          + " (invariant violation, CR-2) and no wallet is created by the read")
+  void missingWalletReceives500AndIsNotCreated() throws Exception {
     Player player = savePlayer("nowallet@example.com", "nowallet_user", PlayerStatus.ACTIVE);
     String accessToken = jwtService.issueAccessToken(player.getId(), player.getUsername());
 
     mockMvc
         .perform(get("/v1/wallets/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
-        .andExpect(status().isNotFound())
+        .andExpect(status().isInternalServerError())
         .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-        .andExpect(jsonPath("$.type").value("https://casino.gnovoab.com/errors/not-found"))
-        .andExpect(jsonPath("$.title").value("Not Found"))
-        .andExpect(jsonPath("$.status").value(404))
-        .andExpect(jsonPath("$.errorCode").value("NOT_FOUND"))
-        .andExpect(jsonPath("$.balance").doesNotExist());
+        .andExpect(jsonPath("$.type").value("https://casino.gnovoab.com/errors/internal-error"))
+        .andExpect(jsonPath("$.title").value("Internal Server Error"))
+        .andExpect(jsonPath("$.status").value(500))
+        .andExpect(jsonPath("$.detail").value("An unexpected error occurred."))
+        .andExpect(jsonPath("$.errorCode").value("INTERNAL_ERROR"))
+        .andExpect(jsonPath("$.balance").doesNotExist())
+        .andExpect(content().string(not(containsString(player.getId().toString()))));
 
     assertThat(walletRepository.count()).isZero();
 
     mockMvc
         .perform(get("/v1/wallets/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
-        .andExpect(status().isNotFound());
+        .andExpect(status().isInternalServerError());
     assertThat(walletRepository.count()).isZero();
   }
 
@@ -261,14 +264,25 @@ class WalletBalanceIntegrationTest {
   }
 
   @Test
-  @DisplayName("OpenAPI /v3/api-docs documents GET /v1/wallets/me as getMyWallet")
+  @DisplayName(
+      "OpenAPI /v3/api-docs documents GET /v1/wallets/me as getMyWallet with pinned 500"
+          + " response and YAML-matching balance/currency schema")
   void openApiDocsIncludeWalletEndpoint() throws Exception {
     mockMvc
         .perform(get("/v3/api-docs"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.paths['/v1/wallets/me'].get.operationId").value("getMyWallet"))
+        .andExpect(jsonPath("$.paths['/v1/wallets/me'].get.responses['500']").exists())
         .andExpect(jsonPath("$.components.schemas.WalletResponse").exists())
         .andExpect(jsonPath("$.components.schemas.WalletResponse.properties.balance").exists())
+        .andExpect(
+            jsonPath("$.components.schemas.WalletResponse.properties.balance.type").value("number"))
+        .andExpect(
+            jsonPath("$.components.schemas.WalletResponse.properties.balance.format")
+                .value("decimal"))
+        .andExpect(
+            jsonPath("$.components.schemas.WalletResponse.properties.currency.enum[0]")
+                .value("PLAY"))
         .andExpect(jsonPath("$.components.schemas.WalletResponse.properties.length()").value(5));
   }
 

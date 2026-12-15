@@ -42,8 +42,8 @@ public class WalletController {
     @ApiResponse(responseCode = "401", description = "Missing, invalid, or expired credentials"),
     @ApiResponse(responseCode = "403", description = "Account is blocked due to self-exclusion"),
     @ApiResponse(
-        responseCode = "404",
-        description = "No wallet exists for the authenticated player (invariant violation)")
+        responseCode = "500",
+        description = "Internal server error (wallet invariant violated)")
   })
   public ResponseEntity<WalletResponse> getMyWallet(
       @AuthenticationPrincipal @Nullable AuthenticatedPlayer principal) {
