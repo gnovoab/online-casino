@@ -157,16 +157,23 @@ describe("AuthProvider session lifecycle", () => {
   };
 
   it("shows the username from the access token claim in the header", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          accessToken: jwtWithUsername("lucky_player"),
-          tokenType: "Bearer",
-          expiresInSeconds: 900,
-          lastLoginAt: null,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+    // CR-2: URL dispatch (authFetchMock) instead of a mockResolvedValueOnce
+    // queue — on `/` the lobby's catalog fetch runs before the bootstrap
+    // refresh and would consume the queued refresh response.
+    authFetchMock(
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              accessToken: jwtWithUsername("lucky_player"),
+              tokenType: "Bearer",
+              expiresInSeconds: 900,
+              lastLoginAt: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+      () => Promise.resolve(new Response(null, { status: 204 })),
     );
 
     renderRouter("/");
@@ -186,7 +193,11 @@ describe("AuthProvider session lifecycle", () => {
   });
 
   it("omits the header username for an opaque token without a username claim", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(refreshOkResponse());
+    // CR-2: URL dispatch — see shows-username test above.
+    authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    );
 
     renderRouter("/");
 
