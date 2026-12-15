@@ -11,6 +11,13 @@ spring:
     url: ${DB_URL}
     username: ${DB_USER}
     password: ${DB_PASSWORD}
+    hikari:
+      # Bound every pooled session's lock waits (SELECT ... FOR UPDATE and
+      # pg_advisory_xact_lock) at the PostgreSQL level; JPA lock.timeout hints are ignored
+      # on PostgreSQL. Default 5000ms: locking transactions here are short DB-only critical
+      # sections, so 5s is far above normal hold time yet bounds the worst case well under
+      # typical client timeouts. Override per environment with CASINO_LOCK_TIMEOUT_MS.
+      connection-init-sql: "SET lock_timeout = '${CASINO_LOCK_TIMEOUT_MS:5000}ms'"
 
 server:
   shutdown: graceful
