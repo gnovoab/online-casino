@@ -1,5 +1,6 @@
 package com.gnovoab.casino;
 
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -9,6 +10,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchRule;
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
 import org.junit.jupiter.api.DisplayName;
@@ -23,6 +32,22 @@ class ArchitectureRulesTest {
           .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
           .importPackages("com.gnovoab.casino");
 
+  private static final ArchRule NO_RAW_GET_REQUEST_URI_IN_SECURITY_OR_FILTERS =
+      noClasses()
+          .that()
+          .resideInAnyPackage("..security..", "..filter..")
+          .or()
+          .areAssignableTo(Filter.class)
+          .should()
+          .callMethod(HttpServletRequest.class, "getRequestURI")
+          .as("security and servlet filter classes must not call raw request.getRequestURI()")
+          .because(
+              "SEC-1: raw getRequestURI() is undecoded and not context-path normalized, so"
+                  + " percent-encoded or case-varied paths can bypass security guards; match the"
+                  + " decoded application path with"
+                  + " ServletRequestPathUtils.parseAndCache(request).pathWithinApplication() and a"
+                  + " Spring PathPattern instead");
+
   @Test
   @DisplayName("Rule scopes must select real classes so no rule can pass vacuously")
   void ruleScopesMustSelectRealClasses() {
@@ -33,10 +58,12 @@ class ArchitectureRulesTest {
           "..compliance..",
           "..controller..",
           "..player.controller..",
-          "..repository.."
+          "..repository..",
+          "..security.."
         }) {
       assertThat(CLASSES.that(resideInAPackage(pkg))).as("classes in %s", pkg).isNotEmpty();
     }
+    assertThat(CLASSES.that(assignableTo(Filter.class))).as("servlet filter classes").isNotEmpty();
   }
 
   @Test
@@ -100,5 +127,36 @@ class ArchitectureRulesTest {
         .orShould()
         .callMethod(Instant.class, "now")
         .check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("SEC-1: Security and servlet filter classes must not call raw getRequestURI()")
+  void securityAndFiltersMustNotCallRawGetRequestUri() {
+    NO_RAW_GET_REQUEST_URI_IN_SECURITY_OR_FILTERS.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("SEC-1: The getRequestURI() ArchUnit rule fails on a violating filter fixture")
+  void getRequestUriRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(ForbiddenUriFilterFixture.class);
+
+    assertThatThrownBy(() -> NO_RAW_GET_REQUEST_URI_IN_SECURITY_OR_FILTERS.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("SEC-1")
+        .hasMessageContaining("getRequestURI");
+  }
+
+  /** Test-only fixture proving the getRequestURI() rule rejects a real violation. */
+  static class ForbiddenUriFilterFixture implements Filter {
+
+    String rawUri(HttpServletRequest request) {
+      return request.getRequestURI();
+    }
+
+    @Override
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+        throws IOException, ServletException {
+      chain.doFilter(request, response);
+    }
   }
 }
