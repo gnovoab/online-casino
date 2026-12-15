@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -28,7 +29,9 @@ public class GlobalExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
   private static final String ERROR_TYPE_PREFIX = "https://casino.gnovoab.com/errors/";
-  private static final String LOCK_NOT_AVAILABLE_SQL_STATE = "55P03";
+  // Retryable lock-failure SQLSTATEs: 55P03 (lock_not_available, PostgreSQL lock_timeout expiry)
+  // and 40P01 (deadlock_detected). Both map uniformly to 503 per board #41 (B1).
+  private static final Set<String> RETRYABLE_LOCK_SQL_STATES = Set.of("55P03", "40P01");
 
   private final RefreshCookieSupport refreshCookieSupport;
 
@@ -59,39 +62,47 @@ public class GlobalExceptionHandler {
   }
 
   /**
-   * PostgreSQL {@code lock_timeout} expiry surfaces from Spring Data {@code FOR UPDATE} queries as
-   * a {@link PessimisticLockingFailureException} (e.g. {@code CannotAcquireLockException}). Mapped
-   * to a retryable 503; only the exception class name is logged — never the SQL/message, which may
-   * embed query text.
+   * Retryable lock failures from Spring Data {@code FOR UPDATE} queries surface as {@link
+   * PessimisticLockingFailureException} subtypes: {@code CannotAcquireLockException} (SQLSTATE
+   * {@code 55P03}, PostgreSQL {@code lock_timeout} expiry) and {@code
+   * DeadlockLoserDataAccessException} (SQLSTATE {@code 40P01}). Board #41 maps the supertype to
+   * 503, so both are uniformly retryable-503. Only the exception class name is logged here — never
+   * the SQL/message, which may embed query text.
    */
   @ExceptionHandler(PessimisticLockingFailureException.class)
   public ResponseEntity<ProblemDetail> handleLockTimeout(PessimisticLockingFailureException ex) {
-    LOG.warn("Pessimistic lock wait timed out: {}", ex.getClass().getName());
+    LOG.warn("Pessimistic lock failure (retryable): {}", ex.getClass().getName());
     return lockTimeoutResponse();
   }
 
   /**
    * Raw {@code EntityManager} calls (e.g. {@code pg_advisory_xact_lock}) are not translated by
-   * Spring, so lock-timeout expiry surfaces as a {@link PersistenceException} whose cause chain
-   * holds SQLSTATE {@code 55P03}. Other persistence failures delegate to the generic 500 mapping.
+   * Spring, so lock failures surface as a {@link PersistenceException} whose cause chain holds a
+   * retryable SQLSTATE ({@code 55P03} lock timeout or {@code 40P01} deadlock). Other persistence
+   * failures delegate to the generic 500 mapping, which logs the full stack server-side
+   * (pre-existing {@code handleUnexpectedException} behavior); only the 503 branch here logs
+   * class-name only. The response body never carries SQL or stack details either way.
    */
   @ExceptionHandler(PersistenceException.class)
   public ResponseEntity<ProblemDetail> handlePersistenceException(PersistenceException ex) {
-    if (isLockNotAvailable(ex)) {
-      LOG.warn("Persistence lock wait timed out: {}", ex.getClass().getName());
+    if (isRetryableLockFailure(ex)) {
+      LOG.warn("Persistence lock failure (retryable): {}", ex.getClass().getName());
       return lockTimeoutResponse();
     }
     return handleUnexpectedException(ex);
   }
 
   /**
-   * Repository/JDBC paths translate some failures to {@link DataAccessException}; a {@code 55P03}
-   * anywhere in the cause chain maps to the same retryable 503, everything else to generic 500.
+   * Repository/JDBC paths translate some failures to {@link DataAccessException}; a retryable lock
+   * SQLSTATE ({@code 55P03}/{@code 40P01}) or a nested {@link PessimisticLockingFailureException}
+   * anywhere in the cause chain maps to the same retryable 503 (class-name-only log), everything
+   * else delegates to the generic 500 mapping (full stack logged server-side by the pre-existing
+   * generic handler; leak-free body).
    */
   @ExceptionHandler(DataAccessException.class)
   public ResponseEntity<ProblemDetail> handleDataAccessException(DataAccessException ex) {
-    if (isLockNotAvailable(ex)) {
-      LOG.warn("Data access lock wait timed out: {}", ex.getClass().getName());
+    if (isRetryableLockFailure(ex)) {
+      LOG.warn("Data access lock failure (retryable): {}", ex.getClass().getName());
       return lockTimeoutResponse();
     }
     return handleUnexpectedException(ex);
@@ -109,14 +120,14 @@ public class GlobalExceptionHandler {
         .body(problem);
   }
 
-  private static boolean isLockNotAvailable(Throwable ex) {
+  private static boolean isRetryableLockFailure(Throwable ex) {
     Throwable current = ex;
     for (int depth = 0; current != null && depth < 20; depth++) {
       if (current instanceof PessimisticLockingFailureException) {
         return true;
       }
       if (current instanceof SQLException sqlEx
-          && LOCK_NOT_AVAILABLE_SQL_STATE.equals(sqlEx.getSQLState())) {
+          && RETRYABLE_LOCK_SQL_STATES.contains(sqlEx.getSQLState())) {
         return true;
       }
       current = current.getCause();

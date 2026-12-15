@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -92,6 +93,54 @@ class GlobalExceptionHandlerTest {
     ResponseEntity<ProblemDetail> response = handler.handleDataAccessException(ex);
 
     assertInternalError500(response);
+  }
+
+  @Test
+  @DisplayName(
+      "B1: DeadlockLoserDataAccessException (40P01 subtype of PessimisticLockingFailure) maps to 503")
+  void deadlockLoserMapsTo503() {
+    DeadlockLoserDataAccessException ex =
+        new DeadlockLoserDataAccessException(SECRET_SQL, sql("40P01"));
+
+    ResponseEntity<ProblemDetail> response = handler.handleLockTimeout(ex);
+
+    assertLockTimeout503(response);
+  }
+
+  @Test
+  @DisplayName("B1: PersistenceException with SQLSTATE 40P01 (deadlock) maps to 503")
+  void persistenceExceptionWith40P01MapsTo503() {
+    PersistenceException ex = new PersistenceException(SECRET_SQL, sql("40P01"));
+
+    ResponseEntity<ProblemDetail> response = handler.handlePersistenceException(ex);
+
+    assertLockTimeout503(response);
+  }
+
+  @Test
+  @DisplayName("B1: DeadlockLoser via DataAccessException handler also maps to 503")
+  void deadlockLoserViaDataAccessHandlerMapsTo503() {
+    DeadlockLoserDataAccessException ex =
+        new DeadlockLoserDataAccessException(SECRET_SQL, sql("40P01"));
+
+    ResponseEntity<ProblemDetail> response = handler.handleDataAccessException(ex);
+
+    assertLockTimeout503(response);
+  }
+
+  @Test
+  @DisplayName(
+      "S-4: wrapper around PessimisticLockingFailureException (no SQLException in chain) maps to 503")
+  void wrappedPessimisticLockingFailureMapsTo503() {
+    PersistenceException ex =
+        new PersistenceException(
+            "outer",
+            new IllegalStateException(
+                "middle", new PessimisticLockingFailureException(SECRET_SQL)));
+
+    ResponseEntity<ProblemDetail> response = handler.handlePersistenceException(ex);
+
+    assertLockTimeout503(response);
   }
 
   @Test
