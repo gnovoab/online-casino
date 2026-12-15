@@ -1,11 +1,10 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter, RouterProvider, type RouteObject } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiRequest } from "../api/client";
-import { App } from "../App";
 import { AuthProvider } from "../auth/AuthProvider";
 import { getStoredSession, setStoredSession } from "../auth/sessionStore";
-import { RouteErrorPage } from "../components/RouteFallbacks";
+import { routes } from "../router";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import { renderRouter } from "../test/renderRouter";
 
@@ -330,22 +329,22 @@ describe("route guards", () => {
     expect(screen.getByRole("link", { name: "Go to the lobby" })).toHaveAttribute("href", "/");
   });
 
-  it("renders the shell errorElement with landmarks when a route crashes", async () => {
+  it("renders the production routes errorElement with landmarks when a route crashes", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
     const crash = vi.spyOn(console, "error").mockImplementation(() => undefined);
     function ThrowingPage(): never {
       throw new Error("boom");
     }
-    const router = createMemoryRouter(
-      [
-        {
-          element: <App />,
-          errorElement: <RouteErrorPage />,
-          children: [{ path: "/", element: <ThrowingPage /> }],
-        },
-      ],
-      { initialEntries: ["/"] },
-    );
+    expect(routes[0].errorElement).toBeDefined();
+    const [rootRoute] = routes;
+    const productionRoutes: RouteObject[] = [
+      {
+        element: rootRoute.element,
+        errorElement: rootRoute.errorElement,
+        children: [{ path: "/", element: <ThrowingPage /> }],
+      },
+    ];
+    const router = createMemoryRouter(productionRoutes, { initialEntries: ["/"] });
     render(
       <AuthProvider>
         <RouterProvider router={router} />
@@ -355,6 +354,7 @@ describe("route guards", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Something went wrong" }),
     ).toBeInTheDocument();
+    expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /skip to main content/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to the lobby" })).toBeInTheDocument();
