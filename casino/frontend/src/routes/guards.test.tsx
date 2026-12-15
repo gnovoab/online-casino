@@ -176,7 +176,39 @@ describe("route guards", () => {
       "href",
       "https://www.gamstop.co.uk/",
     );
+    expect(screen.getByRole("link", { name: "GAMSTOP" })).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+    expect(screen.getByRole("link", { name: "BeGambleAware" })).toHaveAttribute(
+      "href",
+      "https://www.begambleaware.org/",
+    );
+    expect(screen.getByRole("link", { name: "BeGambleAware" })).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+    expect(screen.getByRole("link", { name: "GamCare" })).toHaveAttribute(
+      "href",
+      "https://www.gamcare.org.uk/",
+    );
+    expect(screen.getByRole("link", { name: "GamCare" })).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+    expect(screen.queryByRole("link", { name: /set up self-exclusion/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("offers the self-exclusion link to authenticated players on the RG page", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    renderRouter("/responsible-gambling");
+
+    expect(await screen.findByRole("link", { name: /set up self-exclusion/i })).toHaveAttribute(
+      "href",
+      "/self-exclusion",
+    );
   });
 
   it.each(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"])(
@@ -224,6 +256,7 @@ describe("route guards", () => {
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
+    expect(screen.queryByRole("link", { name: /set up self-exclusion/i })).not.toBeInTheDocument();
     expect(getStoredSession()).toBeNull();
   });
 
