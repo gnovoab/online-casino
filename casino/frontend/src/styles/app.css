@@ -7,8 +7,34 @@ body {
   margin: 0;
   font-family: var(--casino-font-sans);
   font-size: var(--casino-text-base);
+  line-height: 1.5;
   color: var(--casino-color-text-primary);
   background: var(--casino-color-surface-canvas);
+}
+h1 {
+  font-size: var(--casino-text-2xl);
+  line-height: 2rem;
+  font-weight: 600;
+  margin: 0 0 var(--casino-spacing-4);
+}
+h1.display-heading {
+  font-size: var(--casino-text-3xl);
+  line-height: 2.375rem;
+}
+h2 {
+  font-size: var(--casino-text-xl);
+  line-height: 1.75rem;
+  font-weight: 600;
+  margin: var(--casino-spacing-6) 0 var(--casino-spacing-3);
+}
+h3 {
+  font-size: var(--casino-text-lg);
+  line-height: 1.75rem;
+  font-weight: 600;
+  margin: var(--casino-spacing-5) 0 var(--casino-spacing-2);
+}
+p {
+  margin: 0 0 var(--casino-spacing-4);
 }
 main {
   max-width: 40rem;

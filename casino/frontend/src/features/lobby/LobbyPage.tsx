@@ -6,7 +6,7 @@ export function LobbyPage() {
   const signedOut = (location.state as { signedOut?: boolean } | null)?.signedOut;
   return (
     <>
-      <h1>Casino Lobby</h1>
+      <h1 className="display-heading">Casino Lobby</h1>
       {signedOut && <Banner tone="info">You have been signed out.</Banner>}
       <p role="note">For entertainment only — no real money.</p>
       <section aria-label="Lobby">
