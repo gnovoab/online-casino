@@ -100,6 +100,33 @@ describe("Modal", () => {
     expect(opener).toHaveFocus();
   });
 
+  it("ignores an initialFocusRef outside the dialog and focuses the first focusable", () => {
+    function OutsideRefHarness() {
+      const [open, setOpen] = useState(false);
+      const outsideRef = useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button type="button" ref={outsideRef} onClick={() => setOpen(true)}>
+            Open dialog
+          </button>
+          <Modal
+            open={open}
+            onClose={() => setOpen(false)}
+            title="ConfirmSelfExclusion"
+            initialFocusRef={outsideRef}
+          >
+            <button type="button">Inside action</button>
+          </Modal>
+        </>
+      );
+    }
+    render(<OutsideRefHarness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+
+    expect(screen.getByRole("button", { name: "Inside action" })).toHaveFocus();
+  });
+
   it("does not close on Escape when closeOnEscape is false", () => {
     render(<Harness closeOnEscape={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));

@@ -34,8 +34,11 @@ export function Modal({
     if (!dialog) return;
     const dialogEl: HTMLDivElement = dialog;
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const preferred = initialFocusRef?.current;
     const initial =
-      initialFocusRef?.current ?? dialogEl.querySelector<HTMLElement>(FOCUSABLE) ?? dialogEl;
+      (preferred && dialogEl.contains(preferred) ? preferred : null) ??
+      dialogEl.querySelector<HTMLElement>(FOCUSABLE) ??
+      dialogEl;
     initial.focus();
 
     function handleKeyDown(event: KeyboardEvent) {
