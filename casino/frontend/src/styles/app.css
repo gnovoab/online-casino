@@ -8,7 +8,7 @@
   --casino-header-height: 69px;
 }
 html {
-  scroll-padding-top: calc(var(--casino-header-height) + 3px);
+  scroll-padding-top: calc(var(--casino-header-height) + 16px);
 }
 body {
   margin: 0;
@@ -90,7 +90,7 @@ a {
 }
 :target,
 [tabindex="-1"] {
-  scroll-margin-top: calc(var(--casino-header-height) + 3px);
+  scroll-margin-top: calc(var(--casino-header-height) + 16px);
 }
 .skip-link {
   position: absolute;

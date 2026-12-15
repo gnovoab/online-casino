@@ -103,8 +103,8 @@ describe("Shell header height for scroll padding (#85)", () => {
     const tokensCss = readFileSync(join(process.cwd(), "src/styles/tokens.css"), "utf8");
 
     expect(appCss).toContain("--casino-header-height: 69px");
-    expect(appCss).toContain("scroll-padding-top: calc(var(--casino-header-height) + 3px)");
-    expect(appCss).toContain("scroll-margin-top: calc(var(--casino-header-height) + 3px)");
+    expect(appCss).toContain("scroll-padding-top: calc(var(--casino-header-height) + 16px)");
+    expect(appCss).toContain("scroll-margin-top: calc(var(--casino-header-height) + 16px)");
     expect(appCss).not.toContain("scroll-margin-top: 4.5rem");
     expect(tokensCss).toContain("color-scheme: dark");
   });
