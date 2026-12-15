@@ -7,13 +7,50 @@ body {
   margin: 0;
   font-family: var(--casino-font-sans);
   font-size: var(--casino-text-base);
+  line-height: 1.5;
   color: var(--casino-color-text-primary);
   background: var(--casino-color-surface-canvas);
+}
+h1 {
+  font-size: var(--casino-text-2xl);
+  line-height: 2rem;
+  font-weight: 600;
+  margin: 0 0 var(--casino-spacing-4);
+}
+h1.display-heading {
+  font-size: var(--casino-text-3xl);
+  line-height: 2.375rem;
+}
+h2 {
+  font-size: var(--casino-text-xl);
+  line-height: 1.75rem;
+  font-weight: 600;
+  margin: var(--casino-spacing-6) 0 var(--casino-spacing-3);
+}
+h3 {
+  font-size: var(--casino-text-lg);
+  line-height: 1.75rem;
+  font-weight: 600;
+  margin: var(--casino-spacing-5) 0 var(--casino-spacing-2);
+}
+p {
+  margin: 0 0 var(--casino-spacing-4);
 }
 main {
   max-width: 40rem;
   margin: 0 auto;
   padding: var(--casino-spacing-6) var(--casino-spacing-4);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .skeleton {
   min-width: 6rem;
@@ -23,6 +60,15 @@ main {
   height: var(--casino-spacing-4);
   border-radius: var(--casino-radius-full);
   background: var(--casino-color-surface-secondary);
+  animation: skeleton-pulse 1.2s ease-in-out infinite alternate;
+}
+@keyframes skeleton-pulse {
+  from {
+    background-color: var(--casino-color-surface-secondary);
+  }
+  to {
+    background-color: var(--casino-color-surface-tertiary);
+  }
 }
 .skeleton-card .skeleton-shape {
   min-height: var(--casino-spacing-16);
@@ -66,6 +112,17 @@ a {
   display: flex;
   flex-wrap: wrap;
   gap: var(--casino-spacing-4);
+}
+.site-header nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--casino-spacing-11);
+  text-decoration: none;
+}
+.site-header nav a[aria-current="page"] {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .site-footer {
   padding: var(--casino-spacing-6) var(--casino-spacing-4);
@@ -205,5 +262,8 @@ fieldset {
   * {
     transition-duration: var(--casino-duration-reduced) !important;
     animation-duration: var(--casino-duration-reduced) !important;
+  }
+  .skeleton-shape {
+    animation: none;
   }
 }

@@ -1,5 +1,6 @@
 import { createBrowserRouter, type RouteObject } from "react-router-dom";
 import { App } from "./App";
+import { NotFoundPage, RouteErrorPage } from "./components/RouteFallbacks";
 import { LoginPage } from "./features/auth/LoginPage";
 import { RegisterPage } from "./features/auth/RegisterPage";
 import { LobbyPage } from "./features/lobby/LobbyPage";
@@ -12,6 +13,7 @@ import { ProtectedRoute, PublicRoute } from "./routes/guards";
 export const routes: RouteObject[] = [
   {
     element: <App />,
+    errorElement: <RouteErrorPage />,
     children: [
       {
         element: <PublicRoute />,
@@ -36,6 +38,7 @@ export const routes: RouteObject[] = [
           { path: "/self-exclusion", element: <SelfExclusionPage /> },
         ],
       },
+      { path: "*", element: <NotFoundPage /> },
     ],
   },
 ];

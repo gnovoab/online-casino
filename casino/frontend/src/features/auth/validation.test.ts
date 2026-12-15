@@ -84,6 +84,15 @@ describe("safeReturnTo", () => {
     // backslashes anywhere
     "/\\evil.com",
     "\\\\evil.com",
+    // encoded separators/controls must not survive a downstream decode
+    "/%2f%2fevil.com",
+    "/%2Fevil.com",
+    "/wallet%2fprofile",
+    "/%5cevil.com",
+    "/%5Cevil.com",
+    "/%09/evil.com",
+    "/%0a/evil.com",
+    "/%00evil.com",
     // auth routes never become a post-login target
     "/login",
     "/register?x=1",

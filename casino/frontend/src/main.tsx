@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router-dom";
 import { AuthProvider } from "./auth/AuthProvider";
 import { createAppRouter } from "./router";
+import "@fontsource-variable/inter";
 import "./styles/tokens.css";
 import "./styles/app.css";
 

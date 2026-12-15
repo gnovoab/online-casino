@@ -13,14 +13,132 @@
 - [`../architecture-phase-1.md`](../architecture-phase-1.md) (`ADR-005`)
 - [`../openapi-phase-1.yaml`](../openapi-phase-1.yaml)
 
-**Date:** 2026-12-14  
-**Status:** Pending Stage-2 Human Design Sign-Off (Gate before Slice 1.4 Frontend Implementation)
+**Date:** 2026-12-14 (dark-first revision 2026-12-15)  
+**Status:** Pending Stage-2 Human Design Sign-Off (Gate before Slice 1.4 Frontend Implementation). The 2026-12-15 revision reverses the earlier postponement of dark mode per owner decision: §1A and the v2.0.0 [`tokens.json`](tokens.json) palette are **pending owner sign-off** before the frontend applies them (Slice 1.4 `#69` shell completion is built theme-agnostically and will apply the approved tokens as a values-only swap). Journey, state, and acceptance-criterion content (§§2–6) is unchanged by the revision except where a token name is cited.
 
 ---
 
 ## 1. Global Application Shell & Navigation
 
 All styling consumes CSS custom properties generated from [`tokens.json`](tokens.json) (prefix `--casino-*`). Raw hex colors, ad-hoc pixel values, and one-off inline styles are forbidden in feature modules.
+
+---
+
+## 1A. Dark Visual Direction (v2.0.0, Owner Decision 2026-12-15 — Pending Owner Sign-Off)
+
+Dark mode is now the **only** Phase 1 theme (`color-scheme: dark`); there is no light-mode toggle this pass (see §1A.8). The direction is a deep-navy casino room with a single gold accent: near-black navy canvas, clearly raised navy cards, gold reserved for interactive/brand moments, and bright status tints on dark. **No imagery, photography, or external assets in Phase 1** — atmosphere comes from surface steps, borders, typography, and token-composed gradients (§1A.7). This section amends visual treatment only; routes, journeys, states, copy, and ACs in §§2–6 stand unchanged.
+
+### 1A.1 Surface Ladder, Borders & Elevation on Dark
+
+| Step | Token | Role on dark |
+| --- | --- | --- |
+| Page | `surface.canvas` | `<main>` background; the darkest step. |
+| Raised card | `surface.primary` | Cards, header, footer, inputs, modal body. One clear step above canvas (plus `border.subtle` edge) so cards never read as invisible against the page. |
+| Subtle raised | `surface.secondary` | Table header row, inset panels, skeleton base, neutral badge background (`status.neutralBg` carries the same value). |
+| Highlight peak | `surface.tertiary` | Skeleton pulse peak only (§1A.6). No body text is set on this step. |
+| Scrim | `surface.overlay` | Modal backdrop dim (`rgba(2, 5, 10, 0.74)`). The modal itself stays `surface.primary` but gains `elevation.lg` **and a `border.strong` edge** — on near-black canvas a shadow alone is effectively invisible, so the border carries the modal's edge. |
+
+Border roles are split by duty, and the split is what keeps the subtle edge honest: `border.subtle` (1.98:1 vs canvas) is **decorative only** (card/header/footer dividers); `border.default` (3.85:1 vs `surface.primary`, 4.93:1 vs canvas) is the identification boundary for inputs/selects/buttons; `border.strong` (6.17:1 vs primary) marks the modal edge and strong dividers. Never let `border.subtle` be the sole boundary of an interactive component. Elevation `sm/md/lg` values are re-tuned to black-alpha shadows for dark surfaces; treat shadows as supplementary lift — surface step + border do the separation work.
+
+### 1A.2 Typography & Heading Scale Usage
+
+Headings must never fall back to browser defaults: every heading level maps to `typography.scale` + `typography.weight` below, in `text.primary` (gold is reserved for interactive elements, eyebrows, and decoration — never for headings).
+
+| Element | Token mapping | Notes |
+| --- | --- | --- |
+| Route `<h1>` | `scale.2xl`, `weight.semibold`, `text.primary` | One per route (§7); apply explicitly per route, do not inherit the browser size. |
+| Lobby display `<h1>` | `scale.3xl`, `weight.semibold`, `text.primary` | The single larger display use, on the lobby gradient band (§1A.7). |
+| `<h2>` (card titles, section heads) | `scale.xl`, `weight.semibold`, `text.primary` | |
+| `<h3>` | `scale.lg`, `weight.semibold`, `text.primary` | |
+| Body / labels | `scale.base` (regular/medium), labels `weight.semibold` | |
+| Helper / metadata | `scale.sm` in `text.secondary` (hints) or `text.muted` (table headers) | `text.muted` is only for the verified pairings in `tokens.json` (tightest: 5.02:1 on `surface.secondary`). |
+| Eyebrow category labels, badges | `scale.xs`, `weight.semibold`; eyebrow text `brand.primary` | `brand.primary` passes on canvas/primary/secondary (§1A.3). |
+
+The `typography.fontFamily.sans` Inter stack is unchanged in v2.0.0 (the frontend self-hosts Inter in a separate decision); the named family must actually be loaded by the frontend — a token naming a font that is never loaded is a defect, not a fallback plan.
+
+### 1A.3 Brand, Links & Buttons on Dark
+
+- **Brand gold:** `brand.primary` is the interactive color for links, primary buttons, and eyebrows. Measured as text it passes everywhere it appears: 10.32:1 on canvas, 8.06:1 on `surface.primary`, 6.96:1 on `surface.secondary`.
+- **Hover/active lighten on dark (direction reversal):** `brand.primaryHover` and `brand.primaryActive` are *lighter* than `brand.primary`, reversing the v1.0.0 light-theme direction. Frontend devs must not "fix" hover darkening back. The same applies to `status.dangerSolidHover`.
+- **`text.inverse` flips meaning on dark — read this before applying:** `text.inverse` is now the dark on-solid foreground (`#070A12`), **not** white. It is used only on bright solid fills (`brand.*`, `status.dangerSolid*`, where it measures 7.15:1–13.44:1) and must never be set on a dark surface. The danger solid is correspondingly a bright red (`status.dangerSolid` `#F87171`, hover `#FCA5A5`) so the dark label passes.
+- **Links:** Inline prose links keep their underline (distinction is never color-alone, WCAG 1.4.1) in addition to the gold color. Navigation links are identifiable as components (sticky header, button styling, text labels) and may be un-underlined by component style.
+- **Secondary/ghost buttons** stay `surface.primary` background + `brand.primary` text + `border.default` edge (8.06:1 text, 3.85:1 edge vs the card behind them).
+
+### 1A.4 Banners & Badges on Dark
+
+All four informational variants from §4/§8 keep their token names; on dark each is a tinted-dark background + bright text + a ≥3:1 edge (edges measured worst-case on `surface.primary` in `tokens.json`). Status is never conveyed by color alone — the copy (and any icon) carries the meaning.
+
+| Variant (tokens) | Text on its bg | Applies to |
+| --- | --- | --- |
+| `status.info*` | 9.28:1 | The §3 *informational* banners being built in `#69`: session-expired, cross-tab signed-out, explicit-logout signed-out. |
+| `status.success*` | 10.07:1 | Registration-success notice on `/login`, wallet deposit/withdraw confirmations; `AVAILABLE` / `ACTIVE` badges. |
+| `status.warning*` | 10.20:1 | `423`/`429`/`503` degraded-service banners, lobby catalog-load failure, `COMING_SOON` badge, play-money notices. |
+| `status.danger*` | 9.24:1 (8.14:1 inline on `surface.primary`) | Form error summaries, `403 SELF_EXCLUDED`/`GAMSTOP_EXCLUDED`, self-exclusion irreversibility warning. |
+| `status.neutral*` | 8.75:1 | Persistent `PLAY-MONEY ONLY · 18+` badge, non-promotional RG surfaces. |
+
+Gold-brand restraint on compliance screens: `/responsible-gambling` and `/self-exclusion` get **no** gold decorative chrome, no gradient hero, and no promotional treatment (§6 guardrails unchanged). Functional links there may use `brand.primary` (it passes contrast), but nothing on those screens may look like a casino promotion.
+
+### 1A.5 Focus Visibility on Dark
+
+`focus.ring` is now sky (`#7DD3FC`), deliberately distinct from the gold primary button and the bright-red danger button so the ring reads as a focus indicator, not as part of the control. The mechanics from §7 are unchanged: `2px solid var(--casino-color-focus-ring)` (the generated custom property for `color.focus.ring`) with a `2px` outline offset, never `outline: none` without replacement. Measured against every surface the outline can sit on: 11.87:1 (canvas), 9.27:1 (`surface.primary`), 8.01:1 (`surface.secondary`) — all far above the 3:1 non-text minimum. The `focus.ringOffset` token is now canvas-colored: it is the gap/halo color if a halo treatment is used, so the ring stays separated from the focused control sitting on a card. Keep the ring as a real `outline` (not box-shadow-only) so it survives forced-colors modes.
+
+### 1A.6 Skeleton Appearance on Dark
+
+Skeleton shapes sit on `surface.primary` cards: base fill `surface.secondary` (1.16:1 vs primary, decorative) pulsing to the `surface.tertiary` peak (1.45:1 vs primary). Visibility comes from that step plus motion; shapes remain `aria-hidden` inside an `aria-busy="true"` region. Under `prefers-reduced-motion: reduce` the pulse stops and the static `surface.secondary` fill remains (§7 motion rule unchanged).
+
+### 1A.7 Lobby Gradient & Game-Card Direction (Forward Guidance for `#29`)
+
+`#69` applies tokens only — it builds no hero gradient and no card decoration. When the lobby/game work (`#29`) lands, use this treatment, composed solely from existing tokens (no new gradient tokens, no image assets):
+
+- **Hero band:** behind the lobby `<h1>`, a `linear-gradient(135deg, surface.canvas, brand.subtle)` band. Both stops are verified under `text.primary` (17.61:1 and 14.12:1), and stops must stay within the canvas→`brand.subtle` band so text remains compliant anywhere on the gradient. This band is lobby-only — never on `/responsible-gambling` or `/self-exclusion` (§1A.4).
+- **Game card:** `surface.primary` + `border.subtle` + `radius.lg` + `elevation.sm` (invite unchanged). Decorative top rule: a ~3px `linear-gradient(90deg, brand.primary, brand.primaryHover)` strip as an `aria-hidden` pseudo-element — no text on the rule. Category eyebrow in `brand.primary` (§1A.2), game name as `<h2>`, status `Badge` exactly as §5.1 specifies.
+- **Hover/focus-within (only once a card itself becomes interactive in `#29`):** edge steps to `border.default` and lift to `elevation.md`. Phase 1 cards are not interactive containers; their `Button` carries its own boundary and focus ring.
+- `COMING_SOON` disabled buttons use the `disabled.*` tokens as today: told apart by background/border step down **and** their text label, measured honestly at 4.31:1 in `tokens.json` (WCAG inactive-component exemption — do not "fix" disabled text up to enabled-text contrast, which would make inactive controls look actionable).
+
+### 1A.8 Theme Mechanics & Deliberately Unchanged
+
+- **Required one-liner when applying v2.0.0:** set `color-scheme: dark` on `:root` so native date inputs, select popups, and scrollbars render dark instead of flashing light. This is a frontend CSS declaration referencing `meta.colorScheme` in `tokens.json`; it is not a token value swap.
+- **Future light toggle (follow-up, not this pass):** the semantic names are theme-neutral (`surface.canvas`, `text.primary`, …), so a later `[data-theme]` layer can supply a light palette under the same names without touching components. No toggle UI is designed or built in Phase 1.
+- **Deliberately unchanged:** spacing scale, radii, breakpoints, z-index, and motion durations (including `prefers-reduced-motion` → `motion.duration.reduced`); the §8 shared-primitive inventory and every token name it cites; and **all layout widths** — the centered column and the narrow 32rem–40rem reading/form containers stay as specified in §1.1/§5. Dark surfaces do not force a width change. The owner-flagged "everything capped narrow" concern (including the `40rem` main cap) is a **postponed layout-rework question for the sign-off gate**, not something this palette revision silently changes; if the owner wants wider lobby/wallet columns, that is a separate layout amendment after `#69`.
+- Owner-choice accent (the only open palette question): gold `brand.*` above is the recommended palette. One cheap values-only alternate is pre-computed for a "violet lounge" feel — `brand.primary #9D8FFF`, `primaryHover #B3A8FF`, `primaryActive #C6BDFF`, `subtle #211D42`, `subtleText #C6BDFF` (text-inverse on primary 7.36:1; primary-as-text on `surface.primary` 5.75:1; subtleText on subtle 9.19:1). Picking the alternate changes only those five `brand.*` values before freeze; every other token, pairing, and rule in this section stands. No other accent options are offered.
+
+### 1A.9 Token Mapping v1.0.0 → v2.0.0 (Frontend Values-Only Swap)
+
+**Semantic renames: none. Token additions/removals: none.** Every `color.*`, `typography.*`, `spacing.*`, `radius.*`, `elevation.*`, `zIndex.*`, `breakpoints.*`, and `motion.*` name from v1.0.0 exists in v2.0.0 with the same generated custom-property name (`--casino-color-…`, etc.), so `#69` applies the revision by regenerating/swapping values only. The sole additions are documentation fields (`meta.colorScheme`, `meta.theme`, `meta.decision`, and `ratio`/`result` on each `contrastPairings` entry), which no CSS generation consumes. Color and elevation values change as follows (typography, spacing, radius, z-index, breakpoints, and motion values are **identical** to v1.0.0):
+
+| Token | v1.0.0 (light) | v2.0.0 (dark) |
+| --- | --- | --- |
+| `color.surface.canvas` | `#F8FAFC` | `#070A12` |
+| `color.surface.primary` | `#FFFFFF` | `#18243D` |
+| `color.surface.secondary` | `#F1F5F9` | `#212F4B` |
+| `color.surface.tertiary` | `#E2E8F0` | `#2C3E61` |
+| `color.surface.overlay` | `rgba(15, 23, 42, 0.60)` | `rgba(2, 5, 10, 0.74)` |
+| `color.text.primary` | `#0F172A` | `#EEF2F8` |
+| `color.text.secondary` | `#475569` | `#A7B4C8` |
+| `color.text.muted` | `#526071` | `#8FA0B8` |
+| `color.text.inverse` | `#FFFFFF` | `#070A12` — **on-solid foreground now dark; see §1A.3** |
+| `color.border.subtle` | `#CBD5E1` | `#31435F` |
+| `color.border.default` | `#64748B` | `#6E809C` |
+| `color.border.strong` | `#334155` | `#93A5C0` |
+| `color.focus.ring` | `#1D4ED8` | `#7DD3FC` |
+| `color.focus.ringOffset` | `#FFFFFF` | `#070A12` |
+| `color.brand.primary` | `#1D4ED8` | `#E8B33D` |
+| `color.brand.primaryHover` | `#1E40AF` (darker) | `#F2C14E` (**lighter** on dark) |
+| `color.brand.primaryActive` | `#1E3A8A` (darker) | `#F7D07A` (**lighter** on dark) |
+| `color.brand.subtle` | `#EFF6FF` | `#2A2110` |
+| `color.brand.subtleText` | `#1E40AF` | `#F2C14E` |
+| `color.status.infoBg` / `infoBorder` / `infoText` | `#EFF6FF` / `#2563EB` / `#1E40AF` | `#12233D` / `#3E7BFA` / `#A8C8FF` |
+| `color.status.successBg` / `successBorder` / `successText` | `#ECFDF5` / `#047857` / `#065F46` | `#0E2A1E` / `#2FA97C` / `#6EE7B7` |
+| `color.status.warningBg` / `warningBorder` / `warningText` | `#FFFBEB` / `#B45309` / `#92400E` | `#2B1D08` / `#C77F1A` / `#FFC24D` |
+| `color.status.dangerBg` / `dangerBorder` / `dangerText` | `#FEF2F2` / `#B91C1C` / `#991B1B` | `#2C1114` / `#E05252` / `#FCA5A5` |
+| `color.status.dangerSolid` / `dangerSolidHover` | `#B91C1C` / `#991B1B` | `#F87171` / `#FCA5A5` (bright solids for the dark on-solid label) |
+| `color.status.neutralBg` / `neutralBorder` / `neutralText` | `#F1F5F9` / `#64748B` / `#334155` | `#212F4B` / `#6E809C` / `#C7D2E3` |
+| `color.disabled.bg` / `text` / `border` | `#E2E8F0` / `#64748B` / `#CBD5E1` | `#1E293E` / `#7C8DA6` / `#3A4A66` |
+| `elevation.sm/md/lg` | slate-alpha shadows on white | black-alpha shadows (`0.40–0.60` alpha) for dark surfaces; supplementary to borders (§1A.1) |
+
+Measured contrast for every pairing above is listed in `tokens.json` → `color.contrastPairings` (37 pairings, each with its computed `ratio`); §1A highlights the load-bearing ones. Frontend application checklist: regenerate the `--casino-*` custom properties from v2.0.0, set `color-scheme: dark` (§1A.8), and confirm no component assumed hover-darkens or a white `text.inverse` (§1A.3).
+
+---
 
 ### 1.1 Landmarks & Persistent Chrome
 - **Skip Link:** First focusable element on every route: `Skip to main content` (visually hidden until `:focus-visible`, jumps focus to `<main id="main-content" tabIndex={-1}>`).
@@ -263,11 +381,11 @@ All backend errors return `application/problem+json` (`type`, `title`, `status`,
 
 ## 7. WCAG 2.2 AA Accessibility Specification
 
-- **Color Contrast:** All text pairings >= `4.5:1`; large text (`>= 18pt` / `14pt` bold), input borders (`border.default`), and `:focus-visible` indicators (`focus.ring`) >= `3.0:1`. Verified mathematically in [`tokens.json`](tokens.json) (`color.contrastPairings`). Never rely on color alone to convey status (pair status colors with explicit text labels/icons).
+- **Color Contrast:** All text pairings >= `4.5:1`; large text (`>= 18pt` / `14pt` bold), input borders (`border.default`), and `:focus-visible` indicators (`focus.ring`) >= `3.0:1`. Verified mathematically in [`tokens.json`](tokens.json) (`color.contrastPairings`, 37 pairings each carrying its measured `ratio`). On the v2.0.0 dark palette the tightest normal-text pairing is `text.muted` on `surface.secondary` at 5.02:1, `border.default` measures 3.85:1 on `surface.primary`, and `focus.ring` measures 8.01:1–11.87:1 against the surfaces it sits on (§1A.5). Two pairings are documented exemptions, not passes: `disabled.text` on `disabled.bg` (4.31:1, WCAG inactive-component exemption) and `border.subtle` on canvas (1.98:1, decorative divider — never a component's sole boundary). Never rely on color alone to convey status (pair status colors with explicit text labels/icons).
 - **Touch & Pointer Targets:** Minimum `24x24` CSS px for all interactive controls (WCAG 2.2 AA 2.5.8); `44x44` CSS px minimum (`spacing.11`) for primary buttons, form inputs, navigation links, and mobile controls.
 - **Keyboard Navigation & Focus Visibility:**
   - Logical DOM tab order matching visual reading order (Skip link → Header nav → Main content → Footer).
-  - Every interactive element renders a visible `:focus-visible` outline: `2px solid var(--casino-focus-ring)` with `2px` offset (`--casino-focus-ring-offset`). Never set `outline: none` without an equivalent high-contrast replacement.
+  - Every interactive element renders a visible `:focus-visible` outline: `2px solid` in the `focus.ring` token color with a `2px` offset; the `focus.ringOffset` token (canvas-colored on dark) is the gap/halo color where a halo treatment is used. Never set `outline: none` without an equivalent high-contrast replacement. On dark, `focus.ring` is sky blue, distinct from both the gold primary and bright-red danger buttons (§1A.5).
   - Non-obscured focus: sticky header height matched with `scroll-margin-top: 4.5rem`.
 - **Modals (`Modal` primitive):**
   - `role="dialog"`, `aria-modal="true"`, `aria-labelledby` pointing to modal title, optional `aria-describedby`.
@@ -297,7 +415,7 @@ All feature screens must compose these 10 shared primitives (implemented in `src
 | `Button` | `primary`, `secondary`, `danger`, `ghost`; `loading`, `disabled` | `brand.primary`, `status.dangerSolid`, `disabled.*`, `radius.md`, min height `spacing.11` (`44px`) | Native `<button>`, `aria-busy` when loading, `disabled` prevents double-submit, `:focus-visible` ring. |
 | `Input` | `text`, `email`, `password` (with show/hide toggle), `date`, `decimal`; `label`, `hint`, `error` | `surface.primary`, `border.default`, `status.dangerBorder`, `radius.md`, min height `spacing.11` | Explicit `<label htmlFor>`, `aria-invalid`, `aria-describedby` linking hint & error. |
 | `Select` | `label`, `options`, `hint`, `error`, `disabled` | Same as `Input` | Native `<select>` with `<label htmlFor>`, `aria-invalid`, `aria-describedby`. |
-| `Modal` | `open`, `onClose`, `title`, `closeOnEscape`, `initialFocusRef` | `surface.primary`, `surface.overlay`, `radius.lg`, `elevation.lg`, `zIndex.modal` | `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, focus trap, `Escape` handling, focus restore. |
+| `Modal` | `open`, `onClose`, `title`, `closeOnEscape`, `initialFocusRef` | `surface.primary` + `border.strong` edge (dark modal edge; §1A.1), `surface.overlay` scrim, `radius.lg`, `elevation.lg`, `zIndex.modal` | `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, focus trap, `Escape` handling, focus restore. |
 | `Banner` | `info`, `success`, `warning`, `danger`; `politeness` (`polite` \| `assertive`) | `status.*Bg`, `status.*Border`, `status.*Text`, `radius.md` | Maps `polite` → `role="status"` (`aria-live="polite"`), `assertive` → `role="alert"`. |
 | `Badge` | `neutral`, `info`, `success`, `warning`, `danger` | `status.*Bg`, `status.*Text`, `radius.full`, `typography.scale.xs` | Always contains readable text (never color-only dot). |
 | `Card` | `elevated`, `outlined`, `subtle` | `surface.primary`, `border.subtle`, `radius.lg`, `elevation.sm`, `spacing.6` | Semantic `<section>` or `<article>` with heading where appropriate. |
@@ -318,4 +436,5 @@ Before `frontend-developer` starts Slice 1.4 implementation, the Code Owner veri
 - [ ] All 7 Phase 1 routes, access guards, and `AC-SITE-*`, `AC-REG-*`, `AC-LOG-*`, `AC-WAL-*`, `AC-SE-*`, `AC-NFR-1` journeys are covered in `casino/design/ui-spec.md`.
 - [ ] All 7 required UI states (`default`, `loading`/skeleton including `ADR-005` bootstrap, `empty`, inline `validation error`, `ProblemDetail` API errors, `permission-denied`, `disabled`) are specified per screen.
 - [ ] Responsible Gambling and Self-Exclusion guardrails (persistent `PLAY`/18+ notice, zero promotional chrome, irreversibility confirmation friction, no cancel/shorten affordance, immediate session-clear redirect) are approved.
-- [ ] `casino/design/tokens.json` semantic palette, typography, spacing, motion, and WCAG 2.2 AA contrast pairings are approved.
+- [ ] `casino/design/tokens.json` **v2.0.0 dark-first** semantic palette (§1A: gold brand vs the pre-computed violet alternate in §1A.8, the `text.inverse` on-solid flip and hover-lightens reversal in §1A.3, banner/focus/skeleton-on-dark treatments), typography, spacing, motion, and the measured WCAG 2.2 AA contrast pairings are approved. Frontend palette application (`#69`) waits for this sign-off.
+- [ ] Deferred layout question explicitly accepted as deferred: dark mode changes no layout widths (§1A.8) — the narrow-column/`40rem` cap rework remains a separate owner decision after `#69`, not a blocker for the palette swap.

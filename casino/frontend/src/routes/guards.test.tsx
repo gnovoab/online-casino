@@ -1,7 +1,11 @@
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiRequest } from "../api/client";
+import { App } from "../App";
+import { AuthProvider } from "../auth/AuthProvider";
 import { getStoredSession, setStoredSession } from "../auth/sessionStore";
+import { RouteErrorPage } from "../components/RouteFallbacks";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import { renderRouter } from "../test/renderRouter";
 
@@ -43,13 +47,10 @@ describe("route guards", () => {
 
     renderRouter("/");
 
-    expect(
-      screen.getByRole("heading", { level: 1, name: /online casino \(play money\)/i }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("status", { name: "Loading session" })).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(screen.getByRole("heading", { level: 1, name: /casino lobby/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading session");
     expect(screen.queryByRole("link", { name: "Log In" })).not.toBeInTheDocument();
 
     resolveRefresh(refreshUnauthorized());
@@ -68,10 +69,9 @@ describe("route guards", () => {
 
     renderRouter("/login");
 
-    expect(screen.getByRole("status", { name: "Loading account" })).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading session");
     expect(screen.queryByRole("heading", { name: "Sign In" })).not.toBeInTheDocument();
 
     resolveRefresh(refreshUnauthorized());
@@ -90,10 +90,9 @@ describe("route guards", () => {
 
     const { router } = renderRouter("/profile");
 
-    expect(screen.getByRole("status", { name: "Loading page" })).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading session");
     expect(screen.queryByRole("heading", { name: "Sign In" })).not.toBeInTheDocument();
 
     resolveRefresh(refreshUnauthorized());
@@ -128,6 +127,8 @@ describe("route guards", () => {
 
     expect(await screen.findByRole("heading", { level: 1, name: heading })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Log Out" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("href", "/wallet");
+    expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("href", "/profile");
   });
 
   it("redirects an authenticated session from /login to a validated returnTo", async () => {
@@ -145,9 +146,7 @@ describe("route guards", () => {
     const { router } = renderRouter("/login?returnTo=%2F%2Fevil.com");
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(
-      await screen.findByRole("heading", { name: /online casino \(play money\)/i }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /casino lobby/i })).toBeInTheDocument();
   });
 
   it("redirects an authenticated session away from /register to /", async () => {
@@ -156,9 +155,7 @@ describe("route guards", () => {
     const { router } = renderRouter("/register");
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(
-      await screen.findByRole("heading", { name: /online casino \(play money\)/i }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /casino lobby/i })).toBeInTheDocument();
   });
 
   it("renders the responsible gambling route for guests without promotional chrome", async () => {
@@ -173,7 +170,39 @@ describe("route guards", () => {
       "href",
       "https://www.gamstop.co.uk/",
     );
+    expect(screen.getByRole("link", { name: "GAMSTOP" })).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+    expect(screen.getByRole("link", { name: "BeGambleAware" })).toHaveAttribute(
+      "href",
+      "https://www.begambleaware.org/",
+    );
+    expect(screen.getByRole("link", { name: "BeGambleAware" })).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+    expect(screen.getByRole("link", { name: "GamCare" })).toHaveAttribute(
+      "href",
+      "https://www.gamcare.org.uk/",
+    );
+    expect(screen.getByRole("link", { name: "GamCare" })).toHaveAttribute(
+      "rel",
+      "noopener noreferrer",
+    );
+    expect(screen.queryByRole("link", { name: /set up self-exclusion/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("offers the self-exclusion link to authenticated players on the RG page", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    renderRouter("/responsible-gambling");
+
+    expect(await screen.findByRole("link", { name: /set up self-exclusion/i })).toHaveAttribute(
+      "href",
+      "/self-exclusion",
+    );
   });
 
   it.each(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"])(
@@ -221,6 +250,87 @@ describe("route guards", () => {
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
+    expect(screen.queryByRole("link", { name: /set up self-exclusion/i })).not.toBeInTheDocument();
     expect(getStoredSession()).toBeNull();
+  });
+
+  it("shows the session-expired banner when bounced from a protected route to login", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    const { router } = renderRouter("/wallet");
+
+    expect(
+      await screen.findByText("Your session has expired. Please sign in again."),
+    ).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/login");
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
+  it("shows the other-tab banner (not session-expired) after a cross-tab logout", async () => {
+    stubBroadcastChannel();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    const { router } = renderRouter("/wallet");
+    await screen.findByRole("heading", { level: 1, name: "Play-Money Wallet" });
+
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    await act(async () => {
+      sibling.postMessage({ type: "logged-out" });
+    });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(
+      await screen.findByText("You were signed out in another tab. Sign in again to continue."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(getStoredSession()).toBeNull();
+  });
+
+  it("renders a catch-all 404 inside the shell for unknown URLs", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    renderRouter("/definitely-not-a-page");
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Page not found" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /skip to main content/i })).toHaveAttribute(
+      "href",
+      "#main-content",
+    );
+    expect(screen.getByRole("link", { name: "Go to the lobby" })).toHaveAttribute("href", "/");
+  });
+
+  it("renders the shell errorElement with landmarks when a route crashes", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+    const crash = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    function ThrowingPage(): never {
+      throw new Error("boom");
+    }
+    const router = createMemoryRouter(
+      [
+        {
+          element: <App />,
+          errorElement: <RouteErrorPage />,
+          children: [{ path: "/", element: <ThrowingPage /> }],
+        },
+      ],
+      { initialEntries: ["/"] },
+    );
+    render(
+      <AuthProvider>
+        <RouterProvider router={router} />
+      </AuthProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Something went wrong" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /skip to main content/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to the lobby" })).toBeInTheDocument();
+    expect(crash).toHaveBeenCalled();
   });
 });

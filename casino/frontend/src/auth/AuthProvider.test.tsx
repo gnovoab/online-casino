@@ -32,7 +32,7 @@ describe("AuthProvider session lifecycle", () => {
     renderRouter("/");
 
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
     });
     expect(screen.queryByRole("link", { name: "Log In" })).not.toBeInTheDocument();
 
@@ -101,6 +101,22 @@ describe("AuthProvider session lifecycle", () => {
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
 
+  it("shows the signed-out confirmation on the lobby after explicit logout", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(refreshOkResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    renderRouter("/wallet");
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+
+    expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
   it("broadcasts a token-free logged-out event to sibling tabs on logout", async () => {
     stubBroadcastChannel();
     const sibling = new FakeBroadcastChannel("casino-auth");
@@ -112,7 +128,7 @@ describe("AuthProvider session lifecycle", () => {
 
     renderRouter("/");
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
     await waitFor(() => {
@@ -127,7 +143,7 @@ describe("AuthProvider session lifecycle", () => {
 
     renderRouter("/wallet");
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
     });
     const sibling = new FakeBroadcastChannel("casino-auth");
     act(() => {
@@ -156,7 +172,7 @@ describe("AuthProvider session lifecycle", () => {
 
     renderRouter("/");
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
     });
     const sibling = new FakeBroadcastChannel("casino-auth");
     act(() => {
@@ -164,7 +180,7 @@ describe("AuthProvider session lifecycle", () => {
       sibling.postMessage(null);
       sibling.postMessage("logged-out");
     });
-    expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+    expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
     expect(getStoredSession()?.accessToken).toBe("jwt-restored");
   });
 
@@ -184,7 +200,7 @@ describe("AuthProvider session lifecycle", () => {
     renderRouter("/", true);
 
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
