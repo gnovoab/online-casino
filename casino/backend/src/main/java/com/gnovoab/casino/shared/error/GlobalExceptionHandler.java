@@ -1,12 +1,16 @@
 package com.gnovoab.casino.shared.error;
 
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
+import jakarta.persistence.PersistenceException;
 import java.net.URI;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,6 +28,7 @@ public class GlobalExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
   private static final String ERROR_TYPE_PREFIX = "https://casino.gnovoab.com/errors/";
+  private static final String LOCK_NOT_AVAILABLE_SQL_STATE = "55P03";
 
   private final RefreshCookieSupport refreshCookieSupport;
 
@@ -51,6 +56,72 @@ public class GlobalExceptionHandler {
       builder.header(HttpHeaders.SET_COOKIE, refreshCookieSupport.clearRefreshCookie().toString());
     }
     return builder.body(problem);
+  }
+
+  /**
+   * PostgreSQL {@code lock_timeout} expiry surfaces from Spring Data {@code FOR UPDATE} queries as
+   * a {@link PessimisticLockingFailureException} (e.g. {@code CannotAcquireLockException}). Mapped
+   * to a retryable 503; only the exception class name is logged — never the SQL/message, which may
+   * embed query text.
+   */
+  @ExceptionHandler(PessimisticLockingFailureException.class)
+  public ResponseEntity<ProblemDetail> handleLockTimeout(PessimisticLockingFailureException ex) {
+    LOG.warn("Pessimistic lock wait timed out: {}", ex.getClass().getName());
+    return lockTimeoutResponse();
+  }
+
+  /**
+   * Raw {@code EntityManager} calls (e.g. {@code pg_advisory_xact_lock}) are not translated by
+   * Spring, so lock-timeout expiry surfaces as a {@link PersistenceException} whose cause chain
+   * holds SQLSTATE {@code 55P03}. Other persistence failures delegate to the generic 500 mapping.
+   */
+  @ExceptionHandler(PersistenceException.class)
+  public ResponseEntity<ProblemDetail> handlePersistenceException(PersistenceException ex) {
+    if (isLockNotAvailable(ex)) {
+      LOG.warn("Persistence lock wait timed out: {}", ex.getClass().getName());
+      return lockTimeoutResponse();
+    }
+    return handleUnexpectedException(ex);
+  }
+
+  /**
+   * Repository/JDBC paths translate some failures to {@link DataAccessException}; a {@code 55P03}
+   * anywhere in the cause chain maps to the same retryable 503, everything else to generic 500.
+   */
+  @ExceptionHandler(DataAccessException.class)
+  public ResponseEntity<ProblemDetail> handleDataAccessException(DataAccessException ex) {
+    if (isLockNotAvailable(ex)) {
+      LOG.warn("Data access lock wait timed out: {}", ex.getClass().getName());
+      return lockTimeoutResponse();
+    }
+    return handleUnexpectedException(ex);
+  }
+
+  private static ResponseEntity<ProblemDetail> lockTimeoutResponse() {
+    ProblemDetail problem =
+        buildProblemDetail(
+            HttpStatus.SERVICE_UNAVAILABLE,
+            "Service Unavailable",
+            "A concurrent operation is in progress. Please retry shortly.",
+            "SERVICE_UNAVAILABLE");
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(problem);
+  }
+
+  private static boolean isLockNotAvailable(Throwable ex) {
+    Throwable current = ex;
+    for (int depth = 0; current != null && depth < 20; depth++) {
+      if (current instanceof PessimisticLockingFailureException) {
+        return true;
+      }
+      if (current instanceof SQLException sqlEx
+          && LOCK_NOT_AVAILABLE_SQL_STATE.equals(sqlEx.getSQLState())) {
+        return true;
+      }
+      current = current.getCause();
+    }
+    return false;
   }
 
   @ExceptionHandler(MethodArgumentNotValidException.class)
