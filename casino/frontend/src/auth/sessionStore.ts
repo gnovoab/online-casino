@@ -19,9 +19,11 @@ export function getStoredSession(): Session | null {
  * never sent anywhere, never stored separately; malformed/opaque tokens yield null.
  */
 export function getSessionUsername(): string | null {
-  const payload = current?.accessToken.split(".")[1];
-  if (!payload) return null;
   try {
+    const token = current?.accessToken;
+    if (typeof token !== "string") return null;
+    const payload = token.split(".")[1];
+    if (!payload) return null;
     const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
     const claims = JSON.parse(atob(padded.replace(/-/g, "+").replace(/_/g, "/"))) as {
       username?: unknown;

@@ -2,7 +2,12 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import { renderRouter } from "../test/renderRouter";
-import { getExcluded, getStoredSession, setStoredSession } from "./sessionStore";
+import {
+  getExcluded,
+  getSessionUsername,
+  getStoredSession,
+  setStoredSession,
+} from "./sessionStore";
 
 describe("AuthProvider session lifecycle", () => {
   afterEach(() => {
@@ -140,6 +145,16 @@ describe("AuthProvider session lifecycle", () => {
 
     expect(await screen.findByText("lucky_player")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
+  });
+
+  it("returns null username (never throws) for a malformed stored token", () => {
+    setStoredSession({
+      accessToken: undefined as unknown as string,
+      expiresAt: Date.now() + 900_000,
+      lastLoginAt: null,
+    });
+    expect(() => getSessionUsername()).not.toThrow();
+    expect(getSessionUsername()).toBeNull();
   });
 
   it("omits the header username for an opaque token without a username claim", async () => {
