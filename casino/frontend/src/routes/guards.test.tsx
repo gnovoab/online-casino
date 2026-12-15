@@ -129,6 +129,16 @@ describe("route guards", () => {
     expect(screen.getByRole("button", { name: "Log Out" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("href", "/wallet");
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("href", "/profile");
+    if (path === "/wallet") {
+      expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("link", { name: "Profile" })).not.toHaveAttribute("aria-current");
+    } else if (path === "/profile") {
+      expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("link", { name: "Wallet" })).not.toHaveAttribute("aria-current");
+    } else {
+      expect(screen.getByRole("link", { name: "Wallet" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Profile" })).not.toHaveAttribute("aria-current");
+    }
   });
 
   it("redirects an authenticated session from /login to a validated returnTo", async () => {

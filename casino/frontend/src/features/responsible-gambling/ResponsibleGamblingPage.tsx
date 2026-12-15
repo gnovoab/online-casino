@@ -29,7 +29,7 @@ export function ResponsibleGamblingPage() {
           </span>
         ))}
       </p>
-      {session && (
+      {session && !excluded && (
         <p>
           Need a break? <Link to="/self-exclusion">Set up self-exclusion</Link>
         </p>
