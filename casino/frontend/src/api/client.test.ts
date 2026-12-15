@@ -369,6 +369,61 @@ describe("typed API client", () => {
     expect(getExcluded()).toBe(true);
   });
 
+  // Drain queued microtasks; a broken ordering gate would dispatch within them.
+  const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  it("dispatches login only after an in-flight refresh settles", async () => {
+    let resolveRefresh: (res: Response) => void = () => undefined;
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/v1/auth/refresh") return refreshResponse;
+      if (path === "/v1/auth/login") return Promise.resolve(tokenResponse("login-token"));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const refresh = refreshSession();
+    const login = loginPlayer({ identifier: "lucky_player", password: "StrongPass123!" });
+    await flushMicrotasks();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/v1/auth/refresh"]);
+
+    resolveRefresh(tokenResponse("fresh-token"));
+    await expect(refresh).resolves.toMatchObject({ accessToken: "fresh-token" });
+    await expect(login).resolves.toMatchObject({ accessToken: "login-token" });
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/v1/auth/refresh",
+      "/v1/auth/login",
+    ]);
+  });
+
+  it("still dispatches logout after an in-flight refresh fails", async () => {
+    let resolveRefresh: (res: Response) => void = () => undefined;
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const fetchMock = vi.fn((path: string) =>
+      path === "/v1/auth/refresh"
+        ? refreshResponse
+        : Promise.resolve(new Response(null, { status: 204 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const refresh = refreshSession().catch((e: unknown) => e);
+    const logout = logoutPlayer();
+    await flushMicrotasks();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/v1/auth/refresh"]);
+
+    resolveRefresh(json({ errorCode: "INVALID_REFRESH_TOKEN" }, 401));
+    expect(await refresh).toBeInstanceOf(ApiError);
+    await expect(logout).resolves.toBeUndefined();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/v1/auth/refresh",
+      "/v1/auth/logout",
+    ]);
+  });
+
   it("sends login credentials without a bearer token", async () => {
     setStoredSession(session("jwt-secret"));
     const fetchMock = vi.fn().mockResolvedValue(tokenResponse("login-token"));
