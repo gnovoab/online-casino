@@ -1,13 +1,16 @@
 import { StrictMode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { AuthProvider } from "./AuthProvider";
+import { setStoredSession } from "./sessionStore";
 
 describe("AuthProvider session lifecycle", () => {
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
+    setStoredSession(null);
   });
 
   it("restores session on mount via POST /v1/auth/refresh with X-Casino-Client: web and logs out", async () => {

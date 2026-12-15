@@ -1,25 +1,34 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { logoutPlayer, refreshSession } from "../api/client";
 import { AuthContext, type Session } from "./authContext";
+import { getStoredSession, setStoredSession, subscribeSession } from "./sessionStore";
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSessionState] = useState<Session | null>(null);
+  const session = useSyncExternalStore(subscribeSession, getStoredSession);
   const [loading, setLoading] = useState(true);
   const mutationEpochRef = useRef(0);
 
   const setSession = useCallback((next: Session) => {
     mutationEpochRef.current += 1;
-    setSessionState(next);
+    setStoredSession(next);
   }, []);
 
   const clearSession = useCallback(() => {
     mutationEpochRef.current += 1;
-    setSessionState(null);
+    setStoredSession(null);
   }, []);
 
   const logout = useCallback(async () => {
     mutationEpochRef.current += 1;
-    setSessionState(null);
+    setStoredSession(null);
     try {
       await logoutPlayer();
     } catch {
@@ -33,7 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refreshSession()
       .then((res) => {
         if (!active || mutationEpochRef.current !== bootEpoch) return;
-        setSessionState({
+        setStoredSession({
           accessToken: res.accessToken,
           expiresAt: Date.now() + res.expiresInSeconds * 1000,
           lastLoginAt: res.lastLoginAt ?? null,
