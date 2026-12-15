@@ -54,14 +54,37 @@ describe("Modal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
     expect(screen.getByRole("button", { name: "Safe action" })).toHaveFocus();
 
-    const dialog = screen.getByRole("dialog");
     const cancel = screen.getByRole("button", { name: "Cancel" });
     cancel.focus();
-    fireEvent.keyDown(dialog, { key: "Tab" });
+    fireEvent.keyDown(document, { key: "Tab" });
     expect(screen.getByRole("button", { name: "Safe action" })).toHaveFocus();
 
-    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(cancel).toHaveFocus();
+  });
+
+  it("wraps Tab from body focus (outside the dialog) to the first focusable", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+    (document.activeElement as HTMLElement).blur();
+    expect(document.body).toHaveFocus();
+
+    const notPrevented = fireEvent.keyDown(document, { key: "Tab" });
+
+    expect(notPrevented).toBe(false);
+    expect(screen.getByRole("button", { name: "Safe action" })).toHaveFocus();
+  });
+
+  it("wraps Shift+Tab from the dialog container to the last focusable", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+    screen.getByRole("dialog").focus();
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    const notPrevented = fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+
+    expect(notPrevented).toBe(false);
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
   it("closes on Escape by default and restores focus to the opener", () => {
