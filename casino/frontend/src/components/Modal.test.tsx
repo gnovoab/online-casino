@@ -127,6 +127,90 @@ describe("Modal", () => {
     expect(screen.getByRole("button", { name: "Inside action" })).toHaveFocus();
   });
 
+  it("keeps focus and suppresses Escape after closeOnEscape toggles false while open (H1)", () => {
+    function ToggleHarness({ allowEscape }: { allowEscape: boolean }) {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open dialog
+          </button>
+          <Modal
+            open={open}
+            onClose={() => setOpen(false)}
+            title="ConfirmSelfExclusion"
+            closeOnEscape={allowEscape}
+          >
+            <button type="button">Safe action</button>
+            <button type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </Modal>
+        </>
+      );
+    }
+    const { rerender } = render(<ToggleHarness allowEscape />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    expect(cancel).toHaveFocus();
+
+    rerender(<ToggleHarness allowEscape={false} />);
+
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(cancel).toHaveFocus();
+  });
+
+  it("does not park focus on the opener when closeOnEscape toggles with the preferred target disabled (H1)", () => {
+    function DisabledPreferredHarness({
+      allowEscape,
+      safeDisabled,
+    }: {
+      allowEscape: boolean;
+      safeDisabled: boolean;
+    }) {
+      const [open, setOpen] = useState(false);
+      const safeRef = useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open dialog
+          </button>
+          <Modal
+            open={open}
+            onClose={() => setOpen(false)}
+            title="ConfirmSelfExclusion"
+            closeOnEscape={allowEscape}
+            initialFocusRef={safeRef}
+          >
+            <button type="button" ref={safeRef} disabled={safeDisabled}>
+              Safe action
+            </button>
+            <button type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </Modal>
+        </>
+      );
+    }
+    const openerName = "Open dialog";
+    const { rerender } = render(<DisabledPreferredHarness allowEscape safeDisabled={false} />);
+    fireEvent.click(screen.getByRole("button", { name: openerName }));
+    expect(screen.getByRole("button", { name: "Safe action" })).toHaveFocus();
+
+    rerender(<DisabledPreferredHarness allowEscape={false} safeDisabled />);
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: openerName })).not.toHaveFocus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(screen.getByRole("dialog")).toContainElement(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
   it("does not close on Escape when closeOnEscape is false", () => {
     render(<Harness closeOnEscape={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));

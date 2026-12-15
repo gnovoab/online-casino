@@ -24,8 +24,12 @@ export function Modal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
+  const closeOnEscapeRef = useRef(closeOnEscape);
+  const initialFocusRefRef = useRef(initialFocusRef);
   useEffect(() => {
     onCloseRef.current = onClose;
+    closeOnEscapeRef.current = closeOnEscape;
+    initialFocusRefRef.current = initialFocusRef;
   });
 
   useEffect(() => {
@@ -34,7 +38,7 @@ export function Modal({
     if (!dialog) return;
     const dialogEl: HTMLDivElement = dialog;
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    const preferred = initialFocusRef?.current;
+    const preferred = initialFocusRefRef.current?.current;
     const initial =
       (preferred && dialogEl.contains(preferred) ? preferred : null) ??
       dialogEl.querySelector<HTMLElement>(FOCUSABLE) ??
@@ -43,7 +47,7 @@ export function Modal({
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        if (closeOnEscape) onCloseRef.current();
+        if (closeOnEscapeRef.current) onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -72,7 +76,7 @@ export function Modal({
         previouslyFocused.focus();
       }
     };
-  }, [open, closeOnEscape, initialFocusRef]);
+  }, [open]);
 
   if (!open) return null;
 
