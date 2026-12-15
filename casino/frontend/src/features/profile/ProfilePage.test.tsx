@@ -81,6 +81,14 @@ describe("ProfilePage", () => {
     );
   });
 
+  it("tones the status badge danger for SELF_EXCLUDED profiles", async () => {
+    stubFetch(() => Promise.resolve(json({ ...PROFILE, status: "SELF_EXCLUDED" })));
+
+    renderRouter("/profile");
+
+    expect(await screen.findByText("SELF_EXCLUDED")).toHaveClass("badge-danger");
+  });
+
   it("shows First sign-in when the session has no lastLoginAt", async () => {
     stubFetch(() => Promise.resolve(json(PROFILE)), null);
 

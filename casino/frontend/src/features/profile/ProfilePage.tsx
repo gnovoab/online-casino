@@ -7,8 +7,15 @@ import { Button } from "../../components/Button";
 import { Skeleton } from "../../components/Skeleton";
 
 function formatDate(iso: string): string {
-  return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" }).format(new Date(iso));
+  return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" }).format(
+    new Date(iso),
+  );
 }
+
+const STATUS_BADGE_CLASS: Record<PlayerProfileResponse["status"], string> = {
+  ACTIVE: "badge badge-success",
+  SELF_EXCLUDED: "badge badge-danger",
+};
 
 export function ProfilePage() {
   const { session } = useAuth();
@@ -76,7 +83,7 @@ export function ProfilePage() {
           </dd>
           <dt>Account Status</dt>
           <dd>
-            <span className="badge badge-success">{profile.status}</span>
+            <span className={STATUS_BADGE_CLASS[profile.status]}>{profile.status}</span>
           </dd>
           <dt>Member Since</dt>
           <dd>{formatDate(profile.createdAt)}</dd>

@@ -222,16 +222,6 @@ fieldset {
   border-color: var(--casino-color-status-success-border);
   color: var(--casino-color-status-success-text);
 }
-.badge-info {
-  background: var(--casino-color-status-info-bg);
-  border-color: var(--casino-color-status-info-border);
-  color: var(--casino-color-status-info-text);
-}
-.badge-warning {
-  background: var(--casino-color-status-warning-bg);
-  border-color: var(--casino-color-status-warning-border);
-  color: var(--casino-color-status-warning-text);
-}
 .badge-danger {
   background: var(--casino-color-status-danger-bg);
   border-color: var(--casino-color-status-danger-border);
