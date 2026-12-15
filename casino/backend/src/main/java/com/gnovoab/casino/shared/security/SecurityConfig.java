@@ -12,6 +12,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.PathContainer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -23,6 +24,9 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
+import org.springframework.web.util.ServletRequestPathUtils;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 @Configuration
 public class SecurityConfig {
@@ -44,6 +48,15 @@ public class SecurityConfig {
           HttpHeaders.RETRY_AFTER);
 
   private static final String EXPOSED_CORS_HEADERS_VALUE = String.join(", ", EXPOSED_CORS_HEADERS);
+
+  private static final List<PathPattern> API_DOCS_PATTERNS =
+      List.of(
+          PathPatternParser.defaultInstance.parse("/v3/api-docs"),
+          PathPatternParser.defaultInstance.parse("/v3/api-docs/**"),
+          PathPatternParser.defaultInstance.parse("/v3/api-docs.yaml"),
+          PathPatternParser.defaultInstance.parse("/swagger-ui"),
+          PathPatternParser.defaultInstance.parse("/swagger-ui/**"),
+          PathPatternParser.defaultInstance.parse("/swagger-ui.html"));
 
   /**
    * Emits {@code Vary: Origin} on short-circuit filter responses (429 / 403) and attaches CORS
@@ -95,9 +108,7 @@ public class SecurityConfig {
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .exceptionHandling(ex ->
             ex.authenticationEntryPoint((request, response, authException) -> {
-              String uri = request.getRequestURI();
-              if (uri != null
-                  && (uri.startsWith("/v3/api-docs") || uri.startsWith("/swagger-ui"))) {
+              if (isApiDocsPath(request)) {
                 response.setStatus(HttpStatus.FORBIDDEN.value());
                 return;
               }
@@ -145,5 +156,19 @@ public class SecurityConfig {
         .addFilterBefore(cookieAuthCsrfFilter, CorsFilter.class)
         .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
         .build();
+  }
+
+  /**
+   * Matches decoded application paths (SEC-1) instead of raw {@code getRequestURI()}, so
+   * percent-encoded API-docs paths cannot be classified inconsistently with the security matchers.
+   */
+  private static boolean isApiDocsPath(HttpServletRequest request) {
+    PathContainer path;
+    try {
+      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
+    } catch (IllegalArgumentException ex) {
+      return false;
+    }
+    return API_DOCS_PATTERNS.stream().anyMatch(pattern -> pattern.matches(path));
   }
 }
