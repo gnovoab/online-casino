@@ -117,6 +117,42 @@ describe("AuthProvider session lifecycle", () => {
     expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
   });
 
+  const jwtWithUsername = (username: string) => {
+    const b64url = (s: string) =>
+      btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `${b64url(JSON.stringify({ alg: "RS256" }))}.${b64url(JSON.stringify({ username }))}.sig`;
+  };
+
+  it("shows the username from the access token claim in the header", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          accessToken: jwtWithUsername("lucky_player"),
+          tokenType: "Bearer",
+          expiresInSeconds: 900,
+          lastLoginAt: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    renderRouter("/");
+
+    expect(await screen.findByText("lucky_player")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
+  });
+
+  it("omits the header username for an opaque token without a username claim", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(refreshOkResponse());
+
+    renderRouter("/");
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
+    });
+    expect(screen.queryByText("lucky_player")).not.toBeInTheDocument();
+  });
+
   it("broadcasts a token-free logged-out event to sibling tabs on logout", async () => {
     stubBroadcastChannel();
     const sibling = new FakeBroadcastChannel("casino-auth");
