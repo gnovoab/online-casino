@@ -1,3 +1,4 @@
+import { broadcastAuthEvent } from "../auth/authSessionChannel";
 import {
   getAuthGeneration,
   getStoredSession,
@@ -83,10 +84,21 @@ async function awaitInFlightRefresh(): Promise<void> {
 
 export function refreshSession(): Promise<AuthTokenResponse> {
   if (!inFlightRefresh) {
-    inFlightRefresh = apiRequest<AuthTokenResponse>("POST", "/v1/auth/refresh", {
-      headers: CLIENT_HEADERS,
-      auth: false,
-    }).finally(() => {
+    const run = () =>
+      apiRequest<AuthTokenResponse>("POST", "/v1/auth/refresh", {
+        headers: CLIENT_HEADERS,
+        auth: false,
+      });
+    // Cross-tab serialization (ADR-005): only one tab presents the rotating refresh
+    // cookie at a time; a waiting tab runs afterwards with the fresh cookie instead
+    // of replaying the revoked one and tripping reuse revocation.
+    const locked =
+      typeof navigator !== "undefined" && "locks" in navigator
+        ? navigator.locks
+            .request<Promise<AuthTokenResponse>>("casino-auth-refresh", run)
+            .then((res) => res)
+        : run();
+    inFlightRefresh = locked.finally(() => {
       inFlightRefresh = null;
     });
   }
@@ -148,7 +160,10 @@ export async function apiRequest<TResponse>(
   if (res.status === 204) return undefined as TResponse;
   if (res.ok) return (await res.json()) as TResponse;
   const error = await toApiError(res);
-  if (error.status === 403 && EXCLUDED_CODES.has(error.errorCode)) setStoredSession(null);
+  if (error.status === 403 && EXCLUDED_CODES.has(error.errorCode)) {
+    wipeSession(true);
+    broadcastAuthEvent("self-excluded");
+  }
   throw error;
 }
 

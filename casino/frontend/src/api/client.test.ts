@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import {
+  getExcluded,
   getStoredSession,
   replaceStoredSession,
   setStoredSession,
@@ -38,6 +40,7 @@ describe("typed API client", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    FakeBroadcastChannel.reset();
     setStoredSession(null);
   });
 
@@ -314,6 +317,56 @@ describe("typed API client", () => {
     const [logoutPath, logoutInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(logoutPath).toBe("/v1/auth/logout");
     expect((logoutInit.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  it("presents the refresh cookie only after navigator.locks grants the lock", async () => {
+    const requestedNames: string[] = [];
+    let releaseLock: (() => void) | undefined;
+    const locksRequest = vi.fn(
+      (name: string, callback: () => Promise<unknown>) =>
+        new Promise<unknown>((resolve, reject) => {
+          requestedNames.push(name);
+          releaseLock = () => {
+            callback().then(resolve, reject);
+          };
+        }),
+    );
+    vi.stubGlobal("navigator", { locks: { request: locksRequest } });
+    const fetchMock = vi.fn(() => Promise.resolve(tokenResponse("locked-token")));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = refreshSession();
+    expect(refreshSession()).toBe(pending);
+    expect(requestedNames).toEqual(["casino-auth-refresh"]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    releaseLock?.();
+    await expect(pending).resolves.toMatchObject({ accessToken: "locked-token" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const second = refreshSession();
+    expect(requestedNames).toEqual(["casino-auth-refresh", "casino-auth-refresh"]);
+    releaseLock?.();
+    await expect(second).resolves.toMatchObject({ accessToken: "locked-token" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("broadcasts a token-free self-excluded event to sibling tabs on 403 exclusion", async () => {
+    stubBroadcastChannel();
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    const received: unknown[] = [];
+    sibling.addEventListener("message", (event) => received.push(event.data));
+
+    setStoredSession(session("jwt-1"));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ errorCode: "SELF_EXCLUDED" }, 403)));
+
+    await expect(apiRequest("GET", "/v1/wallets/me")).rejects.toMatchObject({
+      status: 403,
+      errorCode: "SELF_EXCLUDED",
+    });
+    expect(received).toEqual([{ type: "self-excluded" }]);
+    expect(getStoredSession()).toBeNull();
+    expect(getExcluded()).toBe(true);
   });
 
   it("sends login credentials without a bearer token", async () => {

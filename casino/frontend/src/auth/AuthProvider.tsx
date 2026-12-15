@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { logoutPlayer, refreshSession } from "../api/client";
+import { broadcastAuthEvent, subscribeAuthEvents } from "./authSessionChannel";
 import { AuthContext, type Session } from "./authContext";
 import {
   getAuthGeneration,
@@ -33,12 +34,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     wipeSession(false);
+    broadcastAuthEvent("logged-out");
     try {
       await logoutPlayer();
     } catch {
       /* local in-memory session is already cleared */
     }
   }, []);
+
+  // Sibling-tab lifecycle events (ADR-005): token-free signals only; the refresh
+  // cookie is already gone server-side, so this tab just drops its in-memory token.
+  useEffect(
+    () =>
+      subscribeAuthEvents((type) => {
+        wipeSession(type === "self-excluded");
+      }),
+    [],
+  );
 
   useEffect(() => {
     let active = true;
