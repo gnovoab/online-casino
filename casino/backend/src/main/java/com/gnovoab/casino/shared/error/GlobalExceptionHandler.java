@@ -1,12 +1,17 @@
 package com.gnovoab.casino.shared.error;
 
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
+import jakarta.persistence.PersistenceException;
 import java.net.URI;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,6 +29,9 @@ public class GlobalExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
   private static final String ERROR_TYPE_PREFIX = "https://casino.gnovoab.com/errors/";
+  // Retryable lock-failure SQLSTATEs: 55P03 (lock_not_available, PostgreSQL lock_timeout expiry)
+  // and 40P01 (deadlock_detected). Both map uniformly to 503 per board #41 (B1).
+  private static final Set<String> RETRYABLE_LOCK_SQL_STATES = Set.of("55P03", "40P01");
 
   private final RefreshCookieSupport refreshCookieSupport;
 
@@ -51,6 +59,84 @@ public class GlobalExceptionHandler {
       builder.header(HttpHeaders.SET_COOKIE, refreshCookieSupport.clearRefreshCookie().toString());
     }
     return builder.body(problem);
+  }
+
+  /**
+   * Retryable lock failures from Spring Data {@code FOR UPDATE} queries surface as {@link
+   * PessimisticLockingFailureException} subtypes: {@code CannotAcquireLockException} (SQLSTATE
+   * {@code 55P03}, PostgreSQL {@code lock_timeout} expiry) and {@code
+   * DeadlockLoserDataAccessException} (SQLSTATE {@code 40P01}). Board #41 maps the supertype to
+   * 503, so both are uniformly retryable-503. Only the exception class name is logged here — never
+   * the SQL/message, which may embed query text.
+   */
+  @ExceptionHandler(PessimisticLockingFailureException.class)
+  public ResponseEntity<ProblemDetail> handleLockTimeout(PessimisticLockingFailureException ex) {
+    LOG.warn("Pessimistic lock failure (retryable): {}", ex.getClass().getName());
+    return lockTimeoutResponse();
+  }
+
+  /**
+   * Raw {@code EntityManager} calls (e.g. {@code pg_advisory_xact_lock}) are not translated by
+   * Spring, so lock failures surface as a {@link PersistenceException} whose cause chain holds a
+   * retryable SQLSTATE ({@code 55P03} lock timeout or {@code 40P01} deadlock). Other persistence
+   * failures delegate to the generic 500 mapping, which logs the full stack server-side
+   * (pre-existing {@code handleUnexpectedException} behavior); only the 503 branch here logs
+   * class-name only. The response body never carries SQL or stack details either way.
+   */
+  @ExceptionHandler(PersistenceException.class)
+  public ResponseEntity<ProblemDetail> handlePersistenceException(PersistenceException ex) {
+    if (isRetryableLockFailure(ex)) {
+      LOG.warn("Persistence lock failure (retryable): {}", ex.getClass().getName());
+      return lockTimeoutResponse();
+    }
+    return handleUnexpectedException(ex);
+  }
+
+  /**
+   * Repository/JDBC paths translate some failures to {@link DataAccessException}; a retryable lock
+   * SQLSTATE ({@code 55P03}/{@code 40P01}) or a nested {@link PessimisticLockingFailureException}
+   * anywhere in the cause chain maps to the same retryable 503 (class-name-only log), everything
+   * else delegates to the generic 500 mapping (full stack logged server-side by the pre-existing
+   * generic handler; leak-free body).
+   */
+  @ExceptionHandler(DataAccessException.class)
+  public ResponseEntity<ProblemDetail> handleDataAccessException(DataAccessException ex) {
+    if (isRetryableLockFailure(ex)) {
+      LOG.warn("Data access lock failure (retryable): {}", ex.getClass().getName());
+      return lockTimeoutResponse();
+    }
+    return handleUnexpectedException(ex);
+  }
+
+  private static ResponseEntity<ProblemDetail> lockTimeoutResponse() {
+    ProblemDetail problem =
+        buildProblemDetail(
+            HttpStatus.SERVICE_UNAVAILABLE,
+            "Service Unavailable",
+            "A concurrent operation is in progress. Please retry shortly.",
+            "SERVICE_UNAVAILABLE");
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(problem);
+  }
+
+  private static boolean isRetryableLockFailure(Throwable ex) {
+    Throwable current = ex;
+    for (int depth = 0; current != null && depth < 20; depth++) {
+      if (current instanceof PessimisticLockingFailureException) {
+        return true;
+      }
+      if (current instanceof SQLException sqlEx) {
+        // SQLState may legally be null (e.g. new SQLException("boom")); the immutable set
+        // throws NPE on contains(null), which must never escape this handler (B2).
+        String sqlState = sqlEx.getSQLState();
+        if (sqlState != null && RETRYABLE_LOCK_SQL_STATES.contains(sqlState)) {
+          return true;
+        }
+      }
+      current = current.getCause();
+    }
+    return false;
   }
 
   @ExceptionHandler(MethodArgumentNotValidException.class)
