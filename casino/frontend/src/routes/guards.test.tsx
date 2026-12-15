@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider, type RouteObject } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiRequest } from "../api/client";
@@ -272,6 +272,39 @@ describe("route guards", () => {
       await screen.findByText("Your session has expired. Please sign in again."),
     ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/login");
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
+  it("replaces the expired banner with the problem banner after a failed login", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) =>
+        path === "/v1/auth/refresh"
+          ? Promise.resolve(refreshUnauthorized())
+          : Promise.resolve(
+              new Response(JSON.stringify({ errorCode: "INVALID_CREDENTIALS" }), {
+                status: 401,
+                headers: { "Content-Type": "application/json" },
+              }),
+            ),
+      ),
+    );
+
+    renderRouter("/wallet");
+    expect(
+      await screen.findByText("Your session has expired. Please sign in again."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Email or username"), {
+      target: { value: "lucky_player" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "WrongPass123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+
+    expect(await screen.findByText("Invalid email/username or password.")).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
   });
 

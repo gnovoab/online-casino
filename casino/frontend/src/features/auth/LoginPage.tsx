@@ -21,6 +21,9 @@ export function LoginPage() {
   const [values, setValues] = useState<LoginRequest>({ identifier: "", password: "" });
   const [errors, setErrors] = useState<Errors>({});
   const [pending, setPending] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(
+    () => (location.state as { sessionExpired?: boolean } | null)?.sessionExpired ?? false,
+  );
   const inFlight = useRef(false);
   const problem = useAuthProblem("login");
   const { summaryRef, focusErrors } = useErrorFocus();
@@ -32,6 +35,7 @@ export function LoginPage() {
     if (inFlight.current || problem.cooling) return;
     problem.clear();
     clearNotice();
+    setSessionExpired(false);
     const found = validateLogin(values);
     setErrors(found);
     if (Object.keys(found).length > 0) return focusErrors(Object.keys(found));
@@ -60,19 +64,22 @@ export function LoginPage() {
   const navState = location.state as { registered?: boolean; sessionExpired?: boolean } | null;
   const registered = navState?.registered;
 
+  const showSessionBanner = !problem.view && (notice !== null || sessionExpired);
+
   return (
     <section className="card card-narrow" aria-labelledby="login-title">
       <h1 id="login-title">Sign In</h1>
-      {registered && (
+      {registered && !showSessionBanner && !problem.view && (
         <Banner tone="success">Account created. Sign in to start playing with play-money.</Banner>
       )}
-      {notice === "signed-out-other-tab" ? (
-        <Banner tone="info">You were signed out in another tab. Sign in again to continue.</Banner>
-      ) : (
-        navState?.sessionExpired && (
+      {showSessionBanner &&
+        (notice === "signed-out-other-tab" ? (
+          <Banner tone="info">
+            You were signed out in another tab. Sign in again to continue.
+          </Banner>
+        ) : (
           <Banner tone="info">Your session has expired. Please sign in again.</Banner>
-        )
-      )}
+        ))}
       {problem.view && <ProblemBanner view={problem.view} />}
       {Object.keys(errors).length > 1 && (
         <ErrorSummary ref={summaryRef} errors={errors} labels={LABELS} />
