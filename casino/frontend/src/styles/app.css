@@ -231,6 +231,23 @@ fieldset {
   border-color: var(--casino-color-status-danger-border);
   color: var(--casino-color-status-danger-text);
 }
+.stack {
+  display: grid;
+  gap: var(--casino-spacing-6);
+}
+.profile-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--casino-spacing-3) var(--casino-spacing-4);
+  margin: 0;
+}
+.profile-details dt {
+  font-weight: 600;
+}
+.profile-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .hint {
   margin: var(--casino-spacing-1) 0 0;
   font-size: var(--casino-text-sm);
