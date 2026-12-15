@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/authContext";
 import { Button } from "./Button";
 import { Skeleton } from "./Skeleton";
@@ -32,20 +32,21 @@ export function Shell({ children }: { children: ReactNode }) {
         <Link to="/">Online Casino</Link>
         <span className="badge">PLAY-MONEY ONLY · 18+</span>
         <nav aria-label="Primary">
-          <Link to="/">Lobby</Link>
-          <Link to="/responsible-gambling">Responsible Gambling</Link>
+          <NavLink to="/" end>
+            Lobby
+          </NavLink>
+          <NavLink to="/responsible-gambling">Responsible Gambling</NavLink>
           {loading && <Skeleton label="Loading session" />}
           {!loading && !session && (
             <>
-              <Link to="/login">Log In</Link>
-              <Link to="/register">Register</Link>
+              <NavLink to="/login">Log In</NavLink>
+              <NavLink to="/register">Register</NavLink>
             </>
           )}
           {!loading && session && (
             <>
-              <span className="badge" role="status">
-                Signed in
-              </span>
+              <NavLink to="/wallet">Wallet</NavLink>
+              <NavLink to="/profile">Profile</NavLink>
               <Button type="button" variant="secondary" loading={loggingOut} onClick={handleLogout}>
                 Log Out
               </Button>

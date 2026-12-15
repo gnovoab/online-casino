@@ -28,5 +28,8 @@ describe("App shell", () => {
     expect(screen.getByRole("contentinfo")).toHaveTextContent(/no monetary value/i);
     expect(await screen.findByRole("link", { name: "Log In" })).toHaveAttribute("href", "/login");
     expect(screen.getByRole("link", { name: "Register" })).toHaveAttribute("href", "/register");
+    expect(screen.queryByRole("link", { name: "Wallet" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Profile" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Lobby" })).toHaveAttribute("aria-current", "page");
   });
 });
