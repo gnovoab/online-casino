@@ -84,7 +84,9 @@ export function Modal({
       node = node.parentElement
     ) {
       for (const sibling of node.parentElement.children) {
-        if (sibling !== node && sibling instanceof HTMLElement) {
+        // Track only elements this modal inerted, so cleanup preserves any
+        // pre-existing inert (mirrors the overflow save/restore discipline).
+        if (sibling !== node && sibling instanceof HTMLElement && !sibling.hasAttribute("inert")) {
           sibling.setAttribute("inert", "");
           inerted.push(sibling);
         }
