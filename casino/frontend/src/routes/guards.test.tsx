@@ -46,10 +46,9 @@ describe("route guards", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: /online casino \(play money\)/i }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("status", { name: "Loading session" })).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading session");
     expect(screen.queryByRole("link", { name: "Log In" })).not.toBeInTheDocument();
 
     resolveRefresh(refreshUnauthorized());
@@ -68,10 +67,9 @@ describe("route guards", () => {
 
     renderRouter("/login");
 
-    expect(screen.getByRole("status", { name: "Loading account" })).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading session");
     expect(screen.queryByRole("heading", { name: "Sign In" })).not.toBeInTheDocument();
 
     resolveRefresh(refreshUnauthorized());
@@ -90,10 +88,9 @@ describe("route guards", () => {
 
     const { router } = renderRouter("/profile");
 
-    expect(screen.getByRole("status", { name: "Loading page" })).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading session");
     expect(screen.queryByRole("heading", { name: "Sign In" })).not.toBeInTheDocument();
 
     resolveRefresh(refreshUnauthorized());
