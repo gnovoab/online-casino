@@ -98,17 +98,23 @@ export function SelfExclusionPage() {
     } catch (err) {
       const apiError = err instanceof ApiError ? err : new ApiError(0, "NETWORK_ERROR");
       setModalOpen(false);
-      if (apiError.status === 401) {
+      if (apiError.status === 401 && apiError.errorCode === "INVALID_CREDENTIALS") {
         setErrors({
           currentPassword: "Current password is incorrect. Your account remains active.",
         });
         focusErrors(["currentPassword"]);
-      } else if (apiError.status === 400) {
+      } else if (apiError.status === 400 && apiError.fieldErrors.length > 0) {
         const server: Errors = Object.fromEntries(
           apiError.fieldErrors.map((f) => [f.field, f.message]),
         );
         setErrors(server);
         focusErrors(Object.keys(server));
+      } else if (apiError.status === 401) {
+        // Non-credential 401 (e.g. TOKEN_EXPIRED): not a wrong-password signal;
+        // surface the generic unavailable path and leave the session to the client.
+        setUnavailable(true);
+      } else if (apiError.status === 400) {
+        setUnavailable(true);
       } else if (apiError.status === 429) {
         setCooldown(apiError.retryAfterSeconds ?? 60);
       } else if (apiError.status !== 403) {
