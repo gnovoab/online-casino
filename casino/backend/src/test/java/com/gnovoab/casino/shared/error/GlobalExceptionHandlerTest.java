@@ -144,6 +144,29 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  @DisplayName(
+      "B2: PersistenceException wrapping SQLException with null SQLState delegates to 500 without throwing")
+  void persistenceExceptionWithNullSqlStateDelegatesTo500() {
+    PersistenceException ex = new PersistenceException(SECRET_SQL, new SQLException(SECRET_SQL));
+
+    ResponseEntity<ProblemDetail> response = handler.handlePersistenceException(ex);
+
+    assertInternalError500(response);
+  }
+
+  @Test
+  @DisplayName(
+      "B2: DataAccessException wrapping SQLException with null SQLState delegates to 500 without throwing")
+  void dataAccessExceptionWithNullSqlStateDelegatesTo500() {
+    DataAccessResourceFailureException ex =
+        new DataAccessResourceFailureException(SECRET_SQL, new SQLException(SECRET_SQL));
+
+    ResponseEntity<ProblemDetail> response = handler.handleDataAccessException(ex);
+
+    assertInternalError500(response);
+  }
+
+  @Test
   @DisplayName("Unrelated runtime exception still maps to generic 500 INTERNAL_ERROR")
   void unexpectedExceptionMapsTo500() {
     ResponseEntity<ProblemDetail> response =

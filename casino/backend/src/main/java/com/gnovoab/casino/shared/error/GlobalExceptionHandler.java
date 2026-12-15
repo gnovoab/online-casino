@@ -126,9 +126,13 @@ public class GlobalExceptionHandler {
       if (current instanceof PessimisticLockingFailureException) {
         return true;
       }
-      if (current instanceof SQLException sqlEx
-          && RETRYABLE_LOCK_SQL_STATES.contains(sqlEx.getSQLState())) {
-        return true;
+      if (current instanceof SQLException sqlEx) {
+        // SQLState may legally be null (e.g. new SQLException("boom")); the immutable set
+        // throws NPE on contains(null), which must never escape this handler (B2).
+        String sqlState = sqlEx.getSQLState();
+        if (sqlState != null && RETRYABLE_LOCK_SQL_STATES.contains(sqlState)) {
+          return true;
+        }
       }
       current = current.getCause();
     }
