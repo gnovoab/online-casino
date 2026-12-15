@@ -55,8 +55,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       subscribeAuthEvents((type) => {
+        const hadSession = getStoredSession() !== null;
         wipeSession(type === "self-excluded");
-        setNotice(type === "self-excluded" ? null : "signed-out-other-tab");
+        setNotice(hadSession && type !== "self-excluded" ? "signed-out-other-tab" : null);
       }),
     [],
   );

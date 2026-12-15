@@ -286,6 +286,23 @@ describe("route guards", () => {
     expect(getStoredSession()).toBeNull();
   });
 
+  it("shows no other-tab banner in a tab that never held a session", async () => {
+    stubBroadcastChannel();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    const { router } = renderRouter("/");
+    await screen.findByRole("link", { name: "Log In" });
+
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    await act(async () => {
+      sibling.postMessage({ type: "logged-out" });
+      await router.navigate("/login");
+    });
+
+    expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
   it("renders a catch-all 404 inside the shell for unknown URLs", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
 
