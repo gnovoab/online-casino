@@ -149,6 +149,7 @@ class JwtAuthenticationFilterTest {
     assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     assertThat(response.getContentAsString())
         .contains("\"status\":503")
+        .contains("\"detail\":\"Account status could not be verified. Please retry shortly.\"")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
         .doesNotContain("secret-host");
     assertThat(response.getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
@@ -217,6 +218,8 @@ class JwtAuthenticationFilterTest {
     assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     assertThat(response.getContentAsString())
         .contains("\"status\":503")
+        .contains("\"detail\":\"Service temporarily unavailable. Please retry shortly.\"")
+        .doesNotContain("Account status could not be verified")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
         .doesNotContain("secret-detail")
         .doesNotContain("IllegalStateException");
@@ -250,6 +253,8 @@ class JwtAuthenticationFilterTest {
     assertThat(response.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
     assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     assertThat(response.getContentAsString())
+        .contains("\"detail\":\"Service temporarily unavailable. Please retry shortly.\"")
+        .doesNotContain("Account status could not be verified")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
         .doesNotContain("secret-detail");
     verify(chain, never()).doFilter(any(), any());

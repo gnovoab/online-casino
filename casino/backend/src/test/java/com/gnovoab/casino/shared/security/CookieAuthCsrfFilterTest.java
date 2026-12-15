@@ -180,6 +180,34 @@ class CookieAuthCsrfFilterTest {
   }
 
   @Test
+  @DisplayName(
+      "WI-OC-04/HIGH-2: Throwing X-Casino-Client read is contained as 503 WITH short-circuit CORS"
+          + " headers and no Set-Cookie")
+  void throwingClientHeaderReadReturns503WithCorsWithoutChain() throws Exception {
+    MockHttpServletRequest req = spy(new MockHttpServletRequest("POST", "/v1/auth/refresh"));
+    when(req.getHeaders(HttpHeaders.ORIGIN))
+        .thenAnswer(
+            invocation -> java.util.Collections.enumeration(java.util.List.of(ALLOWED_ORIGIN)));
+    when(req.getHeaders(CookieAuthCsrfFilter.CLIENT_HEADER_NAME))
+        .thenThrow(new IllegalStateException("client-header secret-detail"));
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    filter.doFilter(req, res, chain);
+
+    assertThat(res.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)).isEqualTo(ALLOWED_ORIGIN);
+    assertThat(res.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getContentAsString())
+        .contains("\"status\":503")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .doesNotContain("secret-detail");
+    assertThat(res.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    verify(chain, never()).doFilter(any(), any());
+  }
+
+  @Test
   @DisplayName("ADR-005: Does not block login, register, or OPTIONS preflight requests")
   void ignoresNonProtectedPathsAndOptionsPreflight() throws Exception {
     MockHttpServletRequest loginReq = new MockHttpServletRequest("POST", "/v1/auth/login");

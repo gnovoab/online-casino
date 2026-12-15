@@ -34,11 +34,21 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
           + "\"detail\":\"Account is blocked due to active self-exclusion.\","
           + "\"errorCode\":\"SELF_EXCLUDED\"}";
 
+  // Branch-accurate details (Tier-2 H2): the account-status detail is reserved for the
+  // PlayerAccessStatusPort lookup branch; token-verification and cookie-clearing failures use the
+  // generic detail shared with the other auth filters' 503 containment responses.
   private static final String STATUS_UNAVAILABLE_PROBLEM_JSON =
       "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
           + "\"title\":\"Service Unavailable\","
           + "\"status\":503,"
           + "\"detail\":\"Account status could not be verified. Please retry shortly.\","
+          + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}";
+
+  private static final String GENERIC_SERVICE_UNAVAILABLE_PROBLEM_JSON =
+      "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
+          + "\"title\":\"Service Unavailable\","
+          + "\"status\":503,"
+          + "\"detail\":\"Service temporarily unavailable. Please retry shortly.\","
           + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}";
 
   private static final Logger LOG = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
@@ -98,7 +108,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         verified = jwtService.verifyAccessToken(token);
       } catch (RuntimeException ex) {
         LOG.warn("Access token verification failed: {}", ex.getClass().getName());
-        writeServiceUnavailable(response);
+        writeServiceUnavailable(response, GENERIC_SERVICE_UNAVAILABLE_PROBLEM_JSON);
         return;
       }
       if (verified.isPresent()) {
@@ -117,7 +127,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             clearCookie = refreshCookieSupport.clearRefreshCookie().toString();
           } catch (RuntimeException ex) {
             LOG.warn("Refresh cookie clearing failed: {}", ex.getClass().getName());
-            writeServiceUnavailable(response);
+            writeServiceUnavailable(response, GENERIC_SERVICE_UNAVAILABLE_PROBLEM_JSON);
             return;
           }
           response.setStatus(HttpStatus.FORBIDDEN.value());
@@ -138,8 +148,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
   }
 
   private static void writeServiceUnavailable(HttpServletResponse response) throws IOException {
+    writeServiceUnavailable(response, STATUS_UNAVAILABLE_PROBLEM_JSON);
+  }
+
+  private static void writeServiceUnavailable(HttpServletResponse response, String problemJson)
+      throws IOException {
     response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-    response.getWriter().write(STATUS_UNAVAILABLE_PROBLEM_JSON);
+    response.getWriter().write(problemJson);
   }
 }

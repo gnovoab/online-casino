@@ -139,6 +139,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
       }
     } catch (RuntimeException ex) {
       LOG.warn("Rate-limit counter failed: {}", ex.getClass().getName());
+      // Mirror the 429 short-circuit: browsers need CORS headers to surface the 503 body.
+      // Guarded because the helper re-reads Origin and may itself fail; Vary is added first.
+      try {
+        SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
+      } catch (RuntimeException ignored) {
+        // Best-effort CORS only; the 503 response below is written regardless.
+      }
       response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
       response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);
