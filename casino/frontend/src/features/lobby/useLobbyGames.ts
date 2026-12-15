@@ -55,11 +55,23 @@ export function useLobbyGames() {
     };
   }, [category, reloadNonce]);
 
-  const selectCategory = useCallback((next: LobbyCategoryFilter) => {
-    setCategory(next);
-    setLoading(true);
-    setFailed(false);
-  }, []);
+  const selectCategory = useCallback(
+    (next: LobbyCategoryFilter) => {
+      setLoading(true);
+      setFailed(false);
+      // CR-1: re-selecting the active category leaves the effect deps
+      // [category, reloadNonce] unchanged, so without a nonce bump the
+      // effect never re-runs and `loading` would wedge forever. A
+      // same-category selection therefore acts as a refetch (same
+      // pattern as `retry` below).
+      if (next === category) {
+        setReloadNonce((nonce) => nonce + 1);
+      } else {
+        setCategory(next);
+      }
+    },
+    [category],
+  );
 
   const retry = useCallback(() => {
     setLoading(true);

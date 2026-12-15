@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setStoredSession } from "../../auth/sessionStore";
@@ -311,6 +311,58 @@ describe("LobbyPage", () => {
     expect(await screen.findByText("Available")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).not.toBeDisabled();
     expect(screen.getByText("1 game")).toBeInTheDocument();
+  });
+
+  it("CR-1: re-clicking the selected category after a failed load refetches and recovers", async () => {
+    let requestCount = 0;
+    const calls = stubLobbyFetch(() => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        return jsonResponse(503, {
+          title: "Service Unavailable",
+          status: 503,
+          errorCode: "SERVICE_UNAVAILABLE",
+        });
+      }
+      return jsonResponse(200, { games: ALL_GAMES });
+    });
+    renderLobby();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/load the game catalog/i);
+    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+
+    // Regression: same-category click used to set loading with no effect
+    // re-run, wedging on the skeleton forever instead of refetching.
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Hi-Lo Card Game" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Loading games" })).not.toBeInTheDocument();
+    expect(calls.map((call) => call.url)).toEqual(["/v1/lobby/games", "/v1/lobby/games"]);
+  });
+
+  it("CR-1: re-clicking the active category after success refetches and does not stay busy", async () => {
+    const calls = stubLobbyFetch(() => jsonResponse(200, { games: ALL_GAMES }));
+    renderLobby();
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Hi-Lo Card Game" }),
+    ).toBeInTheDocument();
+    const gamesRegion = screen.getByRole("region", { name: "Games" });
+    expect(gamesRegion).not.toHaveAttribute("aria-busy", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Games" })).not.toHaveAttribute(
+        "aria-busy",
+        "true",
+      ),
+    );
+    expect(screen.getByRole("heading", { level: 2, name: "Virtual Baseball" })).toBeInTheDocument();
   });
 
   it("keeps the signed-out confirmation banner after explicit logout", async () => {
