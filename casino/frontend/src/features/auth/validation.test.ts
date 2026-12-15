@@ -48,7 +48,14 @@ describe("validation", () => {
 });
 
 describe("safeReturnTo", () => {
-  it.each(["/wallet", "/profile?x=1", "/"])("keeps safe path %s", (p) => {
+  it.each([
+    "/wallet",
+    "/profile?x=1",
+    "/",
+    "/self-exclusion",
+    "/responsible-gambling",
+    "/wallet?tab=history#top",
+  ])("keeps safe path %s", (p) => {
     expect(safeReturnTo(p)).toBe(p);
   });
   it.each(["/LOGIN", "/Register?x=1", "/login/", "/a/../login"])(
@@ -64,10 +71,20 @@ describe("safeReturnTo", () => {
     null,
     "",
     "wallet",
+    // protocol-relative and absolute URLs (ui-spec returnTo rule)
     "//evil.com",
+    "//evil.com/phish",
     "https://evil.com",
+    "http://evil.com",
+    "HTTPS://evil.com",
+    // dangerous schemes, any casing
     "javascript:alert(1)",
+    "JaVaScRiPt:alert(1)",
+    "data:text/html,<script>1</script>",
+    // backslashes anywhere
     "/\\evil.com",
+    "\\\\evil.com",
+    // auth routes never become a post-login target
     "/login",
     "/register?x=1",
     "/\t/evil.com",

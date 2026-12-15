@@ -1,0 +1,226 @@
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError, apiRequest } from "../api/client";
+import { getStoredSession, setStoredSession } from "../auth/sessionStore";
+import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
+import { renderRouter } from "../test/renderRouter";
+
+const refreshUnauthorized = () =>
+  new Response(JSON.stringify({ errorCode: "INVALID_REFRESH_TOKEN" }), {
+    status: 401,
+    headers: { "Content-Type": "application/json" },
+  });
+
+const refreshOk = () =>
+  new Response(
+    JSON.stringify({
+      accessToken: "jwt-session",
+      tokenType: "Bearer",
+      expiresInSeconds: 900,
+      lastLoginAt: null,
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+
+describe("route guards", () => {
+  afterEach(() => {
+    cleanup();
+    setStoredSession(null);
+    FakeBroadcastChannel.reset();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("renders public routes immediately while showing a header loading skeleton", async () => {
+    let resolveRefresh: (response: Response) => void = () => {};
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => refreshResponse),
+    );
+
+    renderRouter("/");
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: /online casino \(play money\)/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading session" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    expect(screen.queryByRole("link", { name: "Log In" })).not.toBeInTheDocument();
+
+    resolveRefresh(refreshUnauthorized());
+    await screen.findByRole("link", { name: "Log In" });
+  });
+
+  it("shows a skeleton instead of the login form until bootstrap resolves", async () => {
+    let resolveRefresh: (response: Response) => void = () => {};
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => refreshResponse),
+    );
+
+    renderRouter("/login");
+
+    expect(screen.getByRole("status", { name: "Loading account" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    expect(screen.queryByRole("heading", { name: "Sign In" })).not.toBeInTheDocument();
+
+    resolveRefresh(refreshUnauthorized());
+    expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
+  });
+
+  it("shows a protected-page skeleton instead of flashing /login while bootstrap is pending", async () => {
+    let resolveRefresh: (response: Response) => void = () => {};
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => refreshResponse),
+    );
+
+    const { router } = renderRouter("/profile");
+
+    expect(screen.getByRole("status", { name: "Loading page" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    expect(screen.queryByRole("heading", { name: "Sign In" })).not.toBeInTheDocument();
+
+    resolveRefresh(refreshUnauthorized());
+    expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.search).toBe("?returnTo=%2Fprofile");
+  });
+
+  it.each([
+    ["/wallet", "?returnTo=%2Fwallet"],
+    ["/profile", "?returnTo=%2Fprofile"],
+    ["/self-exclusion", "?returnTo=%2Fself-exclusion"],
+    ["/wallet?tab=history", "?returnTo=%2Fwallet%3Ftab%3Dhistory"],
+  ])("redirects unauthenticated %s to login with encoded returnTo", async (path, search) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    const { router } = renderRouter(path);
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(router.state.location.search).toBe(search);
+    expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["/wallet", "Play-Money Wallet"],
+    ["/profile", "Player Profile"],
+    ["/self-exclusion", "Self-Exclusion"],
+  ])("lets an authenticated session into protected route %s", async (path, heading) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    renderRouter(path);
+
+    expect(await screen.findByRole("heading", { level: 1, name: heading })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log Out" })).toBeInTheDocument();
+  });
+
+  it("redirects an authenticated session from /login to a validated returnTo", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    const { router } = renderRouter("/login?returnTo=%2Fwallet");
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/wallet"));
+    expect(await screen.findByRole("heading", { name: "Play-Money Wallet" })).toBeInTheDocument();
+  });
+
+  it("falls back to / when /login carries an unsafe returnTo", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    const { router } = renderRouter("/login?returnTo=%2F%2Fevil.com");
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(
+      await screen.findByRole("heading", { name: /online casino \(play money\)/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("redirects an authenticated session away from /register to /", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    const { router } = renderRouter("/register");
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(
+      await screen.findByRole("heading", { name: /online casino \(play money\)/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders the responsible gambling route for guests without promotional chrome", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshUnauthorized()));
+
+    renderRouter("/responsible-gambling");
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Responsible Gambling & Support" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "GAMSTOP" })).toHaveAttribute(
+      "href",
+      "https://www.gamstop.co.uk/",
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"])(
+    "clears the token and redirects to /responsible-gambling with an assertive banner on 403 %s",
+    async (errorCode) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string) =>
+          path === "/v1/auth/refresh"
+            ? Promise.resolve(refreshOk())
+            : Promise.resolve(
+                new Response(JSON.stringify({ errorCode }), {
+                  status: 403,
+                  headers: { "Content-Type": "application/json" },
+                }),
+              ),
+        ),
+      );
+
+      const { router } = renderRouter("/wallet");
+      await screen.findByRole("heading", { level: 1, name: "Play-Money Wallet" });
+      expect(getStoredSession()?.accessToken).toBe("jwt-session");
+
+      await act(async () => {
+        await expect(apiRequest("GET", "/v1/wallets/me")).rejects.toBeInstanceOf(ApiError);
+      });
+      expect(getStoredSession()).toBeNull();
+      await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
+      expect(router.state.location.search).toBe("");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
+    },
+  );
+
+  it("redirects to /responsible-gambling when a sibling tab broadcasts self-excluded", async () => {
+    stubBroadcastChannel();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    const { router } = renderRouter("/wallet");
+    await screen.findByRole("heading", { level: 1, name: "Play-Money Wallet" });
+
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    await act(async () => {
+      sibling.postMessage({ type: "self-excluded" });
+    });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
+    expect(getStoredSession()).toBeNull();
+  });
+});

@@ -1,25 +1,41 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { logoutPlayer, refreshSession } from "../api/client";
+import { broadcastAuthEvent, subscribeAuthEvents } from "./authSessionChannel";
 import { AuthContext, type Session } from "./authContext";
+import {
+  getAuthGeneration,
+  getExcluded,
+  getStoredSession,
+  replaceStoredSession,
+  setStoredSession,
+  subscribeSession,
+  wipeSession,
+} from "./sessionStore";
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSessionState] = useState<Session | null>(null);
+  const session = useSyncExternalStore(subscribeSession, getStoredSession);
+  const excluded = useSyncExternalStore(subscribeSession, getExcluded);
   const [loading, setLoading] = useState(true);
-  const mutationEpochRef = useRef(0);
 
   const setSession = useCallback((next: Session) => {
-    mutationEpochRef.current += 1;
-    setSessionState(next);
+    replaceStoredSession(next);
   }, []);
 
   const clearSession = useCallback(() => {
-    mutationEpochRef.current += 1;
-    setSessionState(null);
+    // Bump the generation without dropping an exclusion the server just reported.
+    wipeSession(getExcluded());
   }, []);
 
   const logout = useCallback(async () => {
-    mutationEpochRef.current += 1;
-    setSessionState(null);
+    wipeSession(false);
+    broadcastAuthEvent("logged-out");
     try {
       await logoutPlayer();
     } catch {
@@ -27,13 +43,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Sibling-tab lifecycle events (ADR-005): token-free signals only; the refresh
+  // cookie is already gone server-side, so this tab just drops its in-memory token.
+  useEffect(
+    () =>
+      subscribeAuthEvents((type) => {
+        wipeSession(type === "self-excluded");
+      }),
+    [],
+  );
+
   useEffect(() => {
     let active = true;
-    const bootEpoch = mutationEpochRef.current;
+    const bootGeneration = getAuthGeneration();
     refreshSession()
       .then((res) => {
-        if (!active || mutationEpochRef.current !== bootEpoch) return;
-        setSessionState({
+        if (!active || getAuthGeneration() !== bootGeneration) return;
+        setStoredSession({
           accessToken: res.accessToken,
           expiresAt: Date.now() + res.expiresInSeconds * 1000,
           lastLoginAt: res.lastLoginAt ?? null,
@@ -51,8 +77,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ session, loading, setSession, clearSession, logout }),
-    [session, loading, setSession, clearSession, logout],
+    () => ({ session, excluded, loading, setSession, clearSession, logout }),
+    [session, excluded, loading, setSession, clearSession, logout],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

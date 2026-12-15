@@ -2,9 +2,10 @@ import { useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/authContext";
 import { Button } from "./Button";
+import { Skeleton } from "./Skeleton";
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { session, logout } = useAuth();
+  const { session, loading, logout } = useAuth();
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
   const inFlightRef = useRef(false);
@@ -33,9 +34,14 @@ export function Shell({ children }: { children: ReactNode }) {
         <nav aria-label="Primary">
           <Link to="/">Lobby</Link>
           <Link to="/responsible-gambling">Responsible Gambling</Link>
-          {!session && <Link to="/login">Log In</Link>}
-          {!session && <Link to="/register">Register</Link>}
-          {session && (
+          {loading && <Skeleton label="Loading session" />}
+          {!loading && !session && (
+            <>
+              <Link to="/login">Log In</Link>
+              <Link to="/register">Register</Link>
+            </>
+          )}
+          {!loading && session && (
             <>
               <span className="badge" role="status">
                 Signed in

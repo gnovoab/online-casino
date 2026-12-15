@@ -1,3 +1,10 @@
+import { broadcastAuthEvent } from "../auth/authSessionChannel";
+import {
+  getAuthGeneration,
+  getStoredSession,
+  setStoredSession,
+  wipeSession,
+} from "../auth/sessionStore";
 import type { components } from "./schema";
 
 export type RegisterPlayerRequest = components["schemas"]["RegisterPlayerRequest"];
@@ -19,29 +26,38 @@ export class ApiError extends Error {
 }
 
 const CLIENT_HEADERS = { "X-Casino-Client": "web" } as const;
+const EXCLUDED_CODES = new Set(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"]);
 
-async function post<T>(
-  path: string,
-  body?: unknown,
-  extraHeaders?: Record<string, string>,
-): Promise<T> {
-  let res: Response;
+export interface RequestOptions {
+  body?: unknown;
+  idempotencyKey?: string;
+  headers?: Record<string, string>;
+  auth?: boolean;
+}
+
+export function createIdempotencyKey(): string {
+  return crypto.randomUUID();
+}
+
+async function send(method: string, path: string, options: RequestOptions): Promise<Response> {
+  const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
+  const token = options.auth === false ? null : getStoredSession()?.accessToken;
+  if (token) headers.Authorization = `Bearer ${token}`;
   try {
-    res = await fetch(path, {
-      method: "POST",
+    return await fetch(path, {
+      method,
       credentials: "include",
-      headers: {
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-        Accept: "application/json",
-        ...extraHeaders,
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      headers,
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
     });
   } catch {
     throw new ApiError(0, "NETWORK_ERROR");
   }
-  if (res.status === 204) return undefined as T;
-  if (res.ok) return (await res.json()) as T;
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
   let problem: Partial<components["schemas"]["ProblemDetail"]> = {};
   try {
     problem = (await res.json()) as typeof problem;
@@ -50,7 +66,7 @@ async function post<T>(
   }
   const retryAfter = Number(res.headers.get("Retry-After"));
   const validRetryAfter = Number.isInteger(retryAfter) && retryAfter > 0;
-  throw new ApiError(
+  return new ApiError(
     res.status,
     typeof problem.errorCode === "string" ? problem.errorCode : "UNKNOWN",
     Array.isArray(problem.fieldErrors) ? problem.fieldErrors : [],
@@ -66,25 +82,104 @@ async function awaitInFlightRefresh(): Promise<void> {
   }
 }
 
-export const registerPlayer = (req: RegisterPlayerRequest) =>
-  post<PlayerProfileResponse>("/v1/auth/register", req);
-export async function loginPlayer(req: LoginRequest): Promise<AuthTokenResponse> {
-  await awaitInFlightRefresh();
-  return post<AuthTokenResponse>("/v1/auth/login", req);
-}
 export function refreshSession(): Promise<AuthTokenResponse> {
   if (!inFlightRefresh) {
-    inFlightRefresh = post<AuthTokenResponse>(
-      "/v1/auth/refresh",
-      undefined,
-      CLIENT_HEADERS,
-    ).finally(() => {
+    const run = () =>
+      apiRequest<AuthTokenResponse>("POST", "/v1/auth/refresh", {
+        headers: CLIENT_HEADERS,
+        auth: false,
+      });
+    // Cross-tab serialization (ADR-005): only one tab presents the rotating refresh
+    // cookie at a time; a waiting tab runs afterwards with the fresh cookie instead
+    // of replaying the revoked one and tripping reuse revocation.
+    const locked =
+      typeof navigator !== "undefined" && "locks" in navigator
+        ? navigator.locks
+            .request<Promise<AuthTokenResponse>>("casino-auth-refresh", run)
+            .then((res) => res)
+        : run();
+    inFlightRefresh = locked.finally(() => {
       inFlightRefresh = null;
     });
   }
   return inFlightRefresh;
 }
+
+let inFlightRetryRefresh: Promise<boolean> | null = null;
+
+function refreshForRetry(generationAtSend: number): Promise<boolean> {
+  if (!inFlightRetryRefresh) {
+    inFlightRetryRefresh = refreshSession()
+      .then((res) => {
+        // A logout/login during the first flight bumped the generation: drop the
+        // refreshed token instead of resurrecting a session the user just ended.
+        if (getAuthGeneration() !== generationAtSend) return false;
+        setStoredSession({
+          accessToken: res.accessToken,
+          expiresAt: Date.now() + res.expiresInSeconds * 1000,
+          lastLoginAt: res.lastLoginAt ?? null,
+        });
+        return true;
+      })
+      .catch((error: unknown) => {
+        // Wipe only on a definitive 401 (revoked/reused cookie); a network failure
+        // (status 0) is not proof of revocation, and a stale generation must never
+        // wipe a newer session installed after logout.
+        if (
+          getAuthGeneration() === generationAtSend &&
+          error instanceof ApiError &&
+          error.status === 401
+        )
+          wipeSession(false);
+        return false;
+      })
+      .finally(() => {
+        inFlightRetryRefresh = null;
+      });
+  }
+  return inFlightRetryRefresh;
+}
+
+export async function apiRequest<TResponse>(
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  options: RequestOptions = {},
+): Promise<TResponse> {
+  const authenticated = options.auth !== false;
+  // Captured before the first flight so a logout that lands while this request is
+  // in flight (before its 401 arrives) still invalidates the refresh/replay below.
+  const generationAtSend = getAuthGeneration();
+  let res = await send(method, path, options);
+  if (res.status === 401 && authenticated) {
+    const refreshed = await refreshForRetry(generationAtSend);
+    if (refreshed) {
+      res = await send(method, path, options);
+      if (res.status === 401 && getAuthGeneration() === generationAtSend) wipeSession(false);
+    }
+  }
+  if (res.status === 204) return undefined as TResponse;
+  if (res.ok) return (await res.json()) as TResponse;
+  const error = await toApiError(res);
+  if (
+    error.status === 403 &&
+    EXCLUDED_CODES.has(error.errorCode) &&
+    getAuthGeneration() === generationAtSend
+  ) {
+    wipeSession(true);
+    broadcastAuthEvent("self-excluded");
+  }
+  throw error;
+}
+
+export const registerPlayer = (req: RegisterPlayerRequest) =>
+  apiRequest<PlayerProfileResponse>("POST", "/v1/auth/register", { body: req, auth: false });
+
+export async function loginPlayer(req: LoginRequest): Promise<AuthTokenResponse> {
+  await awaitInFlightRefresh();
+  return apiRequest<AuthTokenResponse>("POST", "/v1/auth/login", { body: req, auth: false });
+}
+
 export async function logoutPlayer(): Promise<void> {
   await awaitInFlightRefresh();
-  return post<void>("/v1/auth/logout", undefined, CLIENT_HEADERS);
+  return apiRequest<void>("POST", "/v1/auth/logout", { headers: CLIENT_HEADERS, auth: false });
 }

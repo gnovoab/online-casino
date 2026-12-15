@@ -15,6 +15,19 @@ main {
   margin: 0 auto;
   padding: var(--casino-spacing-6) var(--casino-spacing-4);
 }
+.skeleton {
+  min-width: 6rem;
+}
+.skeleton-shape {
+  display: block;
+  height: var(--casino-spacing-4);
+  border-radius: var(--casino-radius-full);
+  background: var(--casino-color-surface-secondary);
+}
+.skeleton-card .skeleton-shape {
+  min-height: var(--casino-spacing-16);
+  border-radius: var(--casino-radius-lg);
+}
 a {
   color: var(--casino-color-brand-primary);
 }

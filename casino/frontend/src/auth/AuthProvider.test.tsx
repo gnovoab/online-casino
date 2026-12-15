@@ -1,12 +1,15 @@
-import { StrictMode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../App";
-import { AuthProvider } from "./AuthProvider";
+import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
+import { renderRouter } from "../test/renderRouter";
+import { getExcluded, getStoredSession, setStoredSession } from "./sessionStore";
 
 describe("AuthProvider session lifecycle", () => {
   afterEach(() => {
+    cleanup();
+    setStoredSession(null);
+    FakeBroadcastChannel.reset();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -26,13 +29,7 @@ describe("AuthProvider session lifecycle", () => {
       )
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
-    render(
-      <MemoryRouter>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
-      </MemoryRouter>,
-    );
+    renderRouter("/");
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Signed in");
@@ -80,13 +77,7 @@ describe("AuthProvider session lifecycle", () => {
       )
       .mockRejectedValueOnce(new Error("offline"));
 
-    render(
-      <MemoryRouter>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
-      </MemoryRouter>,
-    );
+    renderRouter("/");
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Log Out" })).toBeInTheDocument();
@@ -97,6 +88,84 @@ describe("AuthProvider session lifecycle", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
     });
+  });
+
+  const refreshOkResponse = () =>
+    new Response(
+      JSON.stringify({
+        accessToken: "jwt-restored",
+        tokenType: "Bearer",
+        expiresInSeconds: 900,
+        lastLoginAt: null,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+
+  it("broadcasts a token-free logged-out event to sibling tabs on logout", async () => {
+    stubBroadcastChannel();
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    const received: unknown[] = [];
+    sibling.addEventListener("message", (event) => received.push(event.data));
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(refreshOkResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    renderRouter("/");
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
+    });
+    expect(received).toEqual([{ type: "logged-out" }]);
+  });
+
+  it("clears the local session when a sibling tab broadcasts logged-out or self-excluded", async () => {
+    stubBroadcastChannel();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(refreshOkResponse());
+
+    renderRouter("/wallet");
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+    });
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    act(() => {
+      sibling.postMessage({ type: "logged-out" });
+    });
+    expect(getStoredSession()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      setStoredSession({
+        accessToken: "jwt-again",
+        expiresAt: Date.now() + 900_000,
+        lastLoginAt: null,
+      });
+    });
+    act(() => {
+      sibling.postMessage({ type: "self-excluded" });
+    });
+    expect(getStoredSession()).toBeNull();
+    expect(getExcluded()).toBe(true);
+  });
+
+  it("ignores unknown or malformed channel messages", async () => {
+    stubBroadcastChannel();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(refreshOkResponse());
+
+    renderRouter("/");
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+    });
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    act(() => {
+      sibling.postMessage({ type: "session-updated", accessToken: "jwt-foreign" });
+      sibling.postMessage(null);
+      sibling.postMessage("logged-out");
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Signed in");
+    expect(getStoredSession()?.accessToken).toBe("jwt-restored");
   });
 
   it("deduplicates boot refresh under React StrictMode so rotating refresh cookies are never reused", async () => {
@@ -112,15 +181,7 @@ describe("AuthProvider session lifecycle", () => {
       ),
     );
 
-    render(
-      <StrictMode>
-        <MemoryRouter>
-          <AuthProvider>
-            <App />
-          </AuthProvider>
-        </MemoryRouter>
-      </StrictMode>,
-    );
+    renderRouter("/", true);
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Signed in");

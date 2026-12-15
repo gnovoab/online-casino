@@ -9,6 +9,8 @@ export interface Session {
 }
 export interface AuthState {
   session: Session | null;
+  /** True after a terminal SELF_EXCLUDED/GAMSTOP_EXCLUDED wipe until next login. */
+  excluded: boolean;
   loading: boolean;
   setSession: (session: Session) => void;
   clearSession: () => void;

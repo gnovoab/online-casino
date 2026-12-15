@@ -1,25 +1,32 @@
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
-import { App } from "./App";
-import { AuthProvider } from "./auth/AuthProvider";
+import { cleanup, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setStoredSession } from "./auth/sessionStore";
+import { renderRouter } from "./test/renderRouter";
 
 describe("App shell", () => {
-  it("renders the play-money lobby with guest navigation and landmarks", () => {
-    render(
-      <MemoryRouter>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
-      </MemoryRouter>,
-    );
+  afterEach(() => {
+    cleanup();
+    setStoredSession(null);
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the play-money lobby with guest navigation and accessible landmarks", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+    renderRouter("/");
     expect(
-      screen.getByRole("heading", { name: /online casino \(play money\)/i }),
+      await screen.findByRole("heading", { level: 1, name: /online casino \(play money\)/i }),
     ).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("note")).toHaveTextContent(/no real money/i);
-    expect(screen.getByRole("link", { name: /skip to main content/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /skip to main content/i })).toHaveAttribute(
+      "href",
+      "#main-content",
+    );
+    expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Primary" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Log In" })).toHaveAttribute("href", "/login");
+    expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(/no monetary value/i);
+    expect(await screen.findByRole("link", { name: "Log In" })).toHaveAttribute("href", "/login");
     expect(screen.getByRole("link", { name: "Register" })).toHaveAttribute("href", "/register");
   });
 });
