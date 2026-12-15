@@ -2,33 +2,37 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { logoutPlayer, refreshSession } from "../api/client";
 import { AuthContext, type Session } from "./authContext";
-import { getStoredSession, setStoredSession, subscribeSession } from "./sessionStore";
+import {
+  getAuthGeneration,
+  getExcluded,
+  getStoredSession,
+  replaceStoredSession,
+  setStoredSession,
+  subscribeSession,
+  wipeSession,
+} from "./sessionStore";
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const session = useSyncExternalStore(subscribeSession, getStoredSession);
   const [loading, setLoading] = useState(true);
-  const mutationEpochRef = useRef(0);
 
   const setSession = useCallback((next: Session) => {
-    mutationEpochRef.current += 1;
-    setStoredSession(next);
+    replaceStoredSession(next);
   }, []);
 
   const clearSession = useCallback(() => {
-    mutationEpochRef.current += 1;
-    setStoredSession(null);
+    // Bump the generation without dropping an exclusion the server just reported.
+    wipeSession(getExcluded());
   }, []);
 
   const logout = useCallback(async () => {
-    mutationEpochRef.current += 1;
-    setStoredSession(null);
+    wipeSession(false);
     try {
       await logoutPlayer();
     } catch {
@@ -38,10 +42,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    const bootEpoch = mutationEpochRef.current;
+    const bootGeneration = getAuthGeneration();
     refreshSession()
       .then((res) => {
-        if (!active || mutationEpochRef.current !== bootEpoch) return;
+        if (!active || getAuthGeneration() !== bootGeneration) return;
         setStoredSession({
           accessToken: res.accessToken,
           expiresAt: Date.now() + res.expiresInSeconds * 1000,

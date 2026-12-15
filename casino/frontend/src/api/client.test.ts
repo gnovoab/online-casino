@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getStoredSession, setStoredSession } from "../auth/sessionStore";
+import {
+  getStoredSession,
+  replaceStoredSession,
+  setStoredSession,
+  wipeSession,
+} from "../auth/sessionStore";
 import {
   ApiError,
   apiRequest,
@@ -200,6 +205,72 @@ describe("typed API client", () => {
     });
     expect(getStoredSession()).toBeNull();
     expect(replayFails).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops the refresh write and skips replay when logout lands during the first flight", async () => {
+    setStoredSession(session("old-token"));
+    let resolveFirst: (res: Response) => void = () => undefined;
+    const firstResponse = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetchMock = vi.fn((path: string) =>
+      path === "/v1/auth/refresh"
+        ? Promise.resolve(tokenResponse("resurrected-token"))
+        : firstResponse,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = apiRequest("GET", "/v1/wallets/me");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    wipeSession(false);
+    resolveFirst(json({ errorCode: "TOKEN_EXPIRED" }, 401));
+
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(getStoredSession()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not wipe a session installed after logout when the stale refresh fails", async () => {
+    setStoredSession(session("old-token"));
+    let resolveFirst: (res: Response) => void = () => undefined;
+    const firstResponse = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let resolveRefresh: (res: Response) => void = () => undefined;
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const fetchMock = vi.fn((path: string) =>
+      path === "/v1/auth/refresh" ? refreshResponse : firstResponse,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = apiRequest("GET", "/v1/wallets/me");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    resolveFirst(json({ errorCode: "TOKEN_EXPIRED" }, 401));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    wipeSession(false);
+    replaceStoredSession(session("new-login-token"));
+    resolveRefresh(json({ errorCode: "INVALID_REFRESH_TOKEN" }, 401));
+
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(getStoredSession()?.accessToken).toBe("new-login-token");
+  });
+
+  it("keeps the session when refresh fails with a network error instead of 401", async () => {
+    setStoredSession(session("old-token"));
+    const fetchMock = vi.fn((path: string) =>
+      path === "/v1/auth/refresh"
+        ? Promise.reject(new TypeError("offline"))
+        : Promise.resolve(json({ errorCode: "TOKEN_EXPIRED" }, 401)),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(apiRequest("GET", "/v1/players/me")).rejects.toMatchObject({
+      status: 401,
+      errorCode: "TOKEN_EXPIRED",
+    });
+    expect(getStoredSession()?.accessToken).toBe("old-token");
   });
 
   it.each(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"])(

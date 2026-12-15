@@ -1,16 +1,55 @@
 import type { Session } from "./authContext";
 
 let current: Session | null = null;
+let excluded = false;
+let generation = 0;
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  listeners.forEach((listener) => listener());
+}
 
 export function getStoredSession(): Session | null {
   return current;
 }
 
+/**
+ * Monotonic counter bumped by user-intent session changes (login, logout, terminal
+ * wipes). Refresh adoption does not bump it, so in-flight requests can tell a logout
+ * during their first flight apart from a transparent token renewal.
+ */
+export function getAuthGeneration(): number {
+  return generation;
+}
+
+export function getExcluded(): boolean {
+  return excluded;
+}
+
+/** Adopt a refreshed/bootstrapped session. Does not bump the generation. */
 export function setStoredSession(next: Session | null): void {
   if (next === current) return;
   current = next;
-  listeners.forEach((listener) => listener());
+  if (next) excluded = false;
+  notify();
+}
+
+/** Install a freshly authenticated session (login). Bumps the generation. */
+export function replaceStoredSession(next: Session): void {
+  if (next === current) return;
+  current = next;
+  excluded = false;
+  generation += 1;
+  notify();
+}
+
+/** Terminal clear (logout/revocation/exclusion). Always bumps the generation. */
+export function wipeSession(nextExcluded: boolean): void {
+  const changed = current !== null || excluded !== nextExcluded;
+  current = null;
+  excluded = nextExcluded;
+  generation += 1;
+  if (changed) notify();
 }
 
 export function subscribeSession(listener: () => void): () => void {

@@ -1,4 +1,9 @@
-import { getStoredSession, setStoredSession } from "../auth/sessionStore";
+import {
+  getAuthGeneration,
+  getStoredSession,
+  setStoredSession,
+  wipeSession,
+} from "../auth/sessionStore";
 import type { components } from "./schema";
 
 export type RegisterPlayerRequest = components["schemas"]["RegisterPlayerRequest"];
@@ -90,10 +95,13 @@ export function refreshSession(): Promise<AuthTokenResponse> {
 
 let inFlightRetryRefresh: Promise<boolean> | null = null;
 
-function refreshForRetry(): Promise<boolean> {
+function refreshForRetry(generationAtSend: number): Promise<boolean> {
   if (!inFlightRetryRefresh) {
     inFlightRetryRefresh = refreshSession()
       .then((res) => {
+        // A logout/login during the first flight bumped the generation: drop the
+        // refreshed token instead of resurrecting a session the user just ended.
+        if (getAuthGeneration() !== generationAtSend) return false;
         setStoredSession({
           accessToken: res.accessToken,
           expiresAt: Date.now() + res.expiresInSeconds * 1000,
@@ -101,8 +109,16 @@ function refreshForRetry(): Promise<boolean> {
         });
         return true;
       })
-      .catch(() => {
-        setStoredSession(null);
+      .catch((error: unknown) => {
+        // Wipe only on a definitive 401 (revoked/reused cookie); a network failure
+        // (status 0) is not proof of revocation, and a stale generation must never
+        // wipe a newer session installed after logout.
+        if (
+          getAuthGeneration() === generationAtSend &&
+          error instanceof ApiError &&
+          error.status === 401
+        )
+          wipeSession(false);
         return false;
       })
       .finally(() => {
@@ -118,11 +134,16 @@ export async function apiRequest<TResponse>(
   options: RequestOptions = {},
 ): Promise<TResponse> {
   const authenticated = options.auth !== false;
+  // Captured before the first flight so a logout that lands while this request is
+  // in flight (before its 401 arrives) still invalidates the refresh/replay below.
+  const generationAtSend = getAuthGeneration();
   let res = await send(method, path, options);
   if (res.status === 401 && authenticated) {
-    const refreshed = await refreshForRetry();
-    if (refreshed) res = await send(method, path, options);
-    if (res.status === 401) setStoredSession(null);
+    const refreshed = await refreshForRetry(generationAtSend);
+    if (refreshed) {
+      res = await send(method, path, options);
+      if (res.status === 401 && getAuthGeneration() === generationAtSend) wipeSession(false);
+    }
   }
   if (res.status === 204) return undefined as TResponse;
   if (res.ok) return (await res.json()) as TResponse;
