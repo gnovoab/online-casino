@@ -162,6 +162,28 @@ a {
   max-width: 30rem;
   margin: 0 auto;
 }
+.card-se {
+  max-width: 38rem;
+  margin: 0 auto;
+}
+.checkbox-row {
+  display: flex;
+  gap: var(--casino-spacing-3);
+  align-items: flex-start;
+}
+.checkbox-row input[type="checkbox"] {
+  width: var(--casino-spacing-6);
+  height: var(--casino-spacing-6);
+  margin: 0;
+  flex: none;
+}
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--casino-spacing-3);
+  margin-top: var(--casino-spacing-6);
+}
 fieldset {
   margin: 0 0 var(--casino-spacing-4);
   padding: var(--casino-spacing-4);

@@ -211,6 +211,86 @@ describe("Modal", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
+  it("scroll-locks the body and inerts the background while open, restoring both on close", () => {
+    document.body.style.overflow = "auto";
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(screen.getByRole("button", { name: "Open dialog" })).toHaveAttribute("inert");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.body.style.overflow).toBe("auto");
+    expect(screen.getByRole("button", { name: "Open dialog" })).not.toHaveAttribute("inert");
+    document.body.style.overflow = "";
+  });
+
+  it("skips hidden and fieldset-disabled elements when trapping", () => {
+    function HiddenHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open dialog
+          </button>
+          <Modal open={open} onClose={() => setOpen(false)} title="ConfirmSelfExclusion">
+            <button type="button" style={{ display: "none" }}>
+              Display none
+            </button>
+            <button type="button" style={{ visibility: "hidden" }}>
+              Invisible
+            </button>
+            <input type="hidden" />
+            <fieldset disabled>
+              <button type="button">Fieldset disabled</button>
+            </fieldset>
+            <button type="button">Visible first</button>
+            <button type="button" onClick={() => setOpen(false)}>
+              Visible last
+            </button>
+          </Modal>
+        </>
+      );
+    }
+    render(<HiddenHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+    expect(screen.getByRole("button", { name: "Visible first" })).toHaveFocus();
+
+    screen.getByRole("button", { name: "Visible last" }).focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(screen.getByRole("button", { name: "Visible first" })).toHaveFocus();
+  });
+
+  it("focuses the dialog container when every control is disabled", () => {
+    function AllDisabledHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open dialog
+          </button>
+          <Modal open={open} onClose={() => setOpen(false)} title="ConfirmSelfExclusion">
+            <button type="button" disabled>
+              Disabled one
+            </button>
+            <button type="button" disabled onClick={() => setOpen(false)}>
+              Disabled two
+            </button>
+          </Modal>
+        </>
+      );
+    }
+    render(<AllDisabledHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    const notPrevented = fireEvent.keyDown(document, { key: "Tab" });
+    expect(notPrevented).toBe(false);
+    expect(screen.getByRole("dialog")).toHaveFocus();
+  });
+
   it("does not close on Escape when closeOnEscape is false", () => {
     render(<Harness closeOnEscape={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
