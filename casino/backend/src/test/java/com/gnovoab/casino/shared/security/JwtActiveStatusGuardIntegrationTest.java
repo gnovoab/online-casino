@@ -121,8 +121,9 @@ class JwtActiveStatusGuardIntegrationTest {
 
     mockMvc
         .perform(get("/v1/lobby/games").header(HttpHeaders.AUTHORIZATION, bearer))
-        // Lobby controller is not implemented yet: 404 proves the guard did not short-circuit.
-        .andExpect(status().isNotFound())
+        // Public lobby catalog (board #20): the stale Bearer is ignored, never short-circuited.
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.games.length()").value(8))
         .andExpect(content().string(not(containsString("SELF_EXCLUDED"))));
     mockMvc
         .perform(get("/actuator/health").header(HttpHeaders.AUTHORIZATION, bearer))
