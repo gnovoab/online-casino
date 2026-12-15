@@ -27,7 +27,9 @@ import org.springframework.transaction.annotation.Transactional;
  * missing wallet row for an {@code ACTIVE} player is data corruption, not a client-visible state:
  * it surfaces as a {@code 500} via {@link IllegalStateException} (generic handler + ERROR stack
  * log), never a client-facing {@code 404}, and this read endpoint never creates or synthesizes a
- * wallet.
+ * wallet. (Owner decision recorded on board #22, 2026-12-15; specs/wallet.md §2.1 and
+ * openapi-phase-1.yaml do not pin this case — contract backfill is a follow-up. See the CR-1
+ * correction comment on PR #35.)
  */
 @Service
 public class WalletService {
