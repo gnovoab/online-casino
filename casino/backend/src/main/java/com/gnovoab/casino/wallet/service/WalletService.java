@@ -1,0 +1,84 @@
+package com.gnovoab.casino.wallet.service;
+
+import com.gnovoab.casino.shared.error.CasinoException;
+import com.gnovoab.casino.shared.security.PlayerAccessStatusPort;
+import com.gnovoab.casino.wallet.domain.Wallet;
+import com.gnovoab.casino.wallet.domain.WalletResponse;
+import com.gnovoab.casino.wallet.repository.WalletRepository;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Read-only wallet balance lookup for {@code GET /v1/wallets/me}.
+ *
+ * <p>The {@code playerId} always comes from the verified JWT subject (see {@code BR-WAL-4}); it is
+ * never accepted from the client. {@link
+ * com.gnovoab.casino.shared.security.JwtAuthenticationFilter} already rejects unauthenticated (401)
+ * and {@code SELF_EXCLUDED} (403) callers before the controller. The status re-check via {@link
+ * PlayerAccessStatusPort} is defence in depth closing the race where the player's status flips
+ * between the filter's lookup and this load, mirroring {@code PlayerProfileService} (#18).
+ *
+ * <p>Every registered player is provisioned a {@code 0.00} PLAY wallet atomically at registration
+ * (spec §1; {@link WalletProvisioningService}), so a missing wallet row for an {@code ACTIVE}
+ * player is an invariant violation rather than a normal state. Per coordinator decision on board
+ * #22 (spec/YAML do not pin this case), it fails closed with {@code 404 NOT_FOUND}; this read
+ * endpoint never creates or synthesizes a wallet.
+ */
+@Service
+public class WalletService {
+
+  private final WalletRepository walletRepository;
+  private final PlayerAccessStatusPort playerAccessStatusPort;
+
+  public WalletService(
+      WalletRepository walletRepository, PlayerAccessStatusPort playerAccessStatusPort) {
+    this.walletRepository = walletRepository;
+    this.playerAccessStatusPort = playerAccessStatusPort;
+  }
+
+  @Transactional(readOnly = true)
+  public WalletResponse getMyWallet(@Nullable UUID playerId) {
+    if (playerId == null) {
+      throw unauthorized();
+    }
+    PlayerAccessStatusPort.AccessStatus status = playerAccessStatusPort.lookupStatus(playerId);
+    if (status == PlayerAccessStatusPort.AccessStatus.SELF_EXCLUDED) {
+      throw selfExcluded();
+    }
+    if (status != PlayerAccessStatusPort.AccessStatus.ACTIVE) {
+      throw unauthorized();
+    }
+    Wallet wallet =
+        walletRepository.findByPlayerId(playerId).orElseThrow(WalletService::walletNotFound);
+    return WalletResponse.fromWallet(wallet);
+  }
+
+  private static CasinoException unauthorized() {
+    return new CasinoException(
+        HttpStatus.UNAUTHORIZED,
+        "UNAUTHORIZED",
+        "Unauthorized",
+        "Missing, invalid, or expired authentication credentials.");
+  }
+
+  private static CasinoException selfExcluded() {
+    return new CasinoException(
+        HttpStatus.FORBIDDEN,
+        "SELF_EXCLUDED",
+        "Self-Excluded",
+        "Account is blocked due to active self-exclusion.",
+        null,
+        true);
+  }
+
+  private static CasinoException walletNotFound() {
+    return new CasinoException(
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND",
+        "Not Found",
+        "Wallet does not exist for the authenticated player.");
+  }
+}
