@@ -60,6 +60,15 @@ main {
   height: var(--casino-spacing-4);
   border-radius: var(--casino-radius-full);
   background: var(--casino-color-surface-secondary);
+  animation: skeleton-pulse 1.2s ease-in-out infinite alternate;
+}
+@keyframes skeleton-pulse {
+  from {
+    background-color: var(--casino-color-surface-secondary);
+  }
+  to {
+    background-color: var(--casino-color-surface-tertiary);
+  }
 }
 .skeleton-card .skeleton-shape {
   min-height: var(--casino-spacing-16);
@@ -253,5 +262,8 @@ fieldset {
   * {
     transition-duration: var(--casino-duration-reduced) !important;
     animation-duration: var(--casino-duration-reduced) !important;
+  }
+  .skeleton-shape {
+    animation: none;
   }
 }
