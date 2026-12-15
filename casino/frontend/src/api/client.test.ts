@@ -260,6 +260,31 @@ describe("typed API client", () => {
     expect(getStoredSession()?.accessToken).toBe("new-login-token");
   });
 
+  it("does not wipe a newer session when a stale in-flight request returns 403 SELF_EXCLUDED", async () => {
+    stubBroadcastChannel();
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    const received: unknown[] = [];
+    sibling.addEventListener("message", (event) => received.push(event.data));
+    setStoredSession(session("old-token"));
+    let resolveFirst: (res: Response) => void = () => undefined;
+    const firstResponse = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetchMock = vi.fn(() => firstResponse);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = apiRequest("GET", "/v1/wallets/me");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    wipeSession(false);
+    replaceStoredSession(session("new-login-token"));
+    resolveFirst(json({ errorCode: "SELF_EXCLUDED" }, 403));
+
+    await expect(pending).rejects.toMatchObject({ status: 403, errorCode: "SELF_EXCLUDED" });
+    expect(getStoredSession()?.accessToken).toBe("new-login-token");
+    expect(getExcluded()).toBe(false);
+    expect(received).toEqual([]);
+  });
+
   it("keeps the session when refresh fails with a network error instead of 401", async () => {
     setStoredSession(session("old-token"));
     const fetchMock = vi.fn((path: string) =>

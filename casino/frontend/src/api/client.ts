@@ -160,7 +160,11 @@ export async function apiRequest<TResponse>(
   if (res.status === 204) return undefined as TResponse;
   if (res.ok) return (await res.json()) as TResponse;
   const error = await toApiError(res);
-  if (error.status === 403 && EXCLUDED_CODES.has(error.errorCode)) {
+  if (
+    error.status === 403 &&
+    EXCLUDED_CODES.has(error.errorCode) &&
+    getAuthGeneration() === generationAtSend
+  ) {
     wipeSession(true);
     broadcastAuthEvent("self-excluded");
   }
