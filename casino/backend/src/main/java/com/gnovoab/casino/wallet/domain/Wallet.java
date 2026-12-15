@@ -55,6 +55,15 @@ public class Wallet {
     return new Wallet(UUID.randomUUID(), playerId, ZERO_BALANCE, CURRENCY_PLAY, now);
   }
 
+  /**
+   * Credits {@code amount} and bumps {@code updatedAt} atomically: both field changes flush as a
+   * single UPDATE inside the caller's transaction (board #23 guardrail, PR #35 Tier-2).
+   */
+  public void applyDeposit(BigDecimal amount, Instant now) {
+    this.balance = this.balance.add(amount).setScale(2, RoundingMode.UNNECESSARY);
+    this.updatedAt = now;
+  }
+
   public UUID getId() {
     return id;
   }
