@@ -17,12 +17,17 @@ function authFetchMock(refresh: () => Promise<Response>, logout: () => Promise<R
       typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     if (url === "/v1/auth/refresh") return refresh();
     if (url === "/v1/auth/logout") return logout();
-    return Promise.resolve(
-      new Response(JSON.stringify({ games: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    // S-2: only the lobby catalog gets the empty-catalog fallback; any
+    // other unmatched URL fails loudly instead of silently succeeding.
+    if (url === "/v1/lobby/games" || url.startsWith("/v1/lobby/games?")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ games: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    throw new Error(`Unexpected fetch in authFetchMock: ${url}`);
   });
 }
 
