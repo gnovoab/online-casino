@@ -28,6 +28,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -265,14 +266,17 @@ class RateLimitFilterTest {
 
     MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/login");
     req.setRemoteAddr("198.51.100.10");
+    req.addHeader(HttpHeaders.ORIGIN, "http://localhost:5173");
     MockHttpServletResponse res = new MockHttpServletResponse();
     FilterChain chain = mock(FilterChain.class);
 
     throwingFilter.doFilter(req, res, chain);
 
+    assertThat(res.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+        .isEqualTo("http://localhost:5173");
+    assertThat(res.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
     assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
-    assertThat(res.getContentType())
-        .isEqualTo(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     assertThat(res.getContentAsString())
         .contains("\"status\":503")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
