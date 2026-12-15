@@ -9,6 +9,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +23,7 @@ import com.gnovoab.casino.shared.security.JwtService;
 import com.gnovoab.casino.shared.security.RefreshCookieSupport;
 import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
+import com.gnovoab.casino.wallet.service.WalletService;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -29,6 +34,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -249,6 +255,46 @@ class WalletBalanceIntegrationTest {
         .perform(get("/v1/wallets/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
         .andExpect(status().isInternalServerError());
     assertThat(walletRepository.count()).isZero();
+  }
+
+  @Test
+  @DisplayName(
+      "PD-1: missing-wallet invariant violation logs playerId server-side at ERROR while the"
+          + " 500 response body carries neither playerId nor balance")
+  void missingWalletLogsPlayerIdServerSideWithoutLeakingItToResponse() throws Exception {
+    Player player = savePlayer("pd1@example.com", "pd1_user", PlayerStatus.ACTIVE);
+    String accessToken = jwtService.issueAccessToken(player.getId(), player.getUsername());
+
+    Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.setContext(root.getLoggerContext());
+    appender.start();
+    root.addAppender(appender);
+    MvcResult result;
+    try {
+      result =
+          mockMvc
+              .perform(
+                  get("/v1/wallets/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
+              .andExpect(status().isInternalServerError())
+              .andExpect(jsonPath("$.errorCode").value("INTERNAL_ERROR"))
+              .andReturn();
+    } finally {
+      root.detachAppender(appender);
+      appender.stop();
+    }
+
+    assertThat(appender.list)
+        .anySatisfy(event -> {
+          assertThat(event.getLoggerName()).isEqualTo(WalletService.class.getName());
+          assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+          assertThat(event.getFormattedMessage())
+              .contains("Wallet invariant violated: ACTIVE player has no wallet row: playerId=")
+              .contains(player.getId().toString());
+        });
+    assertThat(result.getResponse().getContentAsString())
+        .doesNotContain(player.getId().toString())
+        .doesNotContain("\"balance\"");
   }
 
   @Test

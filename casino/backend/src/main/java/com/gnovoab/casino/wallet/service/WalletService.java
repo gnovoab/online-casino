@@ -7,6 +7,8 @@ import com.gnovoab.casino.wallet.domain.WalletResponse;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +36,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class WalletService {
 
+  private static final Logger LOG = LoggerFactory.getLogger(WalletService.class);
+
   private final WalletRepository walletRepository;
   private final PlayerAccessStatusPort playerAccessStatusPort;
 
@@ -56,12 +60,15 @@ public class WalletService {
       throw unauthorized();
     }
     Wallet wallet =
-        walletRepository
-            .findByPlayerId(playerId)
-            .orElseThrow(() ->
-                new IllegalStateException(
-                    "Wallet invariant violated: ACTIVE player has no wallet row"));
+        walletRepository.findByPlayerId(playerId).orElseThrow(() -> invariantViolation(playerId));
     return WalletResponse.fromWallet(wallet);
+  }
+
+  private static IllegalStateException invariantViolation(UUID playerId) {
+    // Server-side log carries the playerId for incident triage (PD-1); the exception message
+    // stays static so no identifier can leak into the 500 response body.
+    LOG.error("Wallet invariant violated: ACTIVE player has no wallet row: playerId={}", playerId);
+    return new IllegalStateException("Wallet invariant violated: ACTIVE player has no wallet row");
   }
 
   private static CasinoException unauthorized() {
