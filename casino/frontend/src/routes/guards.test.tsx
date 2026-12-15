@@ -2,6 +2,7 @@ import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiRequest } from "../api/client";
 import { getStoredSession, setStoredSession } from "../auth/sessionStore";
+import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import { renderRouter } from "../test/renderRouter";
 
 const refreshUnauthorized = () =>
@@ -25,6 +26,7 @@ describe("route guards", () => {
   afterEach(() => {
     cleanup();
     setStoredSession(null);
+    FakeBroadcastChannel.reset();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -171,10 +173,11 @@ describe("route guards", () => {
       "href",
       "https://www.gamstop.co.uk/",
     );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it.each(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"])(
-    "clears the in-memory token when a protected API returns 403 %s",
+    "clears the token and redirects to /responsible-gambling with an assertive banner on 403 %s",
     async (errorCode) => {
       vi.stubGlobal(
         "fetch",
@@ -198,8 +201,26 @@ describe("route guards", () => {
         await expect(apiRequest("GET", "/v1/wallets/me")).rejects.toBeInstanceOf(ApiError);
       });
       expect(getStoredSession()).toBeNull();
-      await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
-      expect(router.state.location.search).toBe("?returnTo=%2Fwallet");
+      await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
+      expect(router.state.location.search).toBe("");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
     },
   );
+
+  it("redirects to /responsible-gambling when a sibling tab broadcasts self-excluded", async () => {
+    stubBroadcastChannel();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refreshOk()));
+
+    const { router } = renderRouter("/wallet");
+    await screen.findByRole("heading", { level: 1, name: "Play-Money Wallet" });
+
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    await act(async () => {
+      sibling.postMessage({ type: "self-excluded" });
+    });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
+    expect(getStoredSession()).toBeNull();
+  });
 });

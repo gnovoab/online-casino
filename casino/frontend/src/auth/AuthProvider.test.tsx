@@ -136,10 +136,12 @@ describe("AuthProvider session lifecycle", () => {
     expect(getStoredSession()).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    setStoredSession({
-      accessToken: "jwt-again",
-      expiresAt: Date.now() + 900_000,
-      lastLoginAt: null,
+    act(() => {
+      setStoredSession({
+        accessToken: "jwt-again",
+        expiresAt: Date.now() + 900_000,
+        lastLoginAt: null,
+      });
     });
     act(() => {
       sibling.postMessage({ type: "self-excluded" });

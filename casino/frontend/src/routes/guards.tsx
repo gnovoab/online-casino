@@ -23,11 +23,14 @@ export function PublicRoute({ redirectAuthenticated }: PublicRouteProps = {}) {
 }
 
 export function ProtectedRoute() {
-  const { session, loading } = useAuth();
+  const { session, excluded, loading } = useAuth();
   const location = useLocation();
 
   if (loading) return <Skeleton label="Loading page" variant="card" />;
   if (!session) {
+    // A terminal exclusion has its own non-promotional landing (AC-WAL-8/AC-SITE-4);
+    // ordinary unauthenticated visits go to login with a validated returnTo.
+    if (excluded) return <Navigate to="/responsible-gambling" replace />;
     const returnTo = encodeURIComponent(
       safeReturnTo(location.pathname + location.search + location.hash),
     );

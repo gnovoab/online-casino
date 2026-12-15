@@ -21,6 +21,7 @@ import {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const session = useSyncExternalStore(subscribeSession, getStoredSession);
+  const excluded = useSyncExternalStore(subscribeSession, getExcluded);
   const [loading, setLoading] = useState(true);
 
   const setSession = useCallback((next: Session) => {
@@ -76,8 +77,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ session, loading, setSession, clearSession, logout }),
-    [session, loading, setSession, clearSession, logout],
+    () => ({ session, excluded, loading, setSession, clearSession, logout }),
+    [session, excluded, loading, setSession, clearSession, logout],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
