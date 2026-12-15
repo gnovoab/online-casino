@@ -12,14 +12,24 @@ type Props = {
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/** Visible, enabled focusables only: skips hidden inputs, display:none/visibility:hidden, and fieldset[disabled] descendants. */
+/**
+ * Visible + enabled check shared by initial-focus selection and the trap:
+ * skips hidden inputs, visibility:hidden (inherited, so the element's own
+ * computed style already reflects it), fieldset[disabled] descendants, and
+ * any element with display:none on itself or an ancestor up to the dialog.
+ */
+function isVisibleFocusable(el: HTMLElement, container: HTMLElement): boolean {
+  if (el instanceof HTMLInputElement && el.type === "hidden") return false;
+  if (getComputedStyle(el).visibility === "hidden") return false;
+  for (let node: HTMLElement | null = el; node && node !== container; node = node.parentElement) {
+    if (getComputedStyle(node).display === "none") return false;
+  }
+  return !el.closest("fieldset[disabled]");
+}
+
 function focusableElements(container: HTMLElement): HTMLElement[] {
-  return [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (el) =>
-      !(el instanceof HTMLInputElement && el.type === "hidden") &&
-      getComputedStyle(el).display !== "none" &&
-      getComputedStyle(el).visibility !== "hidden" &&
-      !el.closest("fieldset[disabled]"),
+  return [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) =>
+    isVisibleFocusable(el, container),
   );
 }
 

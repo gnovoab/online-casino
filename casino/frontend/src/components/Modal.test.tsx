@@ -246,6 +246,9 @@ describe("Modal", () => {
             <fieldset disabled>
               <button type="button">Fieldset disabled</button>
             </fieldset>
+            <span style={{ display: "none" }}>
+              <button type="button">Wrapped hidden</button>
+            </span>
             <button type="button">Visible first</button>
             <button type="button" onClick={() => setOpen(false)}>
               Visible last
