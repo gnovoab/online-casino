@@ -1,7 +1,15 @@
 package com.gnovoab.casino.shared.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import jakarta.servlet.FilterChain;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -144,6 +153,30 @@ class CookieAuthCsrfFilterTest {
     assertThat(resWrong.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
         .isEqualTo(ALLOWED_ORIGIN);
     assertThat(resWrong.getContentAsString()).contains("INVALID_CLIENT_HEADER");
+  }
+
+  @Test
+  @DisplayName(
+      "WI-OC-04: Throwing header access during CSRF checks is contained as RFC 7807 503 without"
+          + " invoking the filter chain")
+  void throwingHeaderAccessReturns503WithoutChain() throws Exception {
+    MockHttpServletRequest req = spy(new MockHttpServletRequest("POST", "/v1/auth/refresh"));
+    when(req.getHeaders(anyString()))
+        .thenThrow(new IllegalStateException("header-store secret-detail"));
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    filter.doFilter(req, res, chain);
+
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getContentAsString())
+        .contains("\"status\":503")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .doesNotContain("secret-detail")
+        .doesNotContain("IllegalStateException");
+    assertThat(res.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    verify(chain, never()).doFilter(any(), any());
   }
 
   @Test

@@ -1,13 +1,21 @@
 package com.gnovoab.casino.shared.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.FilterChain;
 import jakarta.servlet.RequestDispatcher;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -60,6 +68,29 @@ class AuthCacheControlFilterTest {
     assertThat(res.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
     assertThat(res.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
     assertThat(res.getContentAsString()).contains("MALFORMED_REQUEST_PATH");
+  }
+
+  @Test
+  @DisplayName(
+      "WI-OC-04: Throwing request parsing is contained as RFC 7807 503 with no-store and without"
+          + " invoking the filter chain")
+  void throwingRequestParsingReturns503WithoutChain() throws Exception {
+    HttpServletRequest req = mock(HttpServletRequest.class);
+    when(req.getRequestURI()).thenThrow(new IllegalStateException("uri-store secret-detail"));
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    filter.doFilter(req, res, chain);
+
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+    assertThat(res.getContentAsString())
+        .contains("\"status\":503")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .doesNotContain("secret-detail")
+        .doesNotContain("IllegalStateException");
+    verify(chain, never()).doFilter(any(), any());
   }
 
   @Test

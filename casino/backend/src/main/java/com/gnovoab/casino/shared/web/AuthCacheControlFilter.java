@@ -7,6 +7,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -31,6 +33,15 @@ public class AuthCacheControlFilter extends OncePerRequestFilter {
 
   private static final PathPattern AUTH_WILDCARD_PATTERN =
       PathPatternParser.defaultInstance.parse("/v1/auth/**");
+  private static final Logger LOG = LoggerFactory.getLogger(AuthCacheControlFilter.class);
+
+  private static final String SERVICE_UNAVAILABLE_PROBLEM_JSON =
+      "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
+          + "\"title\":\"Service Unavailable\","
+          + "\"status\":503,"
+          + "\"detail\":\"Service temporarily unavailable. Please retry shortly.\","
+          + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}";
+
   private static final PathPattern AUTH_ROOT_PATTERN =
       PathPatternParser.defaultInstance.parse("/v1/auth");
 
@@ -58,6 +69,13 @@ public class AuthCacheControlFilter extends OncePerRequestFilter {
                   + "\"status\":400,"
                   + "\"detail\":\"Request path contains malformed percent-encoding.\","
                   + "\"errorCode\":\"MALFORMED_REQUEST_PATH\"}");
+      return;
+    } catch (RuntimeException ex) {
+      LOG.warn("Auth cache-control path resolution failed: {}", ex.getClass().getName());
+      response.setHeader(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_NO_STORE);
+      response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
+      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+      response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);
       return;
     }
 

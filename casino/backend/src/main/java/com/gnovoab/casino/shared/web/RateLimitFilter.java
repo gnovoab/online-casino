@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.time.Clock;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -34,6 +36,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
   private static final String CANONICAL_LOGIN = "/v1/auth/login";
   private static final String CANONICAL_REGISTER = "/v1/auth/register";
   private static final String CANONICAL_REFRESH = "/v1/auth/refresh";
+  private static final Logger LOG = LoggerFactory.getLogger(RateLimitFilter.class);
+
+  private static final String SERVICE_UNAVAILABLE_PROBLEM_JSON =
+      "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
+          + "\"title\":\"Service Unavailable\","
+          + "\"status\":503,"
+          + "\"detail\":\"Service temporarily unavailable. Please retry shortly.\","
+          + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}";
+
   private static final String CANONICAL_LOGOUT = "/v1/auth/logout";
 
   private static final PathPattern LOGIN_PATTERN =
@@ -100,29 +111,37 @@ public class RateLimitFilter extends OncePerRequestFilter {
     String clientIp = request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     String bucketKey = routeLimit.canonicalRoute() + ":" + clientIp;
 
-    FixedWindowCounter.Hit hit = counters.hit(bucketKey);
-    int currentCount = hit.count();
-    long resetSeconds = hit.resetSeconds();
-    int limit = routeLimit.limit();
-    int remaining = Math.max(0, limit - currentCount);
-    request.setAttribute(DECISION_ATTRIBUTE, new Decision(limit, remaining, resetSeconds));
+    try {
+      FixedWindowCounter.Hit hit = counters.hit(bucketKey);
+      int currentCount = hit.count();
+      long resetSeconds = hit.resetSeconds();
+      int limit = routeLimit.limit();
+      int remaining = Math.max(0, limit - currentCount);
+      request.setAttribute(DECISION_ATTRIBUTE, new Decision(limit, remaining, resetSeconds));
 
-    response.setHeader(HEADER_LIMIT, String.valueOf(limit));
-    response.setHeader(HEADER_REMAINING, String.valueOf(remaining));
-    response.setHeader(HEADER_RESET, String.valueOf(resetSeconds));
+      response.setHeader(HEADER_LIMIT, String.valueOf(limit));
+      response.setHeader(HEADER_REMAINING, String.valueOf(remaining));
+      response.setHeader(HEADER_RESET, String.valueOf(resetSeconds));
 
-    if (currentCount > limit) {
-      SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
-      response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
-      response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(resetSeconds));
+      if (currentCount > limit) {
+        SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
+        response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+        response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(resetSeconds));
+        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        String body =
+            "{\"type\":\"https://casino.gnovoab.com/errors/rate-limit-exceeded\","
+                + "\"title\":\"Too Many Requests\","
+                + "\"status\":429,"
+                + "\"detail\":\"Rate limit exceeded. Please retry later.\","
+                + "\"errorCode\":\"RATE_LIMIT_EXCEEDED\"}";
+        response.getWriter().write(body);
+        return;
+      }
+    } catch (RuntimeException ex) {
+      LOG.warn("Rate-limit counter failed: {}", ex.getClass().getName());
+      response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-      String body =
-          "{\"type\":\"https://casino.gnovoab.com/errors/rate-limit-exceeded\","
-              + "\"title\":\"Too Many Requests\","
-              + "\"status\":429,"
-              + "\"detail\":\"Rate limit exceeded. Please retry later.\","
-              + "\"errorCode\":\"RATE_LIMIT_EXCEEDED\"}";
-      response.getWriter().write(body);
+      response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);
       return;
     }
 
