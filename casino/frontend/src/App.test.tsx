@@ -14,10 +14,12 @@ describe("App shell", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
     renderRouter("/");
     expect(
-      await screen.findByRole("heading", { level: 1, name: /online casino \(play money\)/i }),
+      await screen.findByRole("heading", { level: 1, name: /casino lobby/i }),
     ).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("note")).toHaveTextContent(/no real money/i);
+    expect(screen.getByText(/games are coming soon/i)).toBeInTheDocument();
+    expect(screen.queryByText(/walking skeleton|will be implemented/i)).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /skip to main content/i })).toHaveAttribute(
       "href",
       "#main-content",

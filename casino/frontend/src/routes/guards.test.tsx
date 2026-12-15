@@ -47,9 +47,7 @@ describe("route guards", () => {
 
     renderRouter("/");
 
-    expect(
-      screen.getByRole("heading", { level: 1, name: /online casino \(play money\)/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: /casino lobby/i })).toBeInTheDocument();
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("status")).toHaveTextContent("Loading session");
@@ -148,9 +146,7 @@ describe("route guards", () => {
     const { router } = renderRouter("/login?returnTo=%2F%2Fevil.com");
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(
-      await screen.findByRole("heading", { name: /online casino \(play money\)/i }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /casino lobby/i })).toBeInTheDocument();
   });
 
   it("redirects an authenticated session away from /register to /", async () => {
@@ -159,9 +155,7 @@ describe("route guards", () => {
     const { router } = renderRouter("/register");
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(
-      await screen.findByRole("heading", { name: /online casino \(play money\)/i }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /casino lobby/i })).toBeInTheDocument();
   });
 
   it("renders the responsible gambling route for guests without promotional chrome", async () => {
