@@ -157,8 +157,20 @@ public class AuthTransactionService {
   }
 
   /**
-   * Commits a successful login under the player lock. Re-checks status and internal self-exclusion
-   * against the locked row, so an exclusion that committed during the GAMSTOP call is honored.
+   * Commits a successful login under the player lock. Re-checks internal self-exclusion against the
+   * locked row, so an exclusion that committed during the GAMSTOP call is honored.
+   *
+   * <p>BR-SE-3 expiry reactivation: a {@code SELF_EXCLUDED} player reaches this method only after
+   * the live GAMSTOP check passed fail-closed (AuthService runs it outside this transaction). If
+   * the locked-row re-check finds no covering record ({@code expires_at IS NULL OR expires_at >
+   * now}) — i.e. all of the player's internal exclusions have expired ({@code expires_at <= now}),
+   * or the exclusion is GAMSTOP-origin with no internal record — the expired records are marked
+   * inactive, the player transitions back to {@code ACTIVE}, and the session is issued, all in this
+   * transaction. Deferring the marking into this commit (rather than before the GAMSTOP call) keeps
+   * a GAMSTOP failure (403/503) free of partial state: status and records change only on a login
+   * that actually succeeds. A covering record (temporary exclusion still running, or {@code
+   * PERMANENT} per BR-SE-4) still returns {@link LoginCommit.Excluded}. Lock order is unchanged:
+   * {@code players} row lock first, then {@code self_exclusions}.
    */
   @Transactional
   public LoginCommit commitLogin(
@@ -169,9 +181,15 @@ public class AuthTransactionService {
             .findByIdForUpdate(playerId)
             .orElseThrow(() -> new IllegalStateException("Player not found: " + playerId));
 
-    if (player.getStatus() != PlayerStatus.ACTIVE
-        || selfExclusionRepository.existsActiveForPlayer(
-            playerId, player.getEmail().toLowerCase(Locale.ROOT), identityHash, now)) {
+    if (selfExclusionRepository.existsActiveForPlayer(
+        playerId, player.getEmail().toLowerCase(Locale.ROOT), identityHash, now)) {
+      return new LoginCommit.Excluded();
+    }
+
+    if (player.getStatus() == PlayerStatus.SELF_EXCLUDED) {
+      selfExclusionRepository.expireActiveByPlayerId(playerId, now);
+      player.setStatus(PlayerStatus.ACTIVE);
+    } else if (player.getStatus() != PlayerStatus.ACTIVE) {
       return new LoginCommit.Excluded();
     }
 

@@ -8,7 +8,6 @@ import com.gnovoab.casino.player.domain.ComplianceCheckType;
 import com.gnovoab.casino.player.domain.ComplianceOutcome;
 import com.gnovoab.casino.player.domain.LoginRequest;
 import com.gnovoab.casino.player.domain.Player;
-import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.security.JwtService;
@@ -115,9 +114,12 @@ public class AuthService {
             player.getLastName(),
             player.getDateOfBirth(),
             player.getPostcode());
-    if (player.getStatus() == PlayerStatus.SELF_EXCLUDED
-        || txService.hasActiveInternalSelfExclusion(
-            player.getId(), player.getEmail(), identityHash)) {
+    // BR-SE-3: only a covering internal record (expires_at IS NULL OR expires_at > now) blocks
+    // here. A SELF_EXCLUDED player whose records have all expired (expires_at <= now), or whose
+    // exclusion is GAMSTOP-origin with no internal record, falls through to the live GAMSTOP
+    // check below and is reactivated at commit (commitLogin) iff GAMSTOP passes. PERMANENT
+    // records (expires_at IS NULL, BR-SE-4) always cover, so they never reach the GAMSTOP call.
+    if (txService.hasActiveInternalSelfExclusion(player.getId(), player.getEmail(), identityHash)) {
       txService.recordComplianceAudit(
           correlationId,
           ComplianceCheckType.INTERNAL_SELF_EXCLUSION,

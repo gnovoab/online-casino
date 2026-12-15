@@ -226,11 +226,18 @@ class AuthServiceTest {
   }
 
   @Test
-  @DisplayName("login for SELF_EXCLUDED player throws 403 SELF_EXCLUDED")
-  void loginSelfExcludedStatusThrowsForbidden() {
+  @DisplayName(
+      "BR-SE-4/AC-SE-6: login for SELF_EXCLUDED player with a covering record (PERMANENT or"
+          + " unexpired) throws 403 SELF_EXCLUDED before any GAMSTOP call")
+  void loginSelfExcludedWithCoveringRecordThrowsForbidden() {
     Player player = activePlayer("se@example.com", "se_player", "StrongPass123!");
     player.setStatus(PlayerStatus.SELF_EXCLUDED);
+    String expectedIdHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
     when(txService.findPlayerByIdentifier("se_player")).thenReturn(Optional.of(player));
+    when(txService.hasActiveInternalSelfExclusion(
+            player.getId(), player.getEmail(), expectedIdHash))
+        .thenReturn(true);
 
     assertThatThrownBy(() -> authService.login(new LoginRequest("se_player", "StrongPass123!")))
         .isInstanceOf(CasinoException.class)
@@ -241,6 +248,106 @@ class AuthServiceTest {
         });
     assertThat(meterRegistry.counter("auth.login.total", "outcome", "self_excluded").count())
         .isEqualTo(1.0);
+    verify(gamstopPort, never()).check(any());
+    verify(jwtService, never()).issueAccessToken(any(), any());
+  }
+
+  @Test
+  @DisplayName(
+      "BR-SE-3/AC-SE-5: SELF_EXCLUDED player with no covering record and GAMSTOP NOT_EXCLUDED"
+          + " logs in (reactivation happens at commit)")
+  void loginSelfExcludedExpiredGamstopNotExcludedReturnsTokens() {
+    Player player = activePlayer("expired@example.com", "expired_player", "StrongPass123!");
+    player.setStatus(PlayerStatus.SELF_EXCLUDED);
+    String expectedIdHash =
+        identityHashService.computeHash("Jane", "Doe", LocalDate.of(1992, 5, 14), "SW1A 2AA");
+    when(txService.findPlayerByIdentifier("expired_player")).thenReturn(Optional.of(player));
+    when(txService.hasActiveInternalSelfExclusion(
+            player.getId(), player.getEmail(), expectedIdHash))
+        .thenReturn(false);
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.NOT_EXCLUDED);
+    when(jwtService.issueAccessToken(player.getId(), "expired_player")).thenReturn("jwt-token");
+
+    AuthService.AuthSessionResult session =
+        authService.login(new LoginRequest("expired_player", "StrongPass123!"));
+
+    assertThat(session.tokenResponse().accessToken()).isEqualTo("jwt-token");
+    assertThat(meterRegistry.counter("auth.login.total", "outcome", "success").count())
+        .isEqualTo(1.0);
+    verify(txService)
+        .recordComplianceAudit(
+            any(),
+            eq(ComplianceCheckType.GAMSTOP),
+            eq(ComplianceOutcome.NOT_EXCLUDED),
+            eq(player.getId()));
+  }
+
+  @Test
+  @DisplayName(
+      "BR-SE-3: SELF_EXCLUDED player with no covering record and GAMSTOP PREVIOUSLY_EXCLUDED"
+          + " logs in")
+  void loginSelfExcludedExpiredGamstopPreviouslyExcludedReturnsTokens() {
+    Player player = activePlayer("prev@example.com", "prev_player", "StrongPass123!");
+    player.setStatus(PlayerStatus.SELF_EXCLUDED);
+    when(txService.findPlayerByIdentifier("prev_player")).thenReturn(Optional.of(player));
+    when(txService.hasActiveInternalSelfExclusion(any(), any(), any())).thenReturn(false);
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.PREVIOUSLY_EXCLUDED);
+    when(jwtService.issueAccessToken(player.getId(), "prev_player")).thenReturn("jwt-token");
+
+    AuthService.AuthSessionResult session =
+        authService.login(new LoginRequest("prev_player", "StrongPass123!"));
+
+    assertThat(session.tokenResponse().accessToken()).isEqualTo("jwt-token");
+    verify(txService)
+        .recordComplianceAudit(
+            any(),
+            eq(ComplianceCheckType.GAMSTOP),
+            eq(ComplianceOutcome.PREVIOUSLY_EXCLUDED),
+            eq(player.getId()));
+  }
+
+  @Test
+  @DisplayName(
+      "BR-SE-3 fail-closed: SELF_EXCLUDED player with no covering record and GAMSTOP EXCLUDED"
+          + " gets 403 GAMSTOP_EXCLUDED and no tokens")
+  void loginSelfExcludedGamstopExcludedThrowsForbidden() {
+    Player player = activePlayer("gs-se@example.com", "gs_se_player", "StrongPass123!");
+    player.setStatus(PlayerStatus.SELF_EXCLUDED);
+    when(txService.findPlayerByIdentifier("gs_se_player")).thenReturn(Optional.of(player));
+    when(txService.hasActiveInternalSelfExclusion(any(), any(), any())).thenReturn(false);
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.EXCLUDED);
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("gs_se_player", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("GAMSTOP_EXCLUDED");
+        });
+    verify(txService, never()).commitLogin(any(), any(), any(), any(), any());
+    verify(jwtService, never()).issueAccessToken(any(), any());
+  }
+
+  @Test
+  @DisplayName(
+      "BR-SE-3 fail-closed: SELF_EXCLUDED player with no covering record and GAMSTOP UNAVAILABLE"
+          + " gets 503 and no tokens")
+  void loginSelfExcludedGamstopUnavailableFailsClosed() {
+    Player player = activePlayer("gs-unavail-se@example.com", "gs_unavail_se", "StrongPass123!");
+    player.setStatus(PlayerStatus.SELF_EXCLUDED);
+    when(txService.findPlayerByIdentifier("gs_unavail_se")).thenReturn(Optional.of(player));
+    when(txService.hasActiveInternalSelfExclusion(any(), any(), any())).thenReturn(false);
+    when(gamstopPort.check(any())).thenReturn(GamstopOutcome.UNAVAILABLE);
+
+    assertThatThrownBy(() -> authService.login(new LoginRequest("gs_unavail_se", "StrongPass123!")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+          assertThat(ce.getErrorCode()).isEqualTo("COMPLIANCE_CHECK_UNAVAILABLE");
+        });
+    verify(txService, never()).commitLogin(any(), any(), any(), any(), any());
+    verify(jwtService, never()).issueAccessToken(any(), any());
   }
 
   @Test
