@@ -3,6 +3,13 @@
 *::after {
   box-sizing: border-box;
 }
+:root {
+  /* Pre-JS fallback (desktop header); Shell updates this var to the live header height. */
+  --casino-header-height: 69px;
+}
+html {
+  scroll-padding-top: calc(var(--casino-header-height) + 16px);
+}
 body {
   margin: 0;
   font-family: var(--casino-font-sans);
@@ -83,7 +90,7 @@ a {
 }
 :target,
 [tabindex="-1"] {
-  scroll-margin-top: 4.5rem;
+  scroll-margin-top: calc(var(--casino-header-height) + 16px);
 }
 .skip-link {
   position: absolute;
@@ -119,6 +126,12 @@ a {
   min-height: var(--casino-spacing-11);
   text-decoration: none;
 }
+.header-username {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--casino-spacing-11);
+  font-weight: 600;
+}
 .site-header nav a[aria-current="page"] {
   font-weight: 600;
   text-decoration: underline;
@@ -149,6 +162,28 @@ a {
   max-width: 30rem;
   margin: 0 auto;
 }
+.card-se {
+  max-width: 38rem;
+  margin: 0 auto;
+}
+.checkbox-row {
+  display: flex;
+  gap: var(--casino-spacing-3);
+  align-items: flex-start;
+}
+.checkbox-row input[type="checkbox"] {
+  width: var(--casino-spacing-6);
+  height: var(--casino-spacing-6);
+  margin: 0;
+  flex: none;
+}
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--casino-spacing-3);
+  margin-top: var(--casino-spacing-6);
+}
 fieldset {
   margin: 0 0 var(--casino-spacing-4);
   padding: var(--casino-spacing-4);
@@ -167,7 +202,8 @@ fieldset {
   display: flex;
   gap: var(--casino-spacing-2);
 }
-.field input {
+.field input,
+.field select {
   flex: 1;
   min-width: 0;
   min-height: var(--casino-spacing-11);
@@ -178,8 +214,57 @@ fieldset {
   border: 1px solid var(--casino-color-border-default);
   border-radius: var(--casino-radius-md);
 }
-.field input[aria-invalid="true"] {
+.field input[aria-invalid="true"],
+.field select[aria-invalid="true"] {
   border-color: var(--casino-color-status-danger-border);
+}
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--casino-z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--casino-spacing-4);
+  background: var(--casino-color-surface-overlay);
+}
+.modal {
+  width: 100%;
+  max-width: 30rem;
+  max-height: calc(100dvh - var(--casino-spacing-8));
+  overflow-y: auto;
+  padding: var(--casino-spacing-6);
+  background: var(--casino-color-surface-primary);
+  border: 1px solid var(--casino-color-border-strong);
+  border-radius: var(--casino-radius-lg);
+  box-shadow: var(--casino-elevation-lg);
+}
+.badge-success {
+  background: var(--casino-color-status-success-bg);
+  border-color: var(--casino-color-status-success-border);
+  color: var(--casino-color-status-success-text);
+}
+.badge-danger {
+  background: var(--casino-color-status-danger-bg);
+  border-color: var(--casino-color-status-danger-border);
+  color: var(--casino-color-status-danger-text);
+}
+.stack {
+  display: grid;
+  gap: var(--casino-spacing-6);
+}
+.profile-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--casino-spacing-3) var(--casino-spacing-4);
+  margin: 0;
+}
+.profile-details dt {
+  font-weight: 600;
+}
+.profile-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .hint {
   margin: var(--casino-spacing-1) 0 0;

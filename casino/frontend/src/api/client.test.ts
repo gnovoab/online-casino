@@ -210,6 +210,22 @@ describe("typed API client", () => {
     expect(replayFails).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps the refreshed session when the replay fails with INVALID_CREDENTIALS", async () => {
+    setStoredSession(session("old-token"));
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/v1/auth/refresh") return Promise.resolve(tokenResponse("new-token"));
+      return Promise.resolve(json({ errorCode: "INVALID_CREDENTIALS" }, 401));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(apiRequest("POST", "/v1/players/me/self-exclusions")).rejects.toMatchObject({
+      status: 401,
+      errorCode: "INVALID_CREDENTIALS",
+    });
+    expect(getStoredSession()?.accessToken).toBe("new-token");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("drops the refresh write and skips replay when logout lands during the first flight", async () => {
     setStoredSession(session("old-token"));
     let resolveFirst: (res: Response) => void = () => undefined;

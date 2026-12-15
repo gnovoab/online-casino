@@ -1,6 +1,11 @@
 package com.gnovoab.casino.shared.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.gnovoab.casino.shared.security.CorsProperties;
 import jakarta.servlet.FilterChain;
@@ -23,6 +28,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -246,5 +252,36 @@ class RateLimitFilterTest {
     public Instant instant() {
       return Objects.requireNonNull(current.get());
     }
+  }
+
+  @Test
+  @DisplayName(
+      "WI-OC-04: Throwing counter clock is contained as RFC 7807 503 without invoking the filter"
+          + " chain")
+  void throwingCounterClockReturns503WithoutChain() throws Exception {
+    Clock throwingClock = mock(Clock.class);
+    when(throwingClock.instant()).thenThrow(new IllegalStateException("clock-store secret-detail"));
+    RateLimitProperties properties = new RateLimitProperties(true, 5, 5, 20, 20, 60, 5);
+    RateLimitFilter throwingFilter = new RateLimitFilter(properties, DEV_CORS, throwingClock);
+
+    MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/auth/login");
+    req.setRemoteAddr("198.51.100.10");
+    req.addHeader(HttpHeaders.ORIGIN, "http://localhost:5173");
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    throwingFilter.doFilter(req, res, chain);
+
+    assertThat(res.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+        .isEqualTo("http://localhost:5173");
+    assertThat(res.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getContentAsString())
+        .contains("\"status\":503")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .doesNotContain("secret-detail")
+        .doesNotContain("IllegalStateException");
+    verify(chain, never()).doFilter(any(), any());
   }
 }

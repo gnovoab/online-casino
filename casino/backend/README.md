@@ -114,6 +114,7 @@ flowchart LR
 - `src/main/resources/application-dev.yml` — enables Swagger UI, `/v3/api-docs`, Prometheus, and health details.
 - `src/main/resources/db/migration/V1__init_schema.sql` — Flyway initial schema (`players`, `refresh_tokens`, `self_exclusions`, `compliance_audit_logs`, `wallets`, `ledger_entries`, `idempotency_records`).
 - Database env vars: `DB_URL`, `DB_USER`, `DB_PASSWORD` (defaults match `../docker-compose.yml`).
+- `CASINO_LOCK_TIMEOUT_MS` (default `5000`): PostgreSQL session `lock_timeout` applied to every pooled connection (Hikari `connection-init-sql`), bounding `SELECT … FOR UPDATE` and `pg_advisory_xact_lock` waits; expiry surfaces as retryable `503` (board #41).
 
 ## Quality Gates & Testing
 

@@ -2,7 +2,12 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../test/fakeBroadcastChannel";
 import { renderRouter } from "../test/renderRouter";
-import { getExcluded, getStoredSession, setStoredSession } from "./sessionStore";
+import {
+  getExcluded,
+  getSessionUsername,
+  getStoredSession,
+  setStoredSession,
+} from "./sessionStore";
 
 /**
  * URL-dispatching fetch stub: the lobby (`/`) now performs its real public
@@ -143,6 +148,52 @@ describe("AuthProvider session lifecycle", () => {
     expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
     expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
+  const jwtWithUsername = (username: string) => {
+    const b64url = (s: string) =>
+      btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `${b64url(JSON.stringify({ alg: "RS256" }))}.${b64url(JSON.stringify({ username }))}.sig`;
+  };
+
+  it("shows the username from the access token claim in the header", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          accessToken: jwtWithUsername("lucky_player"),
+          tokenType: "Bearer",
+          expiresInSeconds: 900,
+          lastLoginAt: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    renderRouter("/");
+
+    expect(await screen.findByText("lucky_player")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
+  });
+
+  it("returns null username (never throws) for a malformed stored token", () => {
+    setStoredSession({
+      accessToken: undefined as unknown as string,
+      expiresAt: Date.now() + 900_000,
+      lastLoginAt: null,
+    });
+    expect(() => getSessionUsername()).not.toThrow();
+    expect(getSessionUsername()).toBeNull();
+  });
+
+  it("omits the header username for an opaque token without a username claim", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(refreshOkResponse());
+
+    renderRouter("/");
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
+    });
+    expect(screen.queryByText("lucky_player")).not.toBeInTheDocument();
   });
 
   it("broadcasts a token-free logged-out event to sibling tabs on logout", async () => {

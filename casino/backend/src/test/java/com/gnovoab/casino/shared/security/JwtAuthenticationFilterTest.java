@@ -149,6 +149,7 @@ class JwtAuthenticationFilterTest {
     assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     assertThat(response.getContentAsString())
         .contains("\"status\":503")
+        .contains("\"detail\":\"Account status could not be verified. Please retry shortly.\"")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
         .doesNotContain("secret-host");
     assertThat(response.getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
@@ -196,6 +197,67 @@ class JwtAuthenticationFilterTest {
       verify(chain).doFilter(request, response);
     }
     verifyNoInteractions(jwtService, statusPort);
+  }
+
+  @Test
+  @DisplayName(
+      "WI-OC-04: JwtService verification failure is contained as RFC 7807 503 without invoking"
+          + " the filter chain")
+  void tokenVerificationFailureReturns503WithoutChain() throws Exception {
+    when(jwtService.verifyAccessToken("valid-token"))
+        .thenThrow(new IllegalStateException("keystore exploded secret-detail"));
+
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/wallets/me");
+    request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer valid-token");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(response.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(response.getContentAsString())
+        .contains("\"status\":503")
+        .contains("\"detail\":\"Service temporarily unavailable. Please retry shortly.\"")
+        .doesNotContain("Account status could not be verified")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .doesNotContain("secret-detail")
+        .doesNotContain("IllegalStateException");
+    assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    verify(chain, never()).doFilter(any(), any());
+  }
+
+  @Test
+  @DisplayName(
+      "WI-OC-04: RefreshCookieSupport failure on the SELF_EXCLUDED path is contained as RFC 7807"
+          + " 503 without invoking the filter chain")
+  void clearCookieFailureReturns503WithoutChain() throws Exception {
+    RefreshCookieSupport throwingSupport = mock(RefreshCookieSupport.class);
+    when(throwingSupport.clearRefreshCookie())
+        .thenThrow(new IllegalStateException("cookie-builder secret-detail"));
+    JwtAuthenticationFilter throwingFilter =
+        new JwtAuthenticationFilter(jwtService, statusPort, throwingSupport);
+    UUID playerId = UUID.randomUUID();
+    when(jwtService.verifyAccessToken("valid-token"))
+        .thenReturn(Optional.of(new AuthenticatedPlayer(playerId, "jane_doe")));
+    when(statusPort.lookupStatus(playerId))
+        .thenReturn(PlayerAccessStatusPort.AccessStatus.SELF_EXCLUDED);
+
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/wallets/me");
+    request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer valid-token");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+
+    throwingFilter.doFilter(request, response, chain);
+
+    assertThat(response.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(response.getContentAsString())
+        .contains("\"detail\":\"Service temporarily unavailable. Please retry shortly.\"")
+        .doesNotContain("Account status could not be verified")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .doesNotContain("secret-detail");
+    verify(chain, never()).doFilter(any(), any());
   }
 
   @Test
