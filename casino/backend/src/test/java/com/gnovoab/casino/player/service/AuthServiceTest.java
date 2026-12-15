@@ -3,6 +3,7 @@ package com.gnovoab.casino.player.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -67,7 +68,7 @@ class AuthServiceTest {
     // Defaults: attempts are allowed and commits succeed. Individual tests override these.
     when(txService.reserveLoginAttempt(any(), any()))
         .thenReturn(new AuthTransactionService.AttemptReservation(true, null));
-    when(txService.commitLogin(any(), any(), any(), any(), any()))
+    when(txService.commitLogin(any(), any(), any(), any(), any(), anyBoolean()))
         .thenReturn(new AuthTransactionService.LoginCommit.Issued(null));
 
     authService =
@@ -94,7 +95,8 @@ class AuthServiceTest {
             player.getId(), player.getEmail(), expectedIdHash))
         .thenReturn(false);
     when(gamstopPort.check(any())).thenReturn(GamstopOutcome.NOT_EXCLUDED);
-    when(txService.commitLogin(eq(player.getId()), eq(expectedIdHash), any(), any(), any()))
+    when(txService.commitLogin(
+            eq(player.getId()), eq(expectedIdHash), any(), any(), any(), anyBoolean()))
         .thenReturn(new AuthTransactionService.LoginCommit.Issued(previousLogin));
     when(jwtService.issueAccessToken(player.getId(), "lucky_player")).thenReturn("jwt-token");
 
@@ -209,7 +211,7 @@ class AuthServiceTest {
     Player player = activePlayer("race@example.com", "race_player", "StrongPass123!");
     when(txService.findPlayerByIdentifier("race_player")).thenReturn(Optional.of(player));
     when(gamstopPort.check(any())).thenReturn(GamstopOutcome.NOT_EXCLUDED);
-    when(txService.commitLogin(eq(player.getId()), any(), any(), any(), any()))
+    when(txService.commitLogin(eq(player.getId()), any(), any(), any(), any(), anyBoolean()))
         .thenReturn(new AuthTransactionService.LoginCommit.Excluded());
 
     assertThatThrownBy(() -> authService.login(new LoginRequest("race_player", "StrongPass123!")))
@@ -324,7 +326,7 @@ class AuthServiceTest {
           assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
           assertThat(ce.getErrorCode()).isEqualTo("GAMSTOP_EXCLUDED");
         });
-    verify(txService, never()).commitLogin(any(), any(), any(), any(), any());
+    verify(txService, never()).commitLogin(any(), any(), any(), any(), any(), anyBoolean());
     verify(jwtService, never()).issueAccessToken(any(), any());
   }
 
@@ -346,7 +348,7 @@ class AuthServiceTest {
           assertThat(ce.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
           assertThat(ce.getErrorCode()).isEqualTo("COMPLIANCE_CHECK_UNAVAILABLE");
         });
-    verify(txService, never()).commitLogin(any(), any(), any(), any(), any());
+    verify(txService, never()).commitLogin(any(), any(), any(), any(), any(), anyBoolean());
     verify(jwtService, never()).issueAccessToken(any(), any());
   }
 

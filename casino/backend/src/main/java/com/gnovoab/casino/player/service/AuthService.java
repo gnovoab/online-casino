@@ -8,6 +8,7 @@ import com.gnovoab.casino.player.domain.ComplianceCheckType;
 import com.gnovoab.casino.player.domain.ComplianceOutcome;
 import com.gnovoab.casino.player.domain.LoginRequest;
 import com.gnovoab.casino.player.domain.Player;
+import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.shared.security.JwtService;
@@ -119,6 +120,10 @@ public class AuthService {
     // exclusion is GAMSTOP-origin with no internal record, falls through to the live GAMSTOP
     // check below and is reactivated at commit (commitLogin) iff GAMSTOP passes. PERMANENT
     // records (expires_at IS NULL, BR-SE-4) always cover, so they never reach the GAMSTOP call.
+    // Eligibility is pinned to the status observed at this pre-check: a player who was ACTIVE
+    // here but is flipped to SELF_EXCLUDED while the GAMSTOP call is in flight must not be
+    // reactivated by this login's commit (C4), so the snapshot travels into commitLogin.
+    boolean expiryReactivationCandidate = player.getStatus() == PlayerStatus.SELF_EXCLUDED;
     if (txService.hasActiveInternalSelfExclusion(player.getId(), player.getEmail(), identityHash)) {
       txService.recordComplianceAudit(
           correlationId,
@@ -178,7 +183,12 @@ public class AuthService {
     // Re-checks status and self-exclusion under the player lock (C4).
     AuthTransactionService.LoginCommit commit =
         txService.commitLogin(
-            player.getId(), identityHash, refreshTokenHash, UUID.randomUUID(), refreshExpiresAt);
+            player.getId(),
+            identityHash,
+            refreshTokenHash,
+            UUID.randomUUID(),
+            refreshExpiresAt,
+            expiryReactivationCandidate);
 
     if (commit instanceof AuthTransactionService.LoginCommit.Issued issued) {
       String accessToken = jwtService.issueAccessToken(player.getId(), player.getUsername());

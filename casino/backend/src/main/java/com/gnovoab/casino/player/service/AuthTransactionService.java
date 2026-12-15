@@ -171,10 +171,21 @@ public class AuthTransactionService {
    * that actually succeeds. A covering record (temporary exclusion still running, or {@code
    * PERMANENT} per BR-SE-4) still returns {@link LoginCommit.Excluded}. Lock order is unchanged:
    * {@code players} row lock first, then {@code self_exclusions}.
+   *
+   * <p>{@code expiryReactivationCandidate} pins eligibility to the status AuthService observed at
+   * its pre-check, before the GAMSTOP call. A player who was {@code ACTIVE} at that point but was
+   * flipped to {@code SELF_EXCLUDED} while GAMSTOP was in flight is <em>not</em> reactivated here
+   * (C4): only a player already {@code SELF_EXCLUDED} at pre-check with no covering record may
+   * transition back to {@code ACTIVE}.
    */
   @Transactional
   public LoginCommit commitLogin(
-      UUID playerId, String identityHash, String tokenHash, UUID familyId, Instant expiresAt) {
+      UUID playerId,
+      String identityHash,
+      String tokenHash,
+      UUID familyId,
+      Instant expiresAt,
+      boolean expiryReactivationCandidate) {
     Instant now = clock.instant();
     Player player =
         playerRepository
@@ -187,6 +198,9 @@ public class AuthTransactionService {
     }
 
     if (player.getStatus() == PlayerStatus.SELF_EXCLUDED) {
+      if (!expiryReactivationCandidate) {
+        return new LoginCommit.Excluded();
+      }
       selfExclusionRepository.expireActiveByPlayerId(playerId, now);
       player.setStatus(PlayerStatus.ACTIVE);
     } else if (player.getStatus() != PlayerStatus.ACTIVE) {

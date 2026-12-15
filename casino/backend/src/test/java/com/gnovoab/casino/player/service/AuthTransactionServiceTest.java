@@ -171,7 +171,7 @@ class AuthTransactionServiceTest {
 
     var commit =
         txService.commitLogin(
-            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60), false);
 
     assertThat(commit).isEqualTo(new AuthTransactionService.LoginCommit.Issued(previous));
     assertThat(player.getLastLoginAt()).isEqualTo(FIXED_NOW);
@@ -191,7 +191,7 @@ class AuthTransactionServiceTest {
 
     var commit =
         txService.commitLogin(
-            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60), true);
 
     assertThat(commit).isInstanceOf(AuthTransactionService.LoginCommit.Excluded.class);
     assertThat(player.getStatus()).isEqualTo(PlayerStatus.SELF_EXCLUDED);
@@ -215,13 +215,34 @@ class AuthTransactionServiceTest {
 
     var commit =
         txService.commitLogin(
-            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60), true);
 
     assertThat(commit).isEqualTo(new AuthTransactionService.LoginCommit.Issued(previous));
     assertThat(player.getStatus()).isEqualTo(PlayerStatus.ACTIVE);
     assertThat(player.getLastLoginAt()).isEqualTo(FIXED_NOW);
     verify(selfExclusionRepository).expireActiveByPlayerId(player.getId(), FIXED_NOW);
     verify(refreshTokenRepository).save(any(RefreshToken.class));
+  }
+
+  @Test
+  @DisplayName(
+      "C4/BR-SE-3: commitLogin does not reactivate a player who was ACTIVE at pre-check but"
+          + " flipped to SELF_EXCLUDED during the GAMSTOP call (candidate=false)")
+  void commitLoginFlipDuringGamstopIsNotReactivated() {
+    Player player = samplePlayer(PlayerStatus.SELF_EXCLUDED);
+    when(playerRepository.findByIdForUpdate(player.getId())).thenReturn(Optional.of(player));
+    when(selfExclusionRepository.existsActiveForPlayer(
+            player.getId(), "player@example.com", "id-hash", FIXED_NOW))
+        .thenReturn(false);
+
+    var commit =
+        txService.commitLogin(
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60), false);
+
+    assertThat(commit).isInstanceOf(AuthTransactionService.LoginCommit.Excluded.class);
+    assertThat(player.getStatus()).isEqualTo(PlayerStatus.SELF_EXCLUDED);
+    verify(selfExclusionRepository, never()).expireActiveByPlayerId(any(), any());
+    verify(refreshTokenRepository, never()).save(any());
   }
 
   @Test
@@ -235,7 +256,7 @@ class AuthTransactionServiceTest {
 
     var commit =
         txService.commitLogin(
-            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60));
+            player.getId(), "id-hash", "hash", UUID.randomUUID(), FIXED_NOW.plusSeconds(60), false);
 
     assertThat(commit).isInstanceOf(AuthTransactionService.LoginCommit.Excluded.class);
     verify(refreshTokenRepository, never()).save(any());
