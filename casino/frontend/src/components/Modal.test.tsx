@@ -227,6 +227,37 @@ describe("Modal", () => {
     document.body.style.overflow = "";
   });
 
+  it("preserves pre-existing inert on background siblings after close", () => {
+    function InertHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <div inert data-testid="pre-inerted">
+            <span>Already inert</span>
+          </div>
+          <div data-testid="plain-background">
+            <button type="button" onClick={() => setOpen(true)}>
+              Open dialog
+            </button>
+          </div>
+          <Modal open={open} onClose={() => setOpen(false)} title="ConfirmSelfExclusion">
+            <button type="button">Inside action</button>
+          </Modal>
+        </>
+      );
+    }
+    render(<InertHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+
+    expect(screen.getByTestId("plain-background")).toHaveAttribute("inert");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("pre-inerted")).toHaveAttribute("inert");
+    expect(screen.getByTestId("plain-background")).not.toHaveAttribute("inert");
+  });
+
   it("skips hidden and fieldset-disabled elements when trapping", () => {
     function HiddenHarness() {
       const [open, setOpen] = useState(false);
@@ -246,6 +277,9 @@ describe("Modal", () => {
             <fieldset disabled>
               <button type="button">Fieldset disabled</button>
             </fieldset>
+            <span style={{ display: "none" }}>
+              <button type="button">Wrapped hidden</button>
+            </span>
             <button type="button">Visible first</button>
             <button type="button" onClick={() => setOpen(false)}>
               Visible last

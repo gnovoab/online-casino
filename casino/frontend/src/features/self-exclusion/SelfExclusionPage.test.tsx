@@ -1,6 +1,12 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getExcluded, getStoredSession, setStoredSession } from "../../auth/sessionStore";
+import {
+  getExcluded,
+  getStoredSession,
+  replaceStoredSession,
+  setStoredSession,
+  wipeSession,
+} from "../../auth/sessionStore";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../../test/fakeBroadcastChannel";
 import { renderRouter } from "../../test/renderRouter";
 
@@ -140,6 +146,88 @@ describe("SelfExclusionPage", () => {
     expect(screen.getByLabelText("Confirm Current Password")).toHaveFocus();
     expect(getStoredSession()?.accessToken).toBe("jwt-session");
     expect(router.state.location.pathname).toBe("/self-exclusion");
+  });
+
+  it("does not blame the password on TOKEN_EXPIRED when refresh fails; guard expired redirect wins", async () => {
+    let refreshCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        if (path === "/v1/auth/refresh") {
+          refreshCalls += 1;
+          return Promise.resolve(
+            refreshCalls === 1
+              ? tokenResponse()
+              : json({ errorCode: "INVALID_REFRESH_TOKEN" }, 401),
+          );
+        }
+        return Promise.resolve(json({ errorCode: "TOKEN_EXPIRED" }, 401));
+      }),
+    );
+
+    const { router } = renderRouter("/self-exclusion");
+    await screen.findByRole("heading", { name: "Self-Exclusion" });
+    fillJourney();
+    fireEvent.click(screen.getByRole("button", { name: /review & confirm self-exclusion/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Self-Exclusion" }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(
+      await screen.findByText("Your session has expired. Please sign in again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/current password is incorrect/i)).not.toBeInTheDocument();
+  });
+
+  it("shows the unavailable banner (not wrong-password) for a non-credential 401 with session intact", async () => {
+    let resolvePost: (res: Response) => void = () => undefined;
+    const postResponse = new Promise<Response>((resolve) => {
+      resolvePost = resolve;
+    });
+    stubFetch(() => postResponse);
+
+    renderRouter("/self-exclusion");
+    await screen.findByRole("heading", { name: "Self-Exclusion" });
+    fillJourney();
+    fireEvent.click(screen.getByRole("button", { name: /review & confirm self-exclusion/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Self-Exclusion" }));
+
+    // Logout+login during the flight advances the generation: the refresh
+    // write is dropped, the original TOKEN_EXPIRED surfaces, session untouched.
+    act(() => {
+      wipeSession(false);
+      replaceStoredSession({
+        accessToken: "jwt-new-login",
+        expiresAt: Date.now() + 900_000,
+        lastLoginAt: null,
+      });
+    });
+    resolvePost(json({ errorCode: "TOKEN_EXPIRED" }, 401));
+
+    expect(
+      await screen.findByText(
+        "We couldn’t activate self-exclusion right now. Please try again shortly.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/current password is incorrect/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Confirm Current Password")).toHaveValue("StrongPass123!");
+    expect(getStoredSession()?.accessToken).toBe("jwt-new-login");
+  });
+
+  it("shows the unavailable banner on a 400 with no field errors", async () => {
+    stubFetch(() => Promise.resolve(json({ errorCode: "VALIDATION_ERROR", fieldErrors: [] }, 400)));
+
+    renderRouter("/self-exclusion");
+    await screen.findByRole("heading", { name: "Self-Exclusion" });
+    fillJourney();
+    fireEvent.click(screen.getByRole("button", { name: /review & confirm self-exclusion/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Self-Exclusion" }));
+
+    expect(
+      await screen.findByText(
+        "We couldn’t activate self-exclusion right now. Please try again shortly.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("redirects to responsible gambling on 403 already excluded", async () => {
