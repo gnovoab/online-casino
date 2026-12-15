@@ -1,5 +1,6 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setStoredSession } from "../../auth/sessionStore";
 import { mockFetch } from "../../test/mockFetch";
 import { renderAt } from "../../test/renderAt";
 
@@ -20,6 +21,8 @@ function submit(identifier = "lucky_player", password = "StrongPass123!") {
 describe("LoginPage", () => {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
   afterEach(() => {
+    cleanup();
+    setStoredSession(null);
     vi.useRealTimers();
     vi.unstubAllGlobals();
     window.sessionStorage.clear();

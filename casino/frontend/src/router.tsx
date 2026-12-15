@@ -1,0 +1,45 @@
+import { createBrowserRouter, type RouteObject } from "react-router-dom";
+import { App } from "./App";
+import { LoginPage } from "./features/auth/LoginPage";
+import { RegisterPage } from "./features/auth/RegisterPage";
+import { LobbyPage } from "./features/lobby/LobbyPage";
+import { ProfilePage } from "./features/profile/ProfilePage";
+import { ResponsibleGamblingPage } from "./features/responsible-gambling/ResponsibleGamblingPage";
+import { SelfExclusionPage } from "./features/self-exclusion/SelfExclusionPage";
+import { WalletPage } from "./features/wallet/WalletPage";
+import { ProtectedRoute, PublicRoute } from "./routes/guards";
+
+export const routes: RouteObject[] = [
+  {
+    element: <App />,
+    children: [
+      {
+        element: <PublicRoute />,
+        children: [
+          { path: "/", element: <LobbyPage /> },
+          { path: "/responsible-gambling", element: <ResponsibleGamblingPage /> },
+        ],
+      },
+      {
+        element: <PublicRoute redirectAuthenticated="returnTo" />,
+        children: [{ path: "/login", element: <LoginPage /> }],
+      },
+      {
+        element: <PublicRoute redirectAuthenticated="home" />,
+        children: [{ path: "/register", element: <RegisterPage /> }],
+      },
+      {
+        element: <ProtectedRoute />,
+        children: [
+          { path: "/wallet", element: <WalletPage /> },
+          { path: "/profile", element: <ProfilePage /> },
+          { path: "/self-exclusion", element: <SelfExclusionPage /> },
+        ],
+      },
+    ],
+  },
+];
+
+export function createAppRouter() {
+  return createBrowserRouter(routes);
+}

@@ -1,5 +1,6 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setStoredSession } from "../../auth/sessionStore";
 import { mockFetch } from "../../test/mockFetch";
 import { renderAt } from "../../test/renderAt";
 
@@ -31,7 +32,11 @@ function fillAndSubmit(overrides: Record<string, string> = {}) {
 }
 
 describe("RegisterPage", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    cleanup();
+    setStoredSession(null);
+    vi.unstubAllGlobals();
+  });
 
   it("renders grouped fields with a GB default country and hints", () => {
     renderAt("/register");

@@ -1,16 +1,13 @@
-import { StrictMode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../App";
-import { AuthProvider } from "./AuthProvider";
+import { renderRouter } from "../test/renderRouter";
 import { setStoredSession } from "./sessionStore";
 
 describe("AuthProvider session lifecycle", () => {
   afterEach(() => {
     cleanup();
-    vi.restoreAllMocks();
     setStoredSession(null);
+    vi.restoreAllMocks();
   });
 
   it("restores session on mount via POST /v1/auth/refresh with X-Casino-Client: web and logs out", async () => {
@@ -29,13 +26,7 @@ describe("AuthProvider session lifecycle", () => {
       )
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
-    render(
-      <MemoryRouter>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
-      </MemoryRouter>,
-    );
+    renderRouter("/");
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Signed in");
@@ -83,13 +74,7 @@ describe("AuthProvider session lifecycle", () => {
       )
       .mockRejectedValueOnce(new Error("offline"));
 
-    render(
-      <MemoryRouter>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
-      </MemoryRouter>,
-    );
+    renderRouter("/");
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Log Out" })).toBeInTheDocument();
@@ -115,15 +100,7 @@ describe("AuthProvider session lifecycle", () => {
       ),
     );
 
-    render(
-      <StrictMode>
-        <MemoryRouter>
-          <AuthProvider>
-            <App />
-          </AuthProvider>
-        </MemoryRouter>
-      </StrictMode>,
-    );
+    renderRouter("/", true);
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Signed in");
