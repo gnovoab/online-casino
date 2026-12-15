@@ -11,6 +11,9 @@ export type RegisterPlayerRequest = components["schemas"]["RegisterPlayerRequest
 export type LoginRequest = components["schemas"]["LoginRequest"];
 export type AuthTokenResponse = components["schemas"]["AuthTokenResponse"];
 export type PlayerProfileResponse = components["schemas"]["PlayerProfileResponse"];
+export type SelfExclusionDuration = components["schemas"]["SelfExclusionDuration"];
+export type SelfExclusionRequest = components["schemas"]["SelfExclusionRequest"];
+export type SelfExclusionResponse = components["schemas"]["SelfExclusionResponse"];
 export type FieldError = NonNullable<components["schemas"]["ProblemDetail"]["fieldErrors"]>[number];
 
 /** Typed RFC 9457 error. Only `errorCode`, `status` and field errors are exposed, never server detail. */
@@ -150,16 +153,27 @@ export async function apiRequest<TResponse>(
   // in flight (before its 401 arrives) still invalidates the refresh/replay below.
   const generationAtSend = getAuthGeneration();
   let res = await send(method, path, options);
+  let parsedError: ApiError | null = null;
   if (res.status === 401 && authenticated) {
     const refreshed = await refreshForRetry(generationAtSend);
     if (refreshed) {
       res = await send(method, path, options);
-      if (res.status === 401 && getAuthGeneration() === generationAtSend) wipeSession(false);
+      if (res.status === 401) {
+        parsedError = await toApiError(res);
+        // INVALID_CREDENTIALS on the replay is an endpoint credential check
+        // (e.g. wrong current password), not a dead session: the refresh just
+        // succeeded, so keep the session and let the caller surface the error.
+        if (
+          parsedError.errorCode !== "INVALID_CREDENTIALS" &&
+          getAuthGeneration() === generationAtSend
+        )
+          wipeSession(false);
+      }
     }
   }
   if (res.status === 204) return undefined as TResponse;
   if (res.ok) return (await res.json()) as TResponse;
-  const error = await toApiError(res);
+  const error = parsedError ?? (await toApiError(res));
   if (
     error.status === 403 &&
     EXCLUDED_CODES.has(error.errorCode) &&
@@ -182,4 +196,18 @@ export async function loginPlayer(req: LoginRequest): Promise<AuthTokenResponse>
 export async function logoutPlayer(): Promise<void> {
   await awaitInFlightRefresh();
   return apiRequest<void>("POST", "/v1/auth/logout", { headers: CLIENT_HEADERS, auth: false });
+}
+
+/**
+ * Activates self-exclusion server-side (all sessions revoked, cookie cleared).
+ * On 201 the local session is wiped as excluded immediately (same terminal
+ * state as the 403 path) and sibling tabs are notified token-free.
+ */
+export async function selfExcludePlayer(req: SelfExclusionRequest): Promise<SelfExclusionResponse> {
+  const res = await apiRequest<SelfExclusionResponse>("POST", "/v1/players/me/self-exclusions", {
+    body: req,
+  });
+  wipeSession(true);
+  broadcastAuthEvent("self-excluded");
+  return res;
 }
