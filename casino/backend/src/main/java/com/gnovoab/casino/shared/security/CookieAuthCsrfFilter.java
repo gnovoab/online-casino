@@ -9,6 +9,8 @@ import java.util.Enumeration;
 import java.util.Locale;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -38,6 +40,15 @@ public class CookieAuthCsrfFilter extends OncePerRequestFilter {
 
   public static final String CLIENT_HEADER_NAME = "X-Casino-Client";
   public static final String EXPECTED_CLIENT_VALUE = "web";
+
+  private static final Logger LOG = LoggerFactory.getLogger(CookieAuthCsrfFilter.class);
+
+  private static final String SERVICE_UNAVAILABLE_PROBLEM_JSON =
+      "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
+          + "\"title\":\"Service Unavailable\","
+          + "\"status\":503,"
+          + "\"detail\":\"Service temporarily unavailable. Please retry shortly.\","
+          + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}";
 
   private static final PathPattern REFRESH_PATTERN =
       PathPatternParser.defaultInstance.parse("/v1/auth/refresh");
@@ -76,23 +87,31 @@ public class CookieAuthCsrfFilter extends OncePerRequestFilter {
       return;
     }
 
-    if (!hasAllowedExactOrigin(request)) {
-      response.addHeader(HttpHeaders.VARY, HttpHeaders.ORIGIN);
-      writeForbidden(
-          response,
-          "CSRF_ORIGIN_REJECTED",
-          "Origin Rejected",
-          "Request origin is missing or not allowed.");
-      return;
-    }
+    try {
+      if (!hasAllowedExactOrigin(request)) {
+        response.addHeader(HttpHeaders.VARY, HttpHeaders.ORIGIN);
+        writeForbidden(
+            response,
+            "CSRF_ORIGIN_REJECTED",
+            "Origin Rejected",
+            "Request origin is missing or not allowed.");
+        return;
+      }
 
-    if (!hasValidClientHeader(request)) {
-      SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
-      writeForbidden(
-          response,
-          "INVALID_CLIENT_HEADER",
-          "Invalid Client Header",
-          "Missing or invalid X-Casino-Client header.");
+      if (!hasValidClientHeader(request)) {
+        SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
+        writeForbidden(
+            response,
+            "INVALID_CLIENT_HEADER",
+            "Invalid Client Header",
+            "Missing or invalid X-Casino-Client header.");
+        return;
+      }
+    } catch (RuntimeException ex) {
+      LOG.warn("Cookie-auth CSRF validation failed: {}", ex.getClass().getName());
+      response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
+      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+      response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);
       return;
     }
 
