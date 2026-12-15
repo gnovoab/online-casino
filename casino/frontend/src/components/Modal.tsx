@@ -1,0 +1,88 @@
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
+
+type Props = {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  closeOnEscape?: boolean;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  children: ReactNode;
+};
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Accessible dialog (ui-spec §7/§8): focus trap, Escape handling, focus restore. */
+export function Modal({
+  open,
+  onClose,
+  title,
+  closeOnEscape = true,
+  initialFocusRef,
+  children,
+}: Props) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const dialogEl: HTMLDivElement = dialog;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const initial =
+      initialFocusRef?.current ?? dialogEl.querySelector<HTMLElement>(FOCUSABLE) ?? dialogEl;
+    initial.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        if (closeOnEscape) onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [...dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    dialog.addEventListener("keydown", handleKeyDown);
+    return () => {
+      dialog.removeEventListener("keydown", handleKeyDown);
+      if (previouslyFocused && document.contains(previouslyFocused)) {
+        previouslyFocused.focus();
+      }
+    };
+  }, [open, closeOnEscape, initialFocusRef]);
+
+  if (!open) return null;
+
+  return (
+    <div className="modal-overlay">
+      <div
+        ref={dialogRef}
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+      >
+        <h2 id={titleId}>{title}</h2>
+        {children}
+      </div>
+    </div>
+  );
+}
