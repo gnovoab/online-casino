@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/authContext";
+import { getSessionUsername, subscribeSession } from "../auth/sessionStore";
 import { Button } from "./Button";
 import { Skeleton } from "./Skeleton";
 
 export function Shell({ children }: { children: ReactNode }) {
   const { session, loading, logout } = useAuth();
+  const username = useSyncExternalStore(subscribeSession, getSessionUsername);
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
   const inFlightRef = useRef(false);
@@ -65,6 +67,7 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
           {!loading && session && (
             <>
+              {username && <span className="header-username">{username}</span>}
               <NavLink to="/wallet">Wallet</NavLink>
               <NavLink to="/profile">Profile</NavLink>
               <Button type="button" variant="secondary" loading={loggingOut} onClick={handleLogout}>

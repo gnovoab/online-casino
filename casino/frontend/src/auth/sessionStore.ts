@@ -14,6 +14,27 @@ export function getStoredSession(): Session | null {
 }
 
 /**
+ * Display-only username decoded from the access token's `username` claim
+ * (issued by the backend on login/refresh). Never trusted for authorization,
+ * never sent anywhere, never stored separately; malformed/opaque tokens yield null.
+ */
+export function getSessionUsername(): string | null {
+  try {
+    const token = current?.accessToken;
+    if (typeof token !== "string") return null;
+    const payload = token.split(".")[1];
+    if (!payload) return null;
+    const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
+    const claims = JSON.parse(atob(padded.replace(/-/g, "+").replace(/_/g, "/"))) as {
+      username?: unknown;
+    };
+    return typeof claims.username === "string" && claims.username ? claims.username : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Monotonic counter bumped by user-intent session changes (login, logout, terminal
  * wipes). Refresh adoption does not bump it, so in-flight requests can tell a logout
  * during their first flight apart from a transparent token renewal.
