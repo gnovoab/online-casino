@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "../../auth/AuthProvider";
 import { setStoredSession } from "../../auth/sessionStore";
 import { LobbyPage } from "./LobbyPage";
 import type { GameCatalogItem } from "./useLobbyGames";
@@ -82,16 +83,29 @@ function stubLobbyFetch(handler: (url: string) => Response | Promise<Response>) 
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     calls.push({ url, init });
+    // LobbyPage reads the auth session for its CTA, so tests render inside
+    // AuthProvider; its bootstrap refresh always fails as a guest here
+    // (a pre-set in-memory session survives a 401 bootstrap — see
+    // AuthProvider). Catalog requests go to the per-test handler.
+    if (url === "/v1/auth/refresh") {
+      return Promise.resolve(jsonResponse(401, { errorCode: "INVALID_REFRESH_TOKEN" }));
+    }
     return Promise.resolve(handler(url));
   });
   vi.stubGlobal("fetch", fn);
   return calls;
 }
 
+function lobbyCalls(calls: { url: string; init?: RequestInit }[]) {
+  return calls.filter((call) => call.url.startsWith("/v1/lobby/games"));
+}
+
 function renderLobby(state?: unknown) {
   return render(
     <MemoryRouter initialEntries={[{ pathname: "/", state }]}>
-      <LobbyPage />
+      <AuthProvider>
+        <LobbyPage />
+      </AuthProvider>
     </MemoryRouter>,
   );
 }
@@ -136,9 +150,10 @@ describe("LobbyPage", () => {
     );
     expect(screen.getByText("8 games")).toBeInTheDocument();
 
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe("/v1/lobby/games");
-    const headers = calls[0].init?.headers as Record<string, string>;
+    const catalogCalls = lobbyCalls(calls);
+    expect(catalogCalls).toHaveLength(1);
+    expect(catalogCalls[0].url).toBe("/v1/lobby/games");
+    const headers = catalogCalls[0].init?.headers as Record<string, string>;
     expect(headers.Authorization).toBeUndefined();
   });
 
@@ -154,9 +169,14 @@ describe("LobbyPage", () => {
     expect(
       await screen.findByRole("heading", { level: 2, name: "Hi-Lo Card Game" }),
     ).toBeInTheDocument();
-    expect(calls.map((call) => call.url)).toEqual(["/v1/lobby/games"]);
-    const headers = calls[0].init?.headers as Record<string, string>;
+    const catalogCalls = lobbyCalls(calls);
+    expect(catalogCalls.map((call) => call.url)).toEqual(["/v1/lobby/games"]);
+    const headers = catalogCalls[0].init?.headers as Record<string, string>;
     expect(headers.Authorization).toBeUndefined();
+    // Authenticated COMING_SOON treatment is unchanged: disabled CTA.
+    const comingSoonButtons = screen.getAllByRole("button", { name: "Coming Soon" });
+    expect(comingSoonButtons).toHaveLength(8);
+    for (const button of comingSoonButtons) expect(button).toBeDisabled();
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
   });
@@ -186,20 +206,20 @@ describe("LobbyPage", () => {
     );
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByText("4 games")).toBeInTheDocument();
-    expect(calls.at(-1)?.url).toContain("category=VIRTUAL_SPORT");
+    expect(lobbyCalls(calls).at(-1)?.url).toContain("category=VIRTUAL_SPORT");
 
     fireEvent.click(screen.getByRole("button", { name: "Casino Games" }));
     expect(await screen.findByRole("heading", { level: 2, name: "Roulette" })).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { level: 2, name: "Virtual Football" }),
     ).not.toBeInTheDocument();
-    expect(calls.at(-1)?.url).toContain("category=CASINO_GAME");
+    expect(lobbyCalls(calls).at(-1)?.url).toContain("category=CASINO_GAME");
 
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(
       await screen.findByRole("heading", { level: 2, name: "Virtual Tennis" }),
     ).toBeInTheDocument();
-    expect(calls.at(-1)?.url).toBe("/v1/lobby/games");
+    expect(lobbyCalls(calls).at(-1)?.url).toBe("/v1/lobby/games");
   });
 
   it("shows an accessible loading region while the catalog is in flight", async () => {
@@ -256,14 +276,17 @@ describe("LobbyPage", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("treats a 401 from the public catalog as a load error without any refresh attempt", async () => {
+  it("treats a 401 from the public catalog as a load error and does not refresh for the catalog", async () => {
     const calls = stubLobbyFetch(() =>
       jsonResponse(401, { title: "Unauthorized", status: 401, errorCode: "UNAUTHORIZED" }),
     );
     renderLobby();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/load the game catalog/i);
-    expect(calls.map((call) => call.url)).toEqual(["/v1/lobby/games"]);
+    expect(lobbyCalls(calls).map((call) => call.url)).toEqual(["/v1/lobby/games"]);
+    // The only refresh is AuthProvider's one-time bootstrap; the catalog
+    // request itself is sent with auth: false and never triggers a refresh.
+    expect(calls.filter((call) => call.url === "/v1/auth/refresh")).toHaveLength(1);
   });
 
   it("treats a malformed success body as a load error instead of crashing", async () => {
@@ -300,7 +323,12 @@ describe("LobbyPage", () => {
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("renders an Available badge and enabled Play button for an AVAILABLE game", async () => {
+  it("renders an Available badge and enabled Play button for an AVAILABLE game for an active player", async () => {
+    setStoredSession({
+      accessToken: "jwt-test-session",
+      expiresAt: Date.now() + 900_000,
+      lastLoginAt: null,
+    });
     stubLobbyFetch(() =>
       jsonResponse(200, {
         games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
@@ -309,8 +337,67 @@ describe("LobbyPage", () => {
     renderLobby();
 
     expect(await screen.findByText("Available")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).not.toBeDisabled();
+    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    expect(play).not.toBeDisabled();
     expect(screen.getByText("1 game")).toBeInTheDocument();
+    // Phase 1 has no launch target (ui-spec §5.1 Phase 2+): an active
+    // player's Play click opens no dialog.
+    fireEvent.click(play);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("guest Play on an AVAILABLE game opens the auth modal and Escape restores focus to Play", async () => {
+    stubLobbyFetch(() =>
+      jsonResponse(200, {
+        games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+      }),
+    );
+    renderLobby();
+
+    expect(await screen.findByText("Available")).toBeInTheDocument();
+    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    expect(play).not.toBeDisabled();
+
+    play.focus();
+    fireEvent.click(play);
+
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Sign in to play Hi-Lo Card Game" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    expect(screen.getByText(/ACTIVE 18\+/)).toBeInTheDocument();
+    const login = screen.getByRole("link", { name: "Log In" });
+    expect(login).toHaveAttribute("href", "/login?returnTo=%2F");
+    expect(screen.getByRole("link", { name: "Create Account" })).toHaveAttribute(
+      "href",
+      "/register",
+    );
+    // Initial focus lands on the primary safe control (Log In, ui-spec §7).
+    expect(login).toHaveFocus();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(play).toHaveFocus();
+  });
+
+  it("guest Continue Browsing closes the auth modal and restores focus to Play", async () => {
+    stubLobbyFetch(() =>
+      jsonResponse(200, {
+        games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+      }),
+    );
+    renderLobby();
+
+    const play = await screen.findByRole("button", { name: "Play Hi-Lo Card Game" });
+    play.focus();
+    fireEvent.click(play);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue Browsing" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(play).toHaveFocus();
   });
 
   it("CR-1: re-clicking the selected category after a failed load refetches and recovers", async () => {
@@ -340,7 +427,10 @@ describe("LobbyPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Loading games" })).not.toBeInTheDocument();
-    expect(calls.map((call) => call.url)).toEqual(["/v1/lobby/games", "/v1/lobby/games"]);
+    expect(lobbyCalls(calls).map((call) => call.url)).toEqual([
+      "/v1/lobby/games",
+      "/v1/lobby/games",
+    ]);
   });
 
   it("CR-1: re-clicking the active category after success refetches and does not stay busy", async () => {
@@ -355,7 +445,7 @@ describe("LobbyPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "All" }));
 
-    await waitFor(() => expect(calls).toHaveLength(2));
+    await waitFor(() => expect(lobbyCalls(calls)).toHaveLength(2));
     await waitFor(() =>
       expect(screen.getByRole("region", { name: "Games" })).not.toHaveAttribute(
         "aria-busy",
