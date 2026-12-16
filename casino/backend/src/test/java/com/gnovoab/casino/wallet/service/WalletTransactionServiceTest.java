@@ -44,7 +44,7 @@ import org.springframework.http.HttpStatus;
 class WalletTransactionServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-11T10:20:00Z");
-  private static final String KEY = "key-12345678";
+  private static final String KEY = "deposit-0001";
 
   private PlayerRepository playerRepository;
   private WalletRepository walletRepository;

@@ -171,11 +171,11 @@ class WalletDepositIntegrationTest {
     String token = issueToken(player);
 
     mockMvc
-        .perform(depositRequest(token, "bounds-key-001", "1.00"))
+        .perform(depositRequest(token, "deposit-0010", "1.00"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.balanceAfter").value(1.00));
     mockMvc
-        .perform(depositRequest(token, "bounds-key-002", "10000.00"))
+        .perform(depositRequest(token, "deposit-0011", "10000.00"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.balanceAfter").value(10001.00));
 
@@ -505,6 +505,7 @@ class WalletDepositIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(
             jsonPath("$.paths['/v1/wallets/me/deposits'].post.operationId").value("depositFunds"))
+        .andExpect(jsonPath("$.paths['/v1/wallets/me/deposits'].post.responses['503']").exists())
         .andExpect(jsonPath("$.components.schemas.WalletMutationRequest").exists())
         .andExpect(jsonPath("$.components.schemas.WalletTransactionResponse").exists());
   }
