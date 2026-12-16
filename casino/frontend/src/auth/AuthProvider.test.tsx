@@ -22,6 +22,20 @@ function authFetchMock(refresh: () => Promise<Response>, logout: () => Promise<R
       typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     if (url === "/v1/auth/refresh") return refresh();
     if (url === "/v1/auth/logout") return logout();
+    if (url === "/v1/wallets/me") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            walletId: "w-1",
+            playerId: "p-1",
+            balance: 10,
+            currency: "PLAY",
+            updatedAt: "2026-12-11T10:20:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
     // S-2: only the lobby catalog gets the empty-catalog fallback; any
     // other unmatched URL fails loudly instead of silently succeeding.
     if (url === "/v1/lobby/games" || url.startsWith("/v1/lobby/games?")) {
@@ -91,6 +105,9 @@ describe("AuthProvider session lifecycle", () => {
         headers: expect.objectContaining({ "X-Casino-Client": "web" }),
       }),
     );
+    expect(
+      fetchMock.mock.calls.filter(([input]) => String(input).includes("/v1/auth/logout")),
+    ).toHaveLength(1);
   });
 
   it("clears local session even when logout request fails", async () => {
@@ -135,9 +152,10 @@ describe("AuthProvider session lifecycle", () => {
     );
 
   it("shows the signed-out confirmation on the lobby after explicit logout", async () => {
-    vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(refreshOkResponse())
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    );
 
     renderRouter("/wallet");
     await waitFor(() => {
@@ -241,7 +259,7 @@ describe("AuthProvider session lifecycle", () => {
       sibling.postMessage({ type: "logged-out" });
     });
     expect(getStoredSession()).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/v1/auth/refresh")).toHaveLength(1);
 
     act(() => {
       setStoredSession({

@@ -219,16 +219,29 @@ describe("route guards", () => {
     async (errorCode) => {
       vi.stubGlobal(
         "fetch",
-        vi.fn((path: string) =>
-          path === "/v1/auth/refresh"
-            ? Promise.resolve(refreshOk())
-            : Promise.resolve(
-                new Response(JSON.stringify({ errorCode }), {
-                  status: 403,
-                  headers: { "Content-Type": "application/json" },
+        vi.fn((path: string) => {
+          if (path === "/v1/auth/refresh") return Promise.resolve(refreshOk());
+          if (path === "/v1/wallets/me") {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  walletId: "w-1",
+                  playerId: "p-1",
+                  balance: 10,
+                  currency: "PLAY",
+                  updatedAt: "2026-12-11T10:20:00Z",
                 }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
               ),
-        ),
+            );
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify({ errorCode }), {
+              status: 403,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }),
       );
 
       const { router } = renderRouter("/wallet");
@@ -236,7 +249,7 @@ describe("route guards", () => {
       expect(getStoredSession()?.accessToken).toBe("jwt-session");
 
       await act(async () => {
-        await expect(apiRequest("GET", "/v1/wallets/me")).rejects.toBeInstanceOf(ApiError);
+        await expect(apiRequest("GET", "/v1/players/me")).rejects.toBeInstanceOf(ApiError);
       });
       expect(getStoredSession()).toBeNull();
       await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
