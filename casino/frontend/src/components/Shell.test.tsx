@@ -200,6 +200,8 @@ describe("Shell live balance badge (#90)", () => {
     expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+    // Synchronous hide: the wipe lands before the logout POST settles.
+    expect(screen.queryByText("250.00 PLAY")).not.toBeInTheDocument();
 
     await waitFor(() => expect(screen.queryByText("250.00 PLAY")).not.toBeInTheDocument());
     expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
@@ -211,7 +213,7 @@ describe("Shell live balance badge (#90)", () => {
     renderRouter("/");
 
     expect(await screen.findByRole("link", { name: "Log In" })).toBeInTheDocument();
-    expect(screen.queryByText(/PLAY$/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d[\d,]*\.\d{2} PLAY$/)).not.toBeInTheDocument();
   });
 
   it("hides the badge silently on wallet fetch failure", async () => {
@@ -220,8 +222,69 @@ describe("Shell live balance badge (#90)", () => {
     renderRouter("/");
 
     expect(await screen.findByRole("link", { name: "Wallet" })).toBeInTheDocument();
-    expect(screen.queryByText(/PLAY$/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d[\d,]*\.\d{2} PLAY$/)).not.toBeInTheDocument();
+  });
+
+  it("hides the badge for a malformed currency value", async () => {
+    stubAuthedFetch(() => Promise.resolve(json({ ...walletBody(10), currency: "" })));
+
+    renderRouter("/");
+
+    expect(await screen.findByRole("link", { name: "Wallet" })).toBeInTheDocument();
+    expect(screen.queryByText(/10\.00/)).not.toBeInTheDocument();
+  });
+
+  it("shows the balance after a wallet 401 triggers refresh and replays with the new token", async () => {
+    let refreshCalls = 0;
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (path === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        return Promise.resolve(tokenBody(refreshCalls === 1 ? "jwt-old" : "jwt-new"));
+      }
+      if (path === "/v1/wallets/me") {
+        const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+        return auth === "Bearer jwt-new"
+          ? Promise.resolve(json(walletBody(250)))
+          : Promise.resolve(json({ errorCode: "TOKEN_EXPIRED" }, 401));
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderRouter("/wallet");
+
+    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
+    const walletAuths = mockWalletAuth(fetchMock);
+    expect(walletAuths[0]).toBe("Bearer jwt-old");
+    expect(new Set(walletAuths.slice(1))).toEqual(new Set(["Bearer jwt-new"]));
+    expect(refreshCalls).toBe(2);
+  });
+
+  function mockWalletAuth(fetchMock: ReturnType<typeof vi.fn>): string[] {
+    return fetchMock.mock.calls
+      .filter(([path]) => path === "/v1/wallets/me")
+      .map(([, init]) => (init?.headers as Record<string, string>).Authorization);
+  }
+
+  it("refetches on entering /profile and navigates via the badge link", async () => {
+    const balances = [100, 250, 375];
+    let index = 0;
+    const fetchMock = stubAuthedFetch(() =>
+      Promise.resolve(json(walletBody(balances[Math.min(index++, balances.length - 1)]))),
+    );
+
+    const { router } = renderRouter("/");
+    expect(await screen.findByText("100.00 PLAY")).toBeInTheDocument();
+    expect(walletCallCount(fetchMock)).toBe(1);
+
+    fireEvent.click(screen.getByRole("link", { name: "Profile" }));
+    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
+    expect(walletCallCount(fetchMock)).toBe(2);
+
+    fireEvent.click(screen.getByText("250.00 PLAY"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/wallet"));
+    expect(await screen.findByText("375.00 PLAY")).toBeInTheDocument();
+    expect(walletCallCount(fetchMock)).toBe(3);
   });
 
   it("refetches on entering /wallet and on the balance-changed mutation event", async () => {

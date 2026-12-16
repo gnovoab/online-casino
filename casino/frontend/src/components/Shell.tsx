@@ -41,7 +41,12 @@ function useWalletBalance(): string | null {
     apiRequest<WalletResponse>("GET", "/v1/wallets/me")
       .then((res) => {
         if (cancelled || getAuthGeneration() !== generationAtFetch) return;
-        if (typeof res.balance !== "number" || !Number.isFinite(res.balance))
+        if (
+          typeof res.balance !== "number" ||
+          !Number.isFinite(res.balance) ||
+          typeof res.currency !== "string" ||
+          !res.currency
+        )
           throw new Error("Malformed wallet response");
         setBalance({
           token,
