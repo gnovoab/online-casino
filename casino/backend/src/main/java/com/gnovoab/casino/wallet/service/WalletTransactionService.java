@@ -2,6 +2,9 @@ package com.gnovoab.casino.wallet.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.repository.PlayerRepository;
@@ -32,13 +35,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Transactional deposit write path (ADR-002). Locks {@code players} then {@code wallets} with
- * {@code SELECT ... FOR UPDATE}, re-verifies {@code ACTIVE} status under the player lock before
- * crediting (PR #35 Tier-2 guardrail: the read-path port lookup must not be copied into mutations),
- * then applies idempotency replay/conflict semantics (24h retention, specs §5) and appends balance
- * change + ledger entry + idempotency marker atomically in this one transaction. Lock-wait expiry
- * (session {@code lock_timeout}, board #41) rolls the whole transaction back — no marker or ledger
- * tombstone survives a 503, so a retry reusing the same key applies once.
+ * Transactional deposit write path (ADR-002): locks {@code players} then {@code wallets} ({@code
+ * SELECT ... FOR UPDATE}), re-verifies {@code ACTIVE} under the player lock before crediting (PR
+ * #35 Tier-2 guardrail), then applies 24h idempotency replay/conflict (specs §5) and appends
+ * balance + ledger + marker atomically. Lock-timeout rollback (board #41) leaves no tombstone.
  */
 @Service
 public class WalletTransactionService {
@@ -46,11 +46,18 @@ public class WalletTransactionService {
   private static final Logger LOG = LoggerFactory.getLogger(WalletTransactionService.class);
   private static final Duration IDEMPOTENCY_RETENTION = Duration.ofHours(24);
 
+  // Boot 4 registers no ObjectMapper bean (JwtService precedent: own instance). JavaTimeModule
+  // is required for Instant fields; timestamps stay ISO strings to mirror API wire format.
+  private static final ObjectMapper OBJECT_MAPPER =
+      JsonMapper.builder()
+          .addModule(new JavaTimeModule())
+          .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+          .build();
+
   private final PlayerRepository playerRepository;
   private final WalletRepository walletRepository;
   private final LedgerEntryRepository ledgerEntryRepository;
   private final IdempotencyRecordRepository idempotencyRecordRepository;
-  private final ObjectMapper objectMapper;
   private final Clock clock;
 
   public WalletTransactionService(
@@ -58,13 +65,11 @@ public class WalletTransactionService {
       WalletRepository walletRepository,
       LedgerEntryRepository ledgerEntryRepository,
       IdempotencyRecordRepository idempotencyRecordRepository,
-      ObjectMapper objectMapper,
       Clock clock) {
     this.playerRepository = playerRepository;
     this.walletRepository = walletRepository;
     this.ledgerEntryRepository = ledgerEntryRepository;
     this.idempotencyRecordRepository = idempotencyRecordRepository;
-    this.objectMapper = objectMapper;
     this.clock = clock;
   }
 
@@ -93,11 +98,6 @@ public class WalletTransactionService {
       }
       return deserializeResponse(existing.get().getResponseBody());
     }
-    if (existing.isPresent()) {
-      // Expired marker (retention elapsed): treat as a brand-new deposit (specs §5).
-      idempotencyRecordRepository.delete(existing.get());
-      idempotencyRecordRepository.flush();
-    }
     wallet.applyDeposit(normalizedAmount, now);
     walletRepository.save(wallet);
     LedgerEntry entry =
@@ -111,15 +111,23 @@ public class WalletTransactionService {
             now);
     ledgerEntryRepository.save(entry);
     WalletTransactionResponse response = WalletTransactionResponse.fromLedgerEntry(entry);
-    idempotencyRecordRepository.save(
-        new IdempotencyRecord(
-            wallet.getId(),
-            idempotencyKey,
-            requestHash,
-            HttpStatus.OK.value(),
-            serializeResponse(response),
-            now,
-            now.plus(IDEMPOTENCY_RETENTION)));
+    String responseBody = serializeResponse(response);
+    if (existing.isPresent()) {
+      // Expired marker (retention elapsed, specs §5): treat as a brand-new deposit by renewing
+      // the managed row in place (same PK, no delete+reinsert in one persistence context).
+      existing.get().renew(requestHash, responseBody, now, now.plus(IDEMPOTENCY_RETENTION));
+      idempotencyRecordRepository.save(existing.get());
+    } else {
+      idempotencyRecordRepository.save(
+          new IdempotencyRecord(
+              wallet.getId(),
+              idempotencyKey,
+              requestHash,
+              HttpStatus.OK.value(),
+              responseBody,
+              now,
+              now.plus(IDEMPOTENCY_RETENTION)));
+    }
     return response;
   }
 
@@ -137,7 +145,7 @@ public class WalletTransactionService {
 
   private String serializeResponse(WalletTransactionResponse response) {
     try {
-      return objectMapper.writeValueAsString(response);
+      return OBJECT_MAPPER.writeValueAsString(response);
     } catch (JsonProcessingException ex) {
       throw new IllegalStateException("Failed to serialize wallet transaction response", ex);
     }
@@ -145,7 +153,7 @@ public class WalletTransactionService {
 
   private WalletTransactionResponse deserializeResponse(String responseBody) {
     try {
-      return objectMapper.readValue(responseBody, WalletTransactionResponse.class);
+      return OBJECT_MAPPER.readValue(responseBody, WalletTransactionResponse.class);
     } catch (JsonProcessingException ex) {
       throw new IllegalStateException("Stored wallet transaction response is unreadable", ex);
     }

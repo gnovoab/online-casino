@@ -58,16 +58,20 @@ public class IdempotencyRecord {
     this.expiresAt = expiresAt;
   }
 
-  public Id getId() {
-    return id;
+  /**
+   * Replaces the stored payload of an expired marker being reused for a brand-new deposit (specs §5
+   * retention elapsed). Mutating the managed entity avoids delete+reinsert of the same primary key
+   * inside one persistence context.
+   */
+  public void renew(String requestHash, String responseBody, Instant createdAt, Instant expiresAt) {
+    this.requestHash = requestHash;
+    this.responseBody = responseBody;
+    this.createdAt = createdAt;
+    this.expiresAt = expiresAt;
   }
 
   public String getRequestHash() {
     return requestHash;
-  }
-
-  public int getResponseStatus() {
-    return responseStatus;
   }
 
   public String getResponseBody() {
