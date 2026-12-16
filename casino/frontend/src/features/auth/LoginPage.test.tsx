@@ -1,6 +1,9 @@
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "../../auth/AuthProvider";
 import { setStoredSession } from "../../auth/sessionStore";
+import { LoginPage } from "./LoginPage";
 import { mockFetch } from "../../test/mockFetch";
 import { renderAt } from "../../test/renderAt";
 
@@ -34,6 +37,36 @@ describe("LoginPage", () => {
     expect(await screen.findByRole("heading", { name: "Sign In" })).toBeInTheDocument();
     expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
+  it("consumes the registered banner on first submit so it never resurrects (#83)", async () => {
+    mockFetch(401, problem(401, "INVALID_CREDENTIALS"));
+    render(
+      <MemoryRouter initialEntries={[{ pathname: "/login", state: { registered: true } }]}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText("Account created. Sign in to start playing with play-money."),
+    ).toBeInTheDocument();
+
+    submit();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid email/username or password.",
+    );
+    expect(screen.queryByText(/account created/i)).not.toBeInTheDocument();
+
+    // Password was cleared by the failure; an empty resubmit is a validation
+    // error and must not resurrect the consumed registered banner.
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+    const password = screen.getByLabelText("Password");
+    expect(password).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByText(/account created/i)).not.toBeInTheDocument();
   });
 
   it("shows field errors and focuses the first invalid input on a single error", () => {
