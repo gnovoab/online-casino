@@ -9,6 +9,33 @@ import {
   setStoredSession,
 } from "./sessionStore";
 
+/**
+ * URL-dispatching fetch stub: the lobby (`/`) now performs its real public
+ * catalog fetch on mount (child effect runs before this provider's bootstrap
+ * refresh), so order-based `mockResolvedValueOnce` queues would feed the
+ * refresh response to the catalog. Dispatch by URL instead; lobby requests
+ * get an empty catalog.
+ */
+function authFetchMock(refresh: () => Promise<Response>, logout: () => Promise<Response>) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
+    if (url === "/v1/auth/refresh") return refresh();
+    if (url === "/v1/auth/logout") return logout();
+    // S-2: only the lobby catalog gets the empty-catalog fallback; any
+    // other unmatched URL fails loudly instead of silently succeeding.
+    if (url === "/v1/lobby/games" || url.startsWith("/v1/lobby/games?")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ games: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+    throw new Error(`Unexpected fetch in authFetchMock: ${url}`);
+  });
+}
+
 describe("AuthProvider session lifecycle", () => {
   afterEach(() => {
     cleanup();
@@ -19,20 +46,21 @@ describe("AuthProvider session lifecycle", () => {
   });
 
   it("restores session on mount via POST /v1/auth/refresh with X-Casino-Client: web and logs out", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            accessToken: "jwt-restored",
-            tokenType: "Bearer",
-            expiresInSeconds: 900,
-            lastLoginAt: "2026-12-14T16:00:00Z",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
+    const fetchMock = authFetchMock(
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              accessToken: "jwt-restored",
+              tokenType: "Bearer",
+              expiresInSeconds: 900,
+              lastLoginAt: "2026-12-14T16:00:00Z",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
         ),
-      )
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    );
 
     renderRouter("/");
 
@@ -41,8 +69,7 @@ describe("AuthProvider session lifecycle", () => {
     });
     expect(screen.queryByRole("link", { name: "Log In" })).not.toBeInTheDocument();
 
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
+    expect(fetchMock).toHaveBeenCalledWith(
       "/v1/auth/refresh",
       expect.objectContaining({
         method: "POST",
@@ -56,8 +83,7 @@ describe("AuthProvider session lifecycle", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
     });
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
+    expect(fetchMock).toHaveBeenCalledWith(
       "/v1/auth/logout",
       expect.objectContaining({
         method: "POST",
@@ -68,19 +94,21 @@ describe("AuthProvider session lifecycle", () => {
   });
 
   it("clears local session even when logout request fails", async () => {
-    vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            accessToken: "jwt-restored",
-            tokenType: "Bearer",
-            expiresInSeconds: 900,
-            lastLoginAt: null,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
+    authFetchMock(
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              accessToken: "jwt-restored",
+              tokenType: "Bearer",
+              expiresInSeconds: 900,
+              lastLoginAt: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
         ),
-      )
-      .mockRejectedValueOnce(new Error("offline"));
+      () => Promise.reject(new Error("offline")),
+    );
 
     renderRouter("/");
 
@@ -129,16 +157,23 @@ describe("AuthProvider session lifecycle", () => {
   };
 
   it("shows the username from the access token claim in the header", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          accessToken: jwtWithUsername("lucky_player"),
-          tokenType: "Bearer",
-          expiresInSeconds: 900,
-          lastLoginAt: null,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+    // CR-2: URL dispatch (authFetchMock) instead of a mockResolvedValueOnce
+    // queue — on `/` the lobby's catalog fetch runs before the bootstrap
+    // refresh and would consume the queued refresh response.
+    authFetchMock(
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              accessToken: jwtWithUsername("lucky_player"),
+              tokenType: "Bearer",
+              expiresInSeconds: 900,
+              lastLoginAt: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+      () => Promise.resolve(new Response(null, { status: 204 })),
     );
 
     renderRouter("/");
@@ -158,7 +193,11 @@ describe("AuthProvider session lifecycle", () => {
   });
 
   it("omits the header username for an opaque token without a username claim", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(refreshOkResponse());
+    // CR-2: URL dispatch — see shows-username test above.
+    authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    );
 
     renderRouter("/");
 
@@ -173,9 +212,10 @@ describe("AuthProvider session lifecycle", () => {
     const sibling = new FakeBroadcastChannel("casino-auth");
     const received: unknown[] = [];
     sibling.addEventListener("message", (event) => received.push(event.data));
-    vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(refreshOkResponse())
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    );
 
     renderRouter("/");
     await waitFor(() => {
@@ -219,7 +259,10 @@ describe("AuthProvider session lifecycle", () => {
 
   it("ignores unknown or malformed channel messages", async () => {
     stubBroadcastChannel();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(refreshOkResponse());
+    authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => Promise.resolve(new Response(null, { status: 204 })),
+    );
 
     renderRouter("/");
     await waitFor(() => {
@@ -236,16 +279,20 @@ describe("AuthProvider session lifecycle", () => {
   });
 
   it("deduplicates boot refresh under React StrictMode so rotating refresh cookies are never reused", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          accessToken: "jwt-strict",
-          tokenType: "Bearer",
-          expiresInSeconds: 900,
-          lastLoginAt: null,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+    const fetchMock = authFetchMock(
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              accessToken: "jwt-strict",
+              tokenType: "Bearer",
+              expiresInSeconds: 900,
+              lastLoginAt: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+      () => Promise.resolve(new Response(null, { status: 204 })),
     );
 
     renderRouter("/", true);
@@ -253,6 +300,11 @@ describe("AuthProvider session lifecycle", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: "Wallet" })).toBeInTheDocument();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Exactly one refresh despite StrictMode double effects (the lobby's own
+    // public catalog fetch on `/` is a separate request and not counted here).
+    const refreshCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes("/v1/auth/refresh"),
+    );
+    expect(refreshCalls).toHaveLength(1);
   });
 });
