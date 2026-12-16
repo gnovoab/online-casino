@@ -3,6 +3,5 @@ useDefault = true
 
 [allowlist]
 description = "PR #47: fake Idempotency-Key test fixtures (client-supplied opaque strings, not credentials)"
-paths = ['''casino/backend/src/test/java/com/gnovoab/casino/wallet/(service/WalletTransactionServiceTest|WalletDepositIntegrationTest)\.java$''']
 regexes = ['''(key-12345678|bounds-key-001|bounds-key-002)''']
 stopwords = ["key-12345678", "bounds-key-001", "bounds-key-002"]
