@@ -13,14 +13,18 @@ import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.PlayerAccessStatusPort;
 import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.domain.WalletResponse;
+import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.HttpStatus;
 
 @DisplayName("WalletService Unit Tests")
@@ -30,13 +34,15 @@ class WalletServiceTest {
 
   private WalletRepository walletRepository;
   private PlayerAccessStatusPort playerAccessStatusPort;
+  private WalletTransactionService walletTransactionService;
   private WalletService service;
 
   @BeforeEach
   void setUp() {
     walletRepository = mock(WalletRepository.class);
     playerAccessStatusPort = mock(PlayerAccessStatusPort.class);
-    service = new WalletService(walletRepository, playerAccessStatusPort);
+    walletTransactionService = mock(WalletTransactionService.class);
+    service = new WalletService(walletRepository, playerAccessStatusPort, walletTransactionService);
   }
 
   @Test
@@ -130,5 +136,65 @@ class WalletServiceTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("Wallet invariant violated: ACTIVE player has no wallet row")
         .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain(playerId.toString()));
+  }
+
+  @Test
+  @DisplayName(
+      "AC-WAL-1: deposit delegates to the transaction service with principal id, key, amount")
+  void depositDelegatesToTransactionService() {
+    UUID playerId = UUID.randomUUID();
+    WalletTransactionResponse expected =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            com.gnovoab.casino.wallet.domain.TransactionType.DEPOSIT,
+            new BigDecimal("250.00"),
+            new BigDecimal("250.00"),
+            UPDATED_AT);
+    when(walletTransactionService.deposit(playerId, "key-12345678", new BigDecimal("250.00")))
+        .thenReturn(expected);
+
+    WalletTransactionResponse actual =
+        service.deposit(playerId, "key-12345678", new BigDecimal("250.00"));
+
+    assertThat(actual).isEqualTo(expected);
+    verify(walletTransactionService).deposit(playerId, "key-12345678", new BigDecimal("250.00"));
+  }
+
+  @Test
+  @DisplayName(
+      "Deposit with null principal fails closed 401 without touching the transaction service")
+  void depositNullPrincipalThrows401() {
+    assertThatThrownBy(() -> service.deposit(null, "key-12345678", new BigDecimal("250.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("UNAUTHORIZED");
+        });
+
+    verifyNoInteractions(walletTransactionService);
+  }
+
+  static List<String> invalidIdempotencyKeys() {
+    return java.util.Arrays.asList(null, "", "short", "1234567", "x".repeat(129));
+  }
+
+  @ParameterizedTest(name = "key={0} -> 400 VALIDATION_ERROR, tx service untouched")
+  @MethodSource("invalidIdempotencyKeys")
+  @DisplayName("Missing/short/overlong Idempotency-Key fails 400 before any transaction")
+  void depositInvalidIdempotencyKeyThrows400(String key) {
+    assertThatThrownBy(() -> service.deposit(UUID.randomUUID(), key, new BigDecimal("250.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+          assertThat(ce.getErrorCode()).isEqualTo("VALIDATION_ERROR");
+          assertThat(ce.getTitle()).isEqualTo("Validation Failed");
+          assertThat(ce.getMessage())
+              .isEqualTo("Header 'Idempotency-Key' is required and must be 8-128 characters.");
+        });
+
+    verifyNoInteractions(walletTransactionService);
   }
 }

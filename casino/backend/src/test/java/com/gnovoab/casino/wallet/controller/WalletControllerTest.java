@@ -8,7 +8,10 @@ import static org.mockito.Mockito.when;
 
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedPlayer;
+import com.gnovoab.casino.wallet.domain.TransactionType;
+import com.gnovoab.casino.wallet.domain.WalletMutationRequest;
 import com.gnovoab.casino.wallet.domain.WalletResponse;
+import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.service.WalletService;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -72,5 +75,54 @@ class WalletControllerTest {
         });
 
     verify(walletService).getMyWallet(null);
+  }
+
+  @Test
+  @DisplayName("AC-WAL-1: deposit returns 200 and forwards principal id, key, and amount")
+  void depositReturns200AndForwardsArguments() {
+    UUID playerId = UUID.randomUUID();
+    AuthenticatedPlayer principal = new AuthenticatedPlayer(playerId, "jane_doe");
+    WalletTransactionResponse expected =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            TransactionType.DEPOSIT,
+            new BigDecimal("250.00"),
+            new BigDecimal("250.00"),
+            Instant.parse("2026-12-11T10:20:00Z"));
+    when(walletService.deposit(playerId, "key-12345678", new BigDecimal("250.00")))
+        .thenReturn(expected);
+
+    ResponseEntity<WalletTransactionResponse> response =
+        controller.deposit(
+            principal, "key-12345678", new WalletMutationRequest(new BigDecimal("250.00")));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(response.getBody()).isEqualTo(expected);
+    verify(walletService).deposit(playerId, "key-12345678", new BigDecimal("250.00"));
+  }
+
+  @Test
+  @DisplayName("Deposit with null principal delegates null id so the service fails closed with 401")
+  void depositWithNullPrincipalDelegatesNullPlayerId() {
+    when(walletService.deposit(null, "key-12345678", new BigDecimal("250.00")))
+        .thenThrow(
+            new CasinoException(
+                HttpStatus.UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "Unauthorized",
+                "Missing, invalid, or expired authentication credentials."));
+
+    assertThatThrownBy(() ->
+            controller.deposit(
+                null, "key-12345678", new WalletMutationRequest(new BigDecimal("250.00"))))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("UNAUTHORIZED");
+        });
+
+    verify(walletService).deposit(null, "key-12345678", new BigDecimal("250.00"));
   }
 }

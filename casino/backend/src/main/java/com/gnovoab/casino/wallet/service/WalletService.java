@@ -4,7 +4,9 @@ import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.PlayerAccessStatusPort;
 import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.domain.WalletResponse;
+import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
+import java.math.BigDecimal;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -40,11 +42,15 @@ public class WalletService {
 
   private final WalletRepository walletRepository;
   private final PlayerAccessStatusPort playerAccessStatusPort;
+  private final WalletTransactionService walletTransactionService;
 
   public WalletService(
-      WalletRepository walletRepository, PlayerAccessStatusPort playerAccessStatusPort) {
+      WalletRepository walletRepository,
+      PlayerAccessStatusPort playerAccessStatusPort,
+      WalletTransactionService walletTransactionService) {
     this.walletRepository = walletRepository;
     this.playerAccessStatusPort = playerAccessStatusPort;
+    this.walletTransactionService = walletTransactionService;
   }
 
   @Transactional(readOnly = true)
@@ -62,6 +68,27 @@ public class WalletService {
     Wallet wallet =
         walletRepository.findByPlayerId(playerId).orElseThrow(() -> invariantViolation(playerId));
     return WalletResponse.fromWallet(wallet);
+  }
+
+  /**
+   * Deposit orchestration: fail-closed header/principal validation here (outside the transaction,
+   * no locks held), then delegate to the transactional write path, which re-verifies ACTIVE status
+   * under the players row lock. Amount bounds/scale are enforced by bean validation on {@code
+   * WalletMutationRequest} at the controller (AC-WAL-5).
+   */
+  public WalletTransactionResponse deposit(
+      @Nullable UUID playerId, @Nullable String idempotencyKey, BigDecimal amount) {
+    if (playerId == null) {
+      throw unauthorized();
+    }
+    if (idempotencyKey == null || idempotencyKey.length() < 8 || idempotencyKey.length() > 128) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Header 'Idempotency-Key' is required and must be 8-128 characters.");
+    }
+    return walletTransactionService.deposit(playerId, idempotencyKey, amount);
   }
 
   private static IllegalStateException invariantViolation(UUID playerId) {

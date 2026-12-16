@@ -1,0 +1,88 @@
+package com.gnovoab.casino.wallet.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
+
+/** Immutable append-only ledger row; rows are never updated or deleted by the application. */
+@Entity
+@Table(name = "ledger_entries")
+public class LedgerEntry {
+
+  @Id
+  @Column(name = "id", nullable = false)
+  private UUID id;
+
+  @Column(name = "wallet_id", nullable = false)
+  private UUID walletId;
+
+  @Enumerated(EnumType.STRING)
+  @Column(name = "type", nullable = false, length = 24)
+  private TransactionType type;
+
+  @Column(name = "amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal amount;
+
+  @Column(name = "balance_after", nullable = false, precision = 19, scale = 2)
+  private BigDecimal balanceAfter;
+
+  @Column(name = "idempotency_key", nullable = false, length = 128)
+  private String idempotencyKey;
+
+  @Column(name = "created_at", nullable = false)
+  private Instant createdAt;
+
+  @SuppressWarnings("NullAway.Init")
+  protected LedgerEntry() {}
+
+  public LedgerEntry(
+      UUID id,
+      UUID walletId,
+      TransactionType type,
+      BigDecimal amount,
+      BigDecimal balanceAfter,
+      String idempotencyKey,
+      Instant createdAt) {
+    this.id = id;
+    this.walletId = walletId;
+    this.type = type;
+    this.amount = amount;
+    this.balanceAfter = balanceAfter;
+    this.idempotencyKey = idempotencyKey;
+    this.createdAt = createdAt;
+  }
+
+  public UUID getId() {
+    return id;
+  }
+
+  public UUID getWalletId() {
+    return walletId;
+  }
+
+  public TransactionType getType() {
+    return type;
+  }
+
+  public BigDecimal getAmount() {
+    return amount;
+  }
+
+  public BigDecimal getBalanceAfter() {
+    return balanceAfter;
+  }
+
+  public String getIdempotencyKey() {
+    return idempotencyKey;
+  }
+
+  public Instant getCreatedAt() {
+    return createdAt;
+  }
+}
