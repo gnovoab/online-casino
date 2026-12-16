@@ -1,6 +1,6 @@
 # ADR-006: Wallet ↔ Game Service Integration Contract & Settlement Hardening
 
-- **Status:** Accepted (Code Owner confirmed 2026-12-16: `rs256_service_jwt`, `tiered_bounds`, `split_internal_spec`; Security Reviewer Threat Model `TM-H1..H5`, `TM-M1..M5`, `TM-L1..L4` incorporated)
+- **Status:** Accepted (Code Owner confirmed 2026-12-16: `rs256_service_jwt`, `tiered_bounds`, `split_internal_spec`, `add_readonly_lookup`; Security Reviewer Threat Model `TM-H1..H5`, `TM-M1..M5`, `TM-L1..L4` incorporated)
 - **Date:** 2026-12-16
 - **Author Role:** Software Architect (`agents/02-design/architect.md`)
 - **Work Item:** Slice 0 — [#103](https://github.com/gnovoab/ai-task-board/issues/103)
@@ -29,7 +29,7 @@
 | **Deadlock freedom** | Strict global lock order `advisory(identity_hash)` → `players` → `wallets` → child tables across all write paths. |
 | **Latency** | `p99` internal `WAGER`/`PAYOUT` DB transaction latency < 150 ms; bounded by HikariCP session `lock_timeout = 5000ms` and internal semaphore bulkhead (`60%` of HikariCP `maximum-pool-size`). |
 | **Security** | Asymmetric per-service RS256 JWT authentication with multi-key (`kid`) rotation and exact mutually-exclusive `allowedGameIds`; structural dual-chain Spring Security isolation; mandatory edge/ingress block on `/v1/internal/**`; fail-fast startup validation; zero PII/token leakage in logs, errors, or spans. |
-| **Availability & Resilience** | Fail closed on auth/compliance/DB unavailability (`401`/`403`/`503`); post-auth per-service separate `WAGER`/`PAYOUT` rate budgets (`600 req/min`); game-service client retries only transient `5xx`/network errors with deterministic keys; reconciliation sweeper halts auto-retry at 20h (< 24h) with alerting at 1h. |
+| **Availability & Resilience** | Fail closed on auth/compliance/DB unavailability (`401`/`403`/`503`); post-auth per-service separate `WAGER`/`PAYOUT`/lookup rate budgets (`600 req/min` each); game-service client retries only transient `5xx`/network errors with deterministic keys; reconciliation sweeper resolves `WAGER_UNKNOWN` via read-only lookup and halts auto-retry at 20h (< 24h) with alerting at 1h. |
 | **Backward compatibility** | Zero breaking changes to Phase 1 player endpoints (`/v1/wallets/me/**`), `V1`/`V2` data, `DEPOSIT`/`WITHDRAWAL` 24h expired-key semantics, `openapi-phase-1.yaml` client generation, or existing unit/integration tests. |
 
 ---
@@ -40,10 +40,10 @@
 | --- | --- | --- |
 | **D1** | Service-to-Service Auth (`rs256_service_jwt`, `TM-H1`, `TM-H2`, `TM-H3`) | **Per-Service RS256 Service JWTs** (`Authorization: Bearer <service-jwt>`, `aud=casino-wallet-internal`, `typ ∈ {"JWT","service+jwt"}`, required `kid`, 60s recommended TTL / 300s hard cap) verified in an always-registered **`@Order(1)` `SecurityFilterChain`** scoped to `/v1/internal/**` (`ROLE_GAME_SERVICE`, CORS disabled, anonymous disabled), with per-service multi-key map (`keys: Map<kid, pem>`) and exact mutually-exclusive `allowedGameIds` checked **before any DB query or lock**. Player JWTs are **never** forwarded to `/v1/internal/**`. |
 | **D2** | Player Key Discovery (`TM-M2`, `TM-L1`) | Expose public read-only **`GET /.well-known/jwks.json`** returning a precomputed, startup-cached immutable `RsaJwk` DTO + `ETag` (`"<kid>"`, supporting `If-None-Match` → `304 Not Modified`) and `Cache-Control: public, max-age=300, stale-while-revalidate=60` (rate-limited at `120 req/min` per IP; unauthenticated non-GET fails closed with `401`, authenticated non-GET returns `405`). Emit deterministic RFC 7638 `kid` thumbprint in `JwtService` access-token headers. |
-| **D3** | Wallet Primitives | Expose **two uniform primitives only**: `POST /v1/internal/wallets/{playerId}/wagers` and `POST /v1/internal/wallets/{playerId}/payouts`. Reject a combined `WAGER_AND_SETTLE` endpoint for Slice 0. |
+| **D3** | Wallet Primitives (`add_readonly_lookup`) | Expose **two uniform write primitives** (`POST /v1/internal/wallets/{playerId}/wagers`, `POST /v1/internal/wallets/{playerId}/payouts`; combined `WAGER_AND_SETTLE` remains rejected) **plus one read-only reconciliation lookup** (`GET /v1/internal/wallets/{playerId}/ledger-entries?externalReferenceId=...&type=WAGER\|PAYOUT&gameId=...`) enforcing pre-DB `allowedGameIds`, zero `FOR UPDATE` locks (`@Transactional(readOnly = true)`), and leak-free `404 LEDGER_ENTRY_NOT_FOUND` on cross-game mismatch. |
 | **D4** | Permanent Deduplication & `V3` Schema (`TM-M4`) | Flyway `V3__wallet_game_contract.sql` adds nullable `external_reference_id VARCHAR(128)` and `game_id VARCHAR(64)` to `ledger_entries`, enforces `CHECK` constraints on `type` and required game fields, and creates a **permanent partial unique index** `UNIQUE (wallet_id, external_reference_id, type) WHERE external_reference_id IS NOT NULL`. Two-tier replay checks `idempotency_records` first, then permanent `ledger_entries`. Strict regexes (no silent `.trim()`) on `Idempotency-Key`, `externalReferenceId`, and `gameId`. |
 | **D5** | Mid-Round Settlement, Tiered Bounds & `AC-SE-8` (`tiered_bounds`, `TM-H4`) | Preserve `players FOR UPDATE` → `wallets FOR UPDATE` on both `WAGER` and `PAYOUT`. Enforce tiered bounds (`0.01` min, global ceilings `10,000.00` wager / `1,000,000.00` payout, with optional lower per-service caps). New `WAGER` fails closed (`403 SELF_EXCLUDED`) if `player.status != ACTIVE` (already-committed `WAGER` replays return `200 OK`). `PAYOUT` requires a persisted prior `WAGER` matching `(wallet_id, external_reference_id, game_id)` and permits `SELF_EXCLUDED` settlement only within a configurable window (`48h` default from `wager.createdAt` → `422 PAYOUT_WINDOW_EXPIRED`). |
-| **D6** | Edge/Abuse Controls, OpenAPI Split, Observability & Resilience (`split_internal_spec`, `TM-H5`, `TM-M1`, `TM-M3`, `TM-M5`, `TM-L2..L4`) | Mandatory ingress block on `/v1/internal/**`; post-auth per-`serviceId` rate limit (`600 req/min` separate `WAGER`/`PAYOUT` budgets → `429`), Resilience4j semaphore bulkhead (`60%` of HikariCP pool → `503`), `<= 8 KB` body cap, `Cache-Control: no-store` on all `/v1/internal/**` responses; dedicated `casino/openapi-internal-wallet.yaml` + `springdoc` `GroupedOpenApi` excluding `/v1/internal/**` from public docs; bounded Micrometer tags & audit allowlist; JaCoCo/Pitest extended to `shared.security.*`; separate `wallet-wager` / `wallet-payout` Resilience4j clients in `slot-engine` with 1h alert / 20h auto-retry halt. |
+| **D6** | Edge/Abuse Controls, OpenAPI Split, Observability & Resilience (`split_internal_spec`, `TM-H5`, `TM-M1`, `TM-M3`, `TM-M5`, `TM-L2..L4`) | Mandatory ingress block on `/v1/internal/**`; post-auth per-`serviceId` rate limit (`600 req/min` separate `WAGER`/`PAYOUT`/lookup budgets → `429`), Resilience4j semaphore bulkhead (`60%` of HikariCP pool → `503`), `<= 8 KB` body cap, `Cache-Control: no-store` on all `/v1/internal/**` responses; dedicated `casino/openapi-internal-wallet.yaml` + `springdoc` `GroupedOpenApi` excluding `/v1/internal/**` from public docs; bounded Micrometer tags & audit allowlist; JaCoCo/Pitest extended to `shared.security.*`; separate `wallet-wager` / `wallet-payout` / `wallet-lookup` Resilience4j clients in `slot-engine` with 1h alert / 20h auto-retry halt. |
 
 ---
 
@@ -128,6 +128,7 @@ flowchart LR
              require-configured-clients: true     # false only in application-dev.yml / test when no game service runs
              wager-rate-limit-per-minute: 600     # per serviceId
              payout-rate-limit-per-minute: 600    # per serviceId
+             lookup-rate-limit-per-minute: 600    # per serviceId (separate read-only reconciliation budget)
              max-body-bytes: 8192
              bulkhead-max-pool-ratio: 0.60        # caps concurrent internal DB txns <= 60% of HikariCP max pool
              clients:
@@ -178,12 +179,13 @@ flowchart LR
 
 ---
 
-### 3.2 Decision D3 — Two-Call (`WAGER` + `PAYOUT`) vs. Combined `WAGER_AND_SETTLE`
+### 3.2 Decision D3 — Two-Call (`WAGER` + `PAYOUT`) vs. Combined `WAGER_AND_SETTLE` + Read-Only Reconciliation Lookup (`add_readonly_lookup`)
 
 #### Decision
-Expose **two uniform primitives only** in Slice 0:
-- `POST /v1/internal/wallets/{playerId}/wagers`
-- `POST /v1/internal/wallets/{playerId}/payouts`
+Expose **two uniform write primitives** plus **one read-only reconciliation lookup** in Slice 0:
+- `POST /v1/internal/wallets/{playerId}/wagers` (write: atomic debit)
+- `POST /v1/internal/wallets/{playerId}/payouts` (write: atomic credit)
+- `GET /v1/internal/wallets/{playerId}/ledger-entries?externalReferenceId={roundId}&type={WAGER|PAYOUT}&gameId={gameId}` (read-only reconciliation lookup)
 
 Do **not** add a combined `WAGER_AND_SETTLE` net endpoint.
 
@@ -191,10 +193,12 @@ Do **not** add a combined `WAGER_AND_SETTLE` net endpoint.
 1. **Uniformity across the entire platform:** Identical wallet contract for Option A atomic slots (`slot-engine` Slice 1), Option B interactive slots (`AWAITING_ACTION` Pick-a-Bonus / i-Slots), Blackjack, Hi-Low, Roulette, and Virtual Sports.
 2. **Compliance ordering (`AC-SE-8`):** Placing `WAGER` *before* RNG evaluation guarantees that a `SELF_EXCLUDED` or insufficient-funds player is rejected before any game outcome is rolled. A combined `WAGER_AND_SETTLE` endpoint would require evaluating RNG before verifying compliance/balance—leaking or generating unplayable outcomes.
 3. **Ledger clarity & existing constraints:** Every wager is an immutable `WAGER` debit (`amount > 0`) and every winning outcome is an immutable `PAYOUT` credit (`amount > 0`), preserving `ledger_entries.amount > 0 CHECK` and clean player transaction history. Losing spins (`totalWin == 0.00`) skip `PAYOUT` completely (1 HTTP call).
-4. **No extra saga complexity:** `slot-engine` already requires durable `game_rounds` + a reconciliation sweeper for network timeouts on *any* HTTP call and for future Option B rounds; a combined endpoint does not eliminate the sweeper.
+4. **No surprise late debits on `WAGER_UNKNOWN` reconciliation (`add_readonly_lookup`):** If a synchronous `WAGER` suffers a read timeout / mid-response socket reset, blindly re-POSTing `POST /wagers` from a background sweeper minutes later could **debit the player's wallet after they already walked away** if the original request never reached `casino`. Exposing a read-only `GET /v1/internal/wallets/{playerId}/ledger-entries` lookup lets the sweeper deterministically distinguish "committed (`200 OK` → complete RNG + settle)" from "never committed (`404 LEDGER_ENTRY_NOT_FOUND` → transition round to `FAILED` without debiting)".
+5. **Lock-free read & `TM-H2` anti-oracle isolation:** The lookup runs under `@Transactional(readOnly = true)` with **zero `FOR UPDATE` row locks** (using `wallets(player_id)` + `uq_ledger_entries_wallet_ext_ref_type`). Requiring `gameId` as a mandatory query parameter lets `casino` enforce `principal.isGameAllowed(gameId)` **strictly before any DB query** (`403 GAME_ACCESS_DENIED`), eliminating cross-service player-ID or round-reference existence oracles. If a ledger entry exists for `(wallet_id, external_reference_id, type)` under a **different** `gameId` (whether owned by another service or by the same service), `casino` returns **`404 LEDGER_ENTRY_NOT_FOUND`** (never leaking cross-game or cross-service metadata).
 
 #### Alternatives Considered & Rejected
 - **Expose both (`WAGER`/`PAYOUT` + combined `WAGER_AND_SETTLE`):** Rejected. Duplicates locking, idempotency, and ledger persistence paths in `casino`, creates awkward net-zero (`wager == payout`) ledger semantics, and inverts compliance-before-RNG ordering. Reversible: if future load tests ever show 2 internal REST calls is a latency bottleneck for single-step games, an additive batch endpoint can be introduced later without breaking existing contracts.
+- **Reconcile `WAGER_UNKNOWN` solely by re-POSTing `POST /wagers`:** Rejected. Safe against double-debit, but creates surprise late debits when the original timed-out request never reached `casino` (e.g., player saw an error, then gets debited minutes later by the sweeper). Read-only `GET` lookup eliminates late debits with minimal surface area.
 
 ---
 
@@ -416,7 +420,7 @@ sequenceDiagram
 ### 3.5 Contract Summary (Handoff to API Designer & Business Analyst)
 
 #### OpenAPI Spec Split (`split_internal_spec`, `TM-M5`)
-- **Dedicated internal spec:** Document `GET /.well-known/jwks.json`, `POST /v1/internal/wallets/{playerId}/wagers`, and `POST /v1/internal/wallets/{playerId}/payouts` in **`casino/openapi-internal-wallet.yaml`**.
+- **Dedicated internal spec:** Document `GET /.well-known/jwks.json`, `POST /v1/internal/wallets/{playerId}/wagers`, `POST /v1/internal/wallets/{playerId}/payouts`, and `GET /v1/internal/wallets/{playerId}/ledger-entries` in **`casino/openapi-internal-wallet.yaml`**.
 - **Public player spec unchanged in surface:** `casino/openapi-phase-1.yaml` stays focused on player-facing routes (only extending `TransactionType` enum with `WAGER`, `PAYOUT` and optional nullable `externalReferenceId`/`gameId` on `WalletTransactionResponse` for transaction history), so `casino/frontend`'s TypeScript generator never emits unused internal service endpoints.
 - **Springdoc decoupling (`TM-M5`):** Configure `springdoc` with `GroupedOpenApi` (e.g., public group with `pathsToExclude("/v1/internal/**")`, optional dev-only internal group with `pathsToMatch("/v1/internal/**", "/.well-known/jwks.json")`) so `/v3/api-docs` stays decoupled from `openapi-phase-1.yaml`.
 
@@ -427,15 +431,21 @@ sequenceDiagram
 | `GET /.well-known/jwks.json` | Public (`permitAll`) | `public, max-age=300, stale-while-revalidate=60`, `ETag: "<kid>"` (`If-None-Match` → `304`), `120 req/min` per IP (`RateLimitFilter`), unauth non-GET → `401` / auth non-GET → `405` | Precomputed player RS256 public key JWK Set (`RsaJwk`). |
 | `POST /v1/internal/wallets/{playerId}/wagers` | `ROLE_GAME_SERVICE` RS256 JWT | `Cache-Control: no-store`, `600 req/min` per `serviceId`, bulkhead `60%` DB pool, `<= 8 KB` body | Debit play-money wager (`ACTIVE` required for new wagers). |
 | `POST /v1/internal/wallets/{playerId}/payouts` | `ROLE_GAME_SERVICE` RS256 JWT | `Cache-Control: no-store`, `600 req/min` per `serviceId`, bulkhead `60%` DB pool, `<= 8 KB` body | Credit play-money payout (prior `WAGER` required; `SELF_EXCLUDED` allowed within `48h` window). |
+| `GET /v1/internal/wallets/{playerId}/ledger-entries` | `ROLE_GAME_SERVICE` RS256 JWT | `Cache-Control: no-store`, `600 req/min` per `serviceId` (separate lookup budget), bulkhead `60%` DB pool, `@Transactional(readOnly = true)` (zero `FOR UPDATE` locks) | Read-only reconciliation lookup of a single settled `WAGER` or `PAYOUT` entry by `(playerId, externalReferenceId, type, gameId)`. |
 
 #### Strict Input Validation Rules (`TM-M4` — No Silent `.trim()`)
-- **Required Header `Idempotency-Key`:** Must match **`^[\x21-\x7E]{8,128}$`** (8–128 printable non-whitespace ASCII characters; leading/trailing spaces rejected with `400 VALIDATION_ERROR`). `slot-engine` uses `wager:{roundId}` and `payout:{roundId}`.
+- **Required Header `Idempotency-Key` (`POST /wagers`, `POST /payouts` only):** Must match **`^[\x21-\x7E]{8,128}$`** (8–128 printable non-whitespace ASCII characters; leading/trailing spaces rejected with `400 VALIDATION_ERROR`). `slot-engine` uses `wager:{roundId}` and `payout:{roundId}`. **Not required** on read-only `GET /ledger-entries`.
 - **Optional Header `X-Correlation-Id` (`TM-L3`):** Validated against **`^[A-Za-z0-9._-]{1,128}$`**; if missing or non-matching, replace with a freshly generated UUID rather than reflecting untrusted values into logs or response headers.
-- **Request Body (`InternalWalletMutationRequest` record, `<= 8192` bytes):**
+- **Request Body (`POST /wagers`, `POST /payouts` — `InternalWalletMutationRequest` record, `<= 8192` bytes):**
   - `amount`: `BigDecimal`, `@NotNull`, `@Digits(integer = 17, fraction = 2)`, `>= 0.01`, `<= effectiveMaxWagerAmount` (default `10,000.00`) or `<= effectiveMaxPayoutAmount` (default `1,000,000.00`).
   - `externalReferenceId`: `String`, `@NotNull`, must match **`^[A-Za-z0-9._:/-]{1,128}$`** (no silent `.trim()`).
   - `gameId`: `String`, `@NotNull`, must match **`^[a-z0-9][a-z0-9-]{0,63}$`** (no silent `.trim()`) and must exist in `principal.allowedGameIds()`.
-- **Response Body (`200 OK`, `WalletTransactionResponse` record):**
+- **Required Query Parameters (`GET /v1/internal/wallets/{playerId}/ledger-entries`):**
+  - `externalReferenceId`: required `String`, must match **`^[A-Za-z0-9._:/-]{1,128}$`** (no silent `.trim()`).
+  - `type`: required enum **`WAGER | PAYOUT`** (explicitly rejecting `DEPOSIT`, `WITHDRAWAL`, or any other value with `400 VALIDATION_ERROR`).
+  - `gameId`: required `String`, must match **`^[a-z0-9][a-z0-9-]{0,63}$`** (no silent `.trim()`). Checked against `principal.allowedGameIds()` **strictly before any DB query** (`403 GAME_ACCESS_DENIED`, `TM-H2`).
+  - **Lookup semantics:** Read-only (`@Transactional(readOnly = true)`, zero `FOR UPDATE` locks). Resolve player/wallet by `{playerId}` (`404 PLAYER_NOT_FOUND` if player does not exist), then query `ledger_entries` via `uq_ledger_entries_wallet_ext_ref_type` for `(wallet_id, external_reference_id, type)`. If no row exists **or** `!entry.gameId.equals(gameId)` (whether owned by another service or by the same service under another game), return **`404 LEDGER_ENTRY_NOT_FOUND`** (leak-free — never discloses that an entry exists under another `gameId`). On match, return **`200 OK`** with `WalletTransactionResponse` (`Cache-Control: no-store`).
+- **Response Body (`200 OK`, `WalletTransactionResponse` record — shared by `WAGER`, `PAYOUT`, and `GET /ledger-entries`):**
   - Existing fields preserved: `transactionId`, `walletId`, `type` (`DEPOSIT | WITHDRAWAL | WAGER | PAYOUT`), `amount`, `balanceAfter`, `createdAt`.
   - Additive nullable fields: `externalReferenceId` (`null` for `DEPOSIT`/`WITHDRAWAL`), `gameId` (`null` for `DEPOSIT`/`WITHDRAWAL`).
 
@@ -443,12 +453,13 @@ sequenceDiagram
 
 | HTTP Status | `errorCode` | Trigger | Client Retryable? |
 | --- | --- | --- | --- |
-| `400` | `VALIDATION_ERROR` | Invalid amount/scale/bounds, malformed `{playerId}` UUID (`MethodArgumentTypeMismatchException`), missing required header (`MissingRequestHeaderException`), invalid `Idempotency-Key`/`externalReferenceId`/`gameId` regex, or unreadable JSON. Static, leak-free detail. | No |
+| `400` | `VALIDATION_ERROR` | Invalid amount/scale/bounds, malformed `{playerId}` UUID (`MethodArgumentTypeMismatchException`), missing required header (`MissingRequestHeaderException`) or query param (`MissingServletRequestParameterException`), invalid `Idempotency-Key`/`externalReferenceId`/`gameId` regex, unsupported lookup `type` (`DEPOSIT`/`WITHDRAWAL`), or unreadable JSON. Static, leak-free detail. | No |
 | `401` | `UNAUTHORIZED` | Missing, oversized (`>4096B`), malformed, expired, wrong-`aud`, unknown-`iss`/`kid`, `crit`-bearing, or invalid-signature service JWT (including any player JWT). | No (refresh service JWT if expired) |
 | `403` | `FORBIDDEN` | Spring Security role denial or `/v1/internal/**` disabled (`enabled=false` → `denyAll()`). | No |
-| `403` | `GAME_ACCESS_DENIED` | Authenticated service's exact `allowedGameIds` does not include `request.gameId()` (checked before any DB query/lock). | No |
+| `403` | `GAME_ACCESS_DENIED` | Authenticated service's exact `allowedGameIds` does not include `gameId` (from body on `WAGER`/`PAYOUT` or query param on `GET /ledger-entries`, checked before any DB query/lock). | No |
 | `403` | `SELF_EXCLUDED` | New `WAGER` for a `SELF_EXCLUDED` player (`clearRefreshCookie = false`). | No |
 | `404` | `PLAYER_NOT_FOUND` | `{playerId}` does not exist in `players`. | No |
+| `404` | `LEDGER_ENTRY_NOT_FOUND` | Read-only `GET /ledger-entries` found no settled entry matching `(wallet_id, externalReferenceId, type, gameId)` (also returned when an entry exists under a different `gameId`, ensuring zero cross-game/cross-service leakage). | No |
 | `405` | `METHOD_NOT_ALLOWED` | Unsupported HTTP method on an authenticated or matched route (e.g., authenticated non-GET on `/.well-known/jwks.json`; unauthenticated non-GET fails closed with `401`). | No |
 | `409` | `IDEMPOTENCY_KEY_CONFLICT` | Non-expired `Idempotency-Key` reused with different `(type, amount, gameId, externalReferenceId)`. | No |
 | `409` | `EXTERNAL_REFERENCE_CONFLICT` | `(wallet_id, external_reference_id, type)` already persisted with different `amount` or `gameId`. | No |
@@ -457,8 +468,8 @@ sequenceDiagram
 | `422` | `INSUFFICIENT_FUNDS` | `WAGER` amount exceeds current `wallet.balance`. | No |
 | `422` | `WAGER_NOT_FOUND` | `PAYOUT` has no persisted prior `WAGER` for `(wallet_id, external_reference_id)`. | No |
 | `422` | `PAYOUT_WINDOW_EXPIRED` | `PAYOUT` for a `SELF_EXCLUDED` player exceeds `casino.wallet.self-excluded-payout-window-hours` (`48h` default from `wager.createdAt`). | No |
-| `429` | `RATE_LIMIT_EXCEEDED` | Post-auth per-`serviceId` `WAGER`/`PAYOUT` budget (`600 req/min`) or `GET /.well-known/jwks.json` per-IP limit (`120 req/min`) exceeded (`Retry-After` emitted). | **Yes** (after `Retry-After`) |
-| `503` | `SERVICE_UNAVAILABLE` | PostgreSQL `lock_timeout` (`55P03`), deadlock (`40P01`), internal semaphore bulkhead full (`60%` DB pool cap), or DB/infrastructure unavailability. | **Yes** (same `Idempotency-Key`) |
+| `429` | `RATE_LIMIT_EXCEEDED` | Post-auth per-`serviceId` `WAGER`/`PAYOUT`/lookup budget (`600 req/min` each) or `GET /.well-known/jwks.json` per-IP limit (`120 req/min`) exceeded (`Retry-After` emitted). | **Yes** (after `Retry-After`) |
+| `503` | `SERVICE_UNAVAILABLE` | PostgreSQL `lock_timeout` (`55P03`), deadlock (`40P01`), internal semaphore bulkhead full (`60%` DB pool cap), or DB/infrastructure unavailability. | **Yes** (same `Idempotency-Key` on writes; safe direct retry on `GET`) |
 
 ---
 
@@ -476,7 +487,8 @@ sequenceDiagram
 
 1. **`WalletTransactionService` (`wallet.service`):**
    - Add `@Transactional` methods `wager(...)` and `payout(...)` using shared `players` → `wallets` lock acquisition, two-tier dedup helper, prior-`WAGER` invariant, and bounded `SELF_EXCLUDED` settlement window (`48h` default via injected `Clock`).
-   - Wrap internal DB transaction entry with a Resilience4j semaphore **`Bulkhead`** capping concurrent internal DB transactions at **`60%` of HikariCP `maximum-pool-size`** (rejecting excess with retryable `503 SERVICE_UNAVAILABLE` so internal bursts cannot starve player auth/login/self-exclusion pool connections, `TM-M1`).
+   - Add `@Transactional(readOnly = true)` method `findGameLedgerEntry(UUID playerId, String externalReferenceId, TransactionType type, String gameId)` acquiring **zero `FOR UPDATE` locks**: resolves wallet by `playerId` (`404 PLAYER_NOT_FOUND` if absent), queries `ledgerEntryRepository.findByWalletIdAndExternalReferenceIdAndType(...)` (via `uq_ledger_entries_wallet_ext_ref_type`), and verifies `entry.gameId.equals(gameId)` — returning `404 LEDGER_ENTRY_NOT_FOUND` on absence or `gameId` mismatch (leak-free).
+   - Wrap internal DB transaction entry (`wager`, `payout`, and `findGameLedgerEntry`) with a Resilience4j semaphore **`Bulkhead`** capping concurrent internal DB transactions at **`60%` of HikariCP `maximum-pool-size`** (rejecting excess with retryable `503 SERVICE_UNAVAILABLE` so internal bursts cannot starve player auth/login/self-exclusion pool connections, `TM-M1`).
    - Sync lock-order Javadocs across `WalletTransactionService`, `SelfExclusionTransactionService`, `PlayerRepository`, and `WalletRepository`.
 2. **`Wallet`, `LedgerEntry`, `TransactionType` (`wallet.domain`):**
    - Add `WAGER`, `PAYOUT` to `TransactionType`.
@@ -487,11 +499,11 @@ sequenceDiagram
 4. **`RateLimitFilter` & Post-Auth Internal Rate Limiting (`shared.web` / `wallet`, `TM-M1`, `TM-M2`):**
    - **Edge/Ingress block (mandatory deployment guardrail, `TM-M1`):** Public ingress / reverse proxy MUST block `/v1/internal/**` completely so internal wallet endpoints are reachable only over the private service network.
    - **`RateLimitFilter` (per-IP):** Add `GET /.well-known/jwks.json` at **`120 req/min` per IP** (`TM-M2`). Do **not** apply per-IP rate limiting to `/v1/internal/wallets/**` (game services share internal container/pod IPs).
-   - **Post-auth per-`serviceId` rate limit (`TM-M1`):** Apply separate fixed-window counters per verified `serviceId` for `WAGER` (`600 req/min` default) and `PAYOUT` (`600 req/min` default), emitting `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and returning `429 RATE_LIMIT_EXCEEDED` with `Retry-After` when exceeded—so a burst of `WAGER` calls can never exhaust `PAYOUT` settlement capacity.
+   - **Post-auth per-`serviceId` rate limit (`TM-M1`):** Apply separate fixed-window counters per verified `serviceId` for `WAGER` (`600 req/min` default), `PAYOUT` (`600 req/min` default), and `LOOKUP` (`600 req/min` default), emitting `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and returning `429 RATE_LIMIT_EXCEEDED` with `Retry-After` when exceeded—so a burst of `WAGER` or reconciliation `LOOKUP` calls can never exhaust `PAYOUT` settlement capacity.
    - **Request body cap (`TM-M1`):** Enforce **`<= 8 KB` (`8192` bytes)** maximum request payload size on `/v1/internal/wallets/**` before JSON deserialization (`413 PAYLOAD_TOO_LARGE`).
 5. **`GlobalExceptionHandler` (`shared.error`, `TM-H5`):**
    - Existing `55P03`/`40P01` → `503 Service Unavailable` handlers remain unchanged and protect `WAGER`/`PAYOUT` automatically.
-   - **Add `@ExceptionHandler(MethodArgumentTypeMismatchException.class)`** and **`@ExceptionHandler(MissingRequestHeaderException.class)`** returning **`400 VALIDATION_ERROR`** with static, leak-free detail (never echoing rejected parameter values or Java type names).
+   - **Add `@ExceptionHandler(MethodArgumentTypeMismatchException.class)`**, **`@ExceptionHandler(MissingRequestHeaderException.class)`**, and **`@ExceptionHandler(MissingServletRequestParameterException.class)`** returning **`400 VALIDATION_ERROR`** with static, leak-free detail (never echoing rejected parameter values or Java type names).
    - Ensure `CasinoException` for `SELF_EXCLUDED` on internal `WAGER` sets `clearRefreshCookie = false`.
 6. **`CorrelationIdFilter` (`shared.web`, `TM-L3`):**
    - Validate incoming `X-Correlation-Id` against `^[A-Za-z0-9._-]{1,128}$`; generate a fresh UUID if missing or invalid.
@@ -513,29 +525,32 @@ sequenceDiagram
 ## 5. Observability & `slot-engine` Client Resilience Policy
 
 ### Observability (`casino`, `TM-M3`)
-- **Tracing:** Propagate W3C Trace Context (`traceparent`/`tracestate`) and validated `X-Correlation-Id` end-to-end from `slot-engine` → `casino`. Attach low-cardinality span attributes: `wallet.operation` (`WAGER`/`PAYOUT`), `wallet.game_id` (allowlisted or sentinel), `wallet.caller_service` (verified or sentinel), `wallet.idempotent_replay` (`true`/`false`), `wallet.replay_source` (`idempotency_record`/`permanent_ledger`), `wallet.settled_while_self_excluded` (`true`/`false`).
+- **Tracing:** Propagate W3C Trace Context (`traceparent`/`tracestate`) and validated `X-Correlation-Id` end-to-end from `slot-engine` → `casino`. Attach low-cardinality span attributes: `wallet.operation` (`WAGER`/`PAYOUT`/`LOOKUP`), `wallet.game_id` (allowlisted or sentinel), `wallet.caller_service` (verified or sentinel), `wallet.idempotent_replay` (`true`/`false`), `wallet.replay_source` (`idempotency_record`/`permanent_ledger`), `wallet.settled_while_self_excluded` (`true`/`false`).
 - **Bounded-Cardinality Metrics (`TM-M3`):**
   - Counter `casino.wallet.game_transactions.total` & Timer `casino.wallet.game_transactions.duration` tagged strictly by `{operation, outcome, game_id, caller_service}`.
   - Counter `casino.wallet.payout_anomaly.total` tagged strictly by `{reason, caller_service, game_id}` (`reason ∈ {window_expired, wager_not_found, game_mismatch, self_excluded_settlement, high_multiplier}`).
   - **Tag hygiene:** Populate `caller_service` and `game_id` **only** from verified, startup-configured allowlist values; on rejected requests use fixed sentinels (`"unauthenticated"`, `"unauthorized"`, `"invalid"`). **Never** attach `playerId`, `externalReferenceId`, or `jti` as metric tags.
   - Alert if `outcome=replayed_permanent` > 0 (signals a retry occurred past the 24h window).
 - **Structured Audit Log Allowlist (`TM-M3`):**
-  - Every internal wallet operation emits one structured ECS JSON audit record containing **only** fields from this allowlist:
+  - Every internal wallet operation (`WAGER`, `PAYOUT`, `LOOKUP`) emits one structured ECS JSON audit record containing **only** fields from this allowlist:
     `serviceId`, `jti`, `gameId`, `externalReferenceId`, `transactionId`, `transactionType`, `outcome`, `replaySource`, `settledWhileSelfExcluded`, `correlationId`, `traceId`, `spanId`.
   - Never log raw JWTs, `Authorization` headers, player PII, or raw SQL. Log expected `4xx` rejections at `INFO`, `503` lock timeouts / bulkhead rejections at `WARN` (exception class name only).
 
 ### `slot-engine` Outbound Wallet Client Policy (`skills/backend/resilience-patterns.md`)
-- **Separate Resilience4j instances:** `wallet-wager` and `wallet-payout` (prevents `WAGER` shedding or slowdowns from starving `PAYOUT` settlement).
+- **Separate Resilience4j instances:** `wallet-wager`, `wallet-payout`, and `wallet-lookup` (prevents `WAGER` shedding or reconciliation lookups from starving `PAYOUT` settlement).
 - **Decorator order:** `CircuitBreaker` (outer) → `Retry` (inner) → `Bulkhead` (`@ConcurrencyLimit` per replica, bounded below HikariCP capacity) → timed `RestClient` call. Configure `ignoreExceptions: [CallNotPermittedException]` on `Retry` as defense-in-depth.
 - **Timeouts:**
   - Connect timeout: `1s`.
-  - Read timeout: `3s` for synchronous player-facing `WAGER`; `6s` (> `casino`'s `5s` `lock_timeout`) for asynchronous sweeper `PAYOUT`/reconciliation calls so `casino` deterministically surfaces `503` before the client times out.
+  - Read timeout: `3s` for synchronous player-facing `WAGER`; `6s` (> `casino`'s `5s` `lock_timeout`) for asynchronous sweeper `PAYOUT` and `GET /ledger-entries` reconciliation calls so `casino` deterministically surfaces `503` before the client times out.
 - **Retries:** Up to **3 retries (4 total attempts)** with exponential backoff (`200ms`, multiplier `2`, jitter `0.5`, max `2s`) **strictly** on transient failures: `502`, `503`, `504`, `429` (honoring `Retry-After`), connect errors, and read timeouts. **Never retry** `400`, `401`, `403`, `404`, `409`, `413`, `422`.
-  - Every retry sends the exact deterministic `Idempotency-Key` (`wager:{roundId}` / `payout:{roundId}`) and `externalReferenceId` (`{roundId}`).
-- **Circuit Breaker:** `slidingWindowSize: 20`, `minimumNumberOfCalls: 20`, `failureRateThreshold: 50%`, `waitDurationInOpenState: 30s`, `permittedNumberOfCallsInHalfOpenState: 3`. Ignore `4xx` business responses (`400`, `403`, `404`, `409`, `413`, `422`) so insufficient funds or self-excluded players never trip the breaker.
-- **Ambiguous Outcome Rule on `WAGER` (`skills/backend/resilience-patterns.md`):**
+  - Every write retry sends the exact deterministic `Idempotency-Key` (`wager:{roundId}` / `payout:{roundId}`) and `externalReferenceId` (`{roundId}`).
+- **Circuit Breaker:** `slidingWindowSize: 20`, `minimumNumberOfCalls: 20`, `failureRateThreshold: 50%`, `waitDurationInOpenState: 30s`, `permittedNumberOfCallsInHalfOpenState: 3`. Ignore `4xx` business responses (`400`, `403`, `404`, `409`, `413`, `422`) so insufficient funds, self-excluded players, or `404 LEDGER_ENTRY_NOT_FOUND` lookups never trip the breaker.
+- **Ambiguous Outcome Rule on `WAGER` (`skills/backend/resilience-patterns.md`, `add_readonly_lookup`):**
   - Explicit `403`/`422`/`400`/`503` (after retries) or connection refused → guaranteed **not** debited → transition `game_rounds` to `FAILED`.
-  - Read timeout / mid-response socket reset after synchronous retries exhaust → outcome is **unknown** → transition `game_rounds` to `WAGER_UNKNOWN` (keeping the player's active-round guard intact) and let the reconciliation sweeper re-probe with `wager:{roundId}` rather than blindly marking `FAILED`.
+  - Read timeout / mid-response socket reset after synchronous retries exhaust → outcome is **unknown** → transition `game_rounds` to `WAGER_UNKNOWN` (keeping the player's active-round guard intact) and let the reconciliation sweeper call **`GET /v1/internal/wallets/{playerId}/ledger-entries?externalReferenceId={roundId}&type=WAGER&gameId={gameId}`** first (instead of blindly re-POSTing `WAGER`):
+    - **`200 OK`:** `WAGER` committed → proceed to single-commit RNG resolution and `PAYOUT` settlement (if `totalWin > 0`).
+    - **`404 LEDGER_ENTRY_NOT_FOUND`:** `WAGER` definitely did **not** commit → transition `game_rounds` to `FAILED` without debiting (eliminating surprise late debits).
+    - **`503` / `429` / network error:** Keep `WAGER_UNKNOWN` and retry on sweeper backoff (alert at 1h, halt at 20h → `RECONCILIATION_REQUIRED`).
 - **Reconciliation Sweeper Thresholds (Strictly `< 24h`):**
   - Poll interval: `30s` with per-round exponential backoff (`30s` → `1m` → `2m` → `5m` → `15m` cap).
   - **Alert threshold (`WARN`):** Stuck in `PAYOUT_PENDING` or `WAGER_UNKNOWN` for **> 1 hour**.
@@ -545,8 +560,9 @@ sequenceDiagram
 
 | Dependency | Failure Mode (Slow / Down / Stale) | Degradation / Handling |
 | --- | --- | --- |
-| `casino` PostgreSQL (`casino` internal) | Lock timeout (`55P03`), deadlock (`40P01`), bulkhead full, or DB down | Fail fast with `503 SERVICE_UNAVAILABLE` (transaction rolled back, zero tombstone); client retries with same `Idempotency-Key`. |
-| `casino` `POST /v1/internal/wallets/{playerId}/wagers` (`slot-engine` client) | `503`/`429`/down/circuit open → fail fast (`503` to player, mark `FAILED`); read timeout → mark `WAGER_UNKNOWN` for sweeper reconciliation | Fail closed (never spin without confirmed `WAGER`); ambiguous timeouts reconciled via deterministic `wager:{roundId}`. |
+| `casino` PostgreSQL (`casino` internal) | Lock timeout (`55P03`), deadlock (`40P01`), bulkhead full, or DB down | Fail fast with `503 SERVICE_UNAVAILABLE` (transaction rolled back, zero tombstone); client retries with same `Idempotency-Key` (or retries `GET` lookup). |
+| `casino` `POST /v1/internal/wallets/{playerId}/wagers` (`slot-engine` client) | `503`/`429`/down/circuit open → fail fast (`503` to player, mark `FAILED`); read timeout → mark `WAGER_UNKNOWN` for sweeper reconciliation | Fail closed (never spin without confirmed `WAGER`); ambiguous timeouts reconciled read-only via `GET /ledger-entries` (`200` → resolve/settle, `404` → `FAILED`). |
+| `casino` `GET /v1/internal/wallets/{playerId}/ledger-entries` (`slot-engine` sweeper) | `503`/`429`/down/circuit open | Keep round in `WAGER_UNKNOWN` and retry on exponential backoff (alert at 1h, halt at 20h → `RECONCILIATION_REQUIRED`). |
 | `casino` `POST /v1/internal/wallets/{playerId}/payouts` (`slot-engine` client) | Slow/down/circuit open/`429` | Degraded async settlement: persist `PAYOUT_PENDING`, return round outcome to UI with pending-settlement indicator, reconcile via sweeper (alert at 1h, halt at 20h). |
 | `casino` `GET /.well-known/jwks.json` (`slot-engine` client) | Slow/down while valid key cached → serve from in-memory cache; down with no cached key or unknown `kid` → fail closed (`503`) | Stale-cache tolerance within key lifetime; fail closed when signature cannot be cryptographically verified. |
 
@@ -560,11 +576,11 @@ sequenceDiagram
 2. **`S0-B` — Hardened Internal Service Auth & Dual-Chain Security (`casino`):**
    - Implement `InternalServiceJwtProperties` (`keys: Map<kid, pem>`, mutually-exclusive `allowedGameIds`, optional per-service amount caps, fail-fast startup checks), `InternalServiceJwtService` (4096B guard, strict `ObjectMapper`, `RS256`/`kid`/no-`crit`, single-String `aud`, integer `iat`/`exp`/`nbf`, UUID `jti`), and `InternalServiceJwtAuthenticationFilter`.
    - Remove `@Component` from `JwtAuthenticationFilter`; wire always-registered Chain 1 (`@Order(1)`, CORS disabled, `no-store`, `anonymous` disabled, `enabled=false` → `denyAll()`) and Chain 2 (`@Order(2)`, `/v1/internal/**` `denyAll()`, `anyRequest().hasRole("PLAYER")`, both entry points + access-denied handlers, safe `DispatcherType.ERROR`).
-   - Expand `SensitiveHeaderObservationFilter`, `CorrelationIdFilter` validation, `GlobalExceptionHandler` (`MethodArgumentTypeMismatchException`, `MissingRequestHeaderException`), 3 new ArchUnit rules, and JaCoCo/Pitest `shared.security.*` coverage gates.
-3. **`S0-C` — Transactional `WAGER` / `PAYOUT`, Abuse Controls, Internal Controller & OpenAPI Wiring (`casino`):**
-   - Implement `WalletService` / `WalletTransactionService` `wager` and `payout` with pre-DB `allowedGameIds` & strict regex validation (no `.trim()`), per-service caps, post-auth per-`serviceId` separate `WAGER`/`PAYOUT` rate limit (`600 req/min`), Resilience4j semaphore bulkhead (`60%` HikariCP pool), `<= 8 KB` body cap, two-tier dedup, prior-`WAGER` invariant, exhaustive Java 21 `switch (player.getStatus())`, 48h `SELF_EXCLUDED` payout window (`422 PAYOUT_WINDOW_EXPIRED`), bounded Micrometer tags, `payout_anomaly` metric, and structured audit log allowlist.
+   - Expand `SensitiveHeaderObservationFilter`, `CorrelationIdFilter` validation, `GlobalExceptionHandler` (`MethodArgumentTypeMismatchException`, `MissingRequestHeaderException`, `MissingServletRequestParameterException`), 3 new ArchUnit rules, and JaCoCo/Pitest `shared.security.*` coverage gates.
+3. **`S0-C` — Transactional `WAGER` / `PAYOUT`, Read-Only Lookup, Abuse Controls, Internal Controller & OpenAPI Wiring (`casino`):**
+   - Implement `WalletService` / `WalletTransactionService` `wager`, `payout`, and `@Transactional(readOnly = true)` `findGameLedgerEntry` (`GET /v1/internal/wallets/{playerId}/ledger-entries`) with pre-DB `allowedGameIds` & strict regex validation (no `.trim()`), per-service caps, post-auth per-`serviceId` separate `WAGER`/`PAYOUT`/`LOOKUP` rate limits (`600 req/min` each), Resilience4j semaphore bulkhead (`60%` HikariCP pool), `<= 8 KB` body cap, two-tier dedup, prior-`WAGER` invariant, exhaustive Java 21 `switch (player.getStatus())`, 48h `SELF_EXCLUDED` payout window (`422 PAYOUT_WINDOW_EXPIRED`), leak-free `404 LEDGER_ENTRY_NOT_FOUND` on absent or cross-`gameId` lookups, bounded Micrometer tags, `payout_anomaly` metric, and structured audit log allowlist.
    - Wire `springdoc` `GroupedOpenApi` exclusion for `/v1/internal/**` aligned with `casino/openapi-internal-wallet.yaml` and `casino/openapi-phase-1.yaml`.
-   - Verify with Testcontainers concurrency tests (simultaneous `WAGER` + `SelfExclusion`, concurrent duplicate `WAGER`/`PAYOUT`, >24h expired-record replay, `48h` expired `SELF_EXCLUDED` payout, `55P03` lock timeout, and dual-chain security negative tests).
+   - Verify with Testcontainers concurrency tests (simultaneous `WAGER` + `SelfExclusion`, concurrent duplicate `WAGER`/`PAYOUT`, >24h expired-record replay, `48h` expired `SELF_EXCLUDED` payout, `55P03` lock timeout, read-only lookup hit/miss/cross-`gameId` `404`/unauthorized `gameId` pre-DB `403`/`DEPOSIT` `400`, and dual-chain security negative tests).
 
 ---
 
@@ -574,6 +590,7 @@ sequenceDiagram
   1. `rs256_service_jwt`: Per-service RS256 service JWTs with multi-key (`kid`) rotation and exact mutually-exclusive `allowedGameIds` (over static API keys).
   2. `tiered_bounds`: Game wallet bounds of `0.01` min, `10,000.00` global max wager, `1,000,000.00` global max payout, with optional lower per-service caps (distinct from player `DEPOSIT`/`WITHDRAWAL` `1.00–10,000.00`).
   3. `split_internal_spec`: Dedicated `casino/openapi-internal-wallet.yaml` for internal endpoints and JWKS, keeping `casino/openapi-phase-1.yaml` focused on player-facing APIs (plus `WAGER`/`PAYOUT` enum values for transaction history).
+  4. `add_readonly_lookup`: Add read-only `GET /v1/internal/wallets/{playerId}/ledger-entries?externalReferenceId=...&type=WAGER|PAYOUT&gameId=...` (zero `FOR UPDATE` locks, pre-DB `allowedGameIds`, leak-free `404 LEDGER_ENTRY_NOT_FOUND`, separate per-`serviceId` lookup rate budget) so game-service sweepers can reconcile `WAGER_UNKNOWN` timeouts without risking surprise late debits.
 - **Operational Assumptions:**
   - Each game round produces at most one `WAGER` and zero-or-one `PAYOUT` per `(wallet_id, external_reference_id)`. Future multi-hand/split games will either aggregate settlement per round or assign per-leg `externalReferenceId` values (each backed by its own `WAGER` leg).
   - `casino` and `slot-engine` clocks stay within 30 seconds of UTC (NTP/Docker host clock).
