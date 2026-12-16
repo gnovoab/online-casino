@@ -132,6 +132,10 @@ a {
   min-height: var(--casino-spacing-11);
   font-weight: 600;
 }
+.balance-badge {
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+}
 .site-header nav a[aria-current="page"] {
   font-weight: 600;
   text-decoration: underline;

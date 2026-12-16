@@ -11,6 +11,7 @@ export type RegisterPlayerRequest = components["schemas"]["RegisterPlayerRequest
 export type LoginRequest = components["schemas"]["LoginRequest"];
 export type AuthTokenResponse = components["schemas"]["AuthTokenResponse"];
 export type PlayerProfileResponse = components["schemas"]["PlayerProfileResponse"];
+export type WalletResponse = components["schemas"]["WalletResponse"];
 export type SelfExclusionDuration = components["schemas"]["SelfExclusionDuration"];
 export type SelfExclusionRequest = components["schemas"]["SelfExclusionRequest"];
 export type SelfExclusionResponse = components["schemas"]["SelfExclusionResponse"];

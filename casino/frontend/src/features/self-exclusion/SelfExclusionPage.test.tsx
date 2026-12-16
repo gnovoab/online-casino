@@ -161,6 +161,17 @@ describe("SelfExclusionPage", () => {
               : json({ errorCode: "INVALID_REFRESH_TOKEN" }, 401),
           );
         }
+        if (path === "/v1/wallets/me") {
+          return Promise.resolve(
+            json({
+              walletId: "w-1",
+              playerId: "p-1",
+              balance: 10,
+              currency: "PLAY",
+              updatedAt: "2026-12-11T10:20:00Z",
+            }),
+          );
+        }
         return Promise.resolve(json({ errorCode: "TOKEN_EXPIRED" }, 401));
       }),
     );

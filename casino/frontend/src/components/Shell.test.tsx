@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { replaceStoredSession, setStoredSession } from "../auth/sessionStore";
 import { renderRouter } from "../test/renderRouter";
 
 class FakeResizeObserver {
@@ -107,5 +108,141 @@ describe("Shell header height for scroll padding (#85)", () => {
     expect(appCss).toContain("scroll-margin-top: calc(var(--casino-header-height) + 16px)");
     expect(appCss).not.toContain("scroll-margin-top: 4.5rem");
     expect(tokensCss).toContain("color-scheme: dark");
+  });
+});
+
+describe("Shell live balance badge (#90)", () => {
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  const walletBody = (balance: number) => ({
+    walletId: "w-1",
+    playerId: "p-1",
+    balance,
+    currency: "PLAY",
+    updatedAt: "2026-12-11T10:20:00Z",
+  });
+  const tokenBody = (accessToken: string) =>
+    json({ accessToken, tokenType: "Bearer", expiresInSeconds: 900, lastLoginAt: null });
+
+  function stubAuthedFetch(wallet: () => Promise<Response>) {
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (path === "/v1/auth/refresh") return Promise.resolve(tokenBody("jwt-session"));
+      if (path === "/v1/wallets/me") return wallet();
+      void init;
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  const walletCallCount = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.filter(([path]) => path === "/v1/wallets/me").length;
+
+  afterEach(() => {
+    cleanup();
+    setStoredSession(null);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.documentElement.style.removeProperty("--casino-header-height");
+  });
+
+  it("renders the formatted balance as a polite live link to /wallet", async () => {
+    stubAuthedFetch(() => Promise.resolve(json(walletBody(1250))));
+
+    renderRouter("/");
+
+    const badge = await screen.findByText("1,250.00 PLAY");
+    expect(badge.closest("a")).toHaveAttribute("href", "/wallet");
+    expect(badge.closest("a")).toHaveAttribute("aria-live", "polite");
+  });
+
+  it("never flashes the previous player's balance after a user switch", async () => {
+    let resolveB: (res: Response) => void = () => undefined;
+    const pendingB = new Promise<Response>((resolve) => {
+      resolveB = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) => {
+        if (path === "/v1/auth/refresh") return Promise.resolve(tokenBody("jwt-session"));
+        if (path === "/v1/wallets/me") {
+          const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+          return auth === "Bearer jwt-b" ? pendingB : Promise.resolve(json(walletBody(100)));
+        }
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }),
+    );
+
+    renderRouter("/");
+    expect(await screen.findByText("100.00 PLAY")).toBeInTheDocument();
+
+    act(() => {
+      replaceStoredSession({
+        accessToken: "jwt-b",
+        expiresAt: Date.now() + 900_000,
+        lastLoginAt: null,
+      });
+    });
+    expect(screen.queryByText("100.00 PLAY")).not.toBeInTheDocument();
+
+    resolveB(json(walletBody(42.5)));
+    expect(await screen.findByText("42.50 PLAY")).toBeInTheDocument();
+    expect(screen.queryByText("100.00 PLAY")).not.toBeInTheDocument();
+  });
+
+  it("hides the badge instantly on logout", async () => {
+    stubAuthedFetch(() => Promise.resolve(json(walletBody(250))));
+
+    renderRouter("/wallet");
+    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+
+    await waitFor(() => expect(screen.queryByText("250.00 PLAY")).not.toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
+  });
+
+  it("renders the guest header without a badge after a 403 exclusion wipe", async () => {
+    stubAuthedFetch(() => Promise.resolve(json({ errorCode: "SELF_EXCLUDED" }, 403)));
+
+    renderRouter("/");
+
+    expect(await screen.findByRole("link", { name: "Log In" })).toBeInTheDocument();
+    expect(screen.queryByText(/PLAY$/)).not.toBeInTheDocument();
+  });
+
+  it("hides the badge silently on wallet fetch failure", async () => {
+    stubAuthedFetch(() => Promise.resolve(json({ errorCode: "INTERNAL_ERROR" }, 500)));
+
+    renderRouter("/");
+
+    expect(await screen.findByRole("link", { name: "Wallet" })).toBeInTheDocument();
+    expect(screen.queryByText(/PLAY$/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("refetches on entering /wallet and on the balance-changed mutation event", async () => {
+    const balances = [100, 250, 375];
+    let index = 0;
+    const fetchMock = stubAuthedFetch(() =>
+      Promise.resolve(json(walletBody(balances[Math.min(index++, balances.length - 1)]))),
+    );
+
+    renderRouter("/");
+    expect(await screen.findByText("100.00 PLAY")).toBeInTheDocument();
+    expect(walletCallCount(fetchMock)).toBe(1);
+
+    fireEvent.click(screen.getByRole("link", { name: "Wallet" }));
+    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
+    expect(walletCallCount(fetchMock)).toBe(2);
+
+    act(() => {
+      window.dispatchEvent(new Event("casino:balance-changed"));
+    });
+    expect(await screen.findByText("375.00 PLAY")).toBeInTheDocument();
+    expect(walletCallCount(fetchMock)).toBe(3);
   });
 });

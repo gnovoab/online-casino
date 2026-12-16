@@ -1,13 +1,68 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { apiRequest, type WalletResponse } from "../api/client";
 import { useAuth } from "../auth/authContext";
-import { getSessionUsername, subscribeSession } from "../auth/sessionStore";
+import { getAuthGeneration, getSessionUsername, subscribeSession } from "../auth/sessionStore";
 import { Button } from "./Button";
 import { Skeleton } from "./Skeleton";
+
+const BALANCE_FORMATTER = new Intl.NumberFormat("en-GB", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/**
+ * Header balance (AC-SITE-3): display-only. Fetches on session establish/change,
+ * on entering /wallet or /profile, and on `casino:balance-changed` (dispatched
+ * by wallet mutations, #31). No polling. Failures hide the badge silently;
+ * 401 refresh / 403 wipe semantics stay in the api client. Rendered value is
+ * keyed to the session access token (plus a generation guard on the response),
+ * so logout/user-switch can never flash another player's balance.
+ */
+function useWalletBalance(): string | null {
+  const { session } = useAuth();
+  const { pathname } = useLocation();
+  const [balance, setBalance] = useState<{ token: string; formatted: string } | null>(null);
+  const [mutationTick, setMutationTick] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setMutationTick((n) => n + 1);
+    window.addEventListener("casino:balance-changed", bump);
+    return () => window.removeEventListener("casino:balance-changed", bump);
+  }, []);
+
+  const token = session?.accessToken ?? null;
+  const routeRefreshKey = pathname === "/wallet" || pathname === "/profile" ? pathname : null;
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    const generationAtFetch = getAuthGeneration();
+    apiRequest<WalletResponse>("GET", "/v1/wallets/me")
+      .then((res) => {
+        if (cancelled || getAuthGeneration() !== generationAtFetch) return;
+        if (typeof res.balance !== "number" || !Number.isFinite(res.balance))
+          throw new Error("Malformed wallet response");
+        setBalance({
+          token,
+          formatted: `${BALANCE_FORMATTER.format(res.balance)} ${res.currency}`,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setBalance((current) => (current?.token === token ? null : current));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, routeRefreshKey, mutationTick]);
+
+  return token && balance?.token === token ? balance.formatted : null;
+}
 
 export function Shell({ children }: { children: ReactNode }) {
   const { session, loading, logout } = useAuth();
   const username = useSyncExternalStore(subscribeSession, getSessionUsername);
+  const balance = useWalletBalance();
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
   const inFlightRef = useRef(false);
@@ -68,6 +123,11 @@ export function Shell({ children }: { children: ReactNode }) {
           {!loading && session && (
             <>
               {username && <span className="header-username">{username}</span>}
+              {balance && (
+                <Link to="/wallet" className="badge balance-badge" aria-live="polite">
+                  {balance}
+                </Link>
+              )}
               <NavLink to="/wallet">Wallet</NavLink>
               <NavLink to="/profile">Profile</NavLink>
               <Button type="button" variant="secondary" loading={loggingOut} onClick={handleLogout}>
