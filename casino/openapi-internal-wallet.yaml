@@ -1,0 +1,1172 @@
+openapi: 3.1.0
+info:
+  title: Online Casino — Internal Wallet & JWKS API
+  version: 1.0.0
+  description: |
+    Service-to-service play-money wallet contract (`WAGER` / `PAYOUT`) and public
+    RS256 JWKS key discovery (`GET /.well-known/jwks.json`) for trusted backend
+    game services (e.g. `slot-engine`, `hi-low`, `blackjack`, `roulette`,
+    `virtual-sports`) integrating with `casino` (`ADR-006`,
+    `specs/wallet-game-contract.md`, Stage 2 Threat Model `TM-H1`..`TM-H5`,
+    `TM-M1`..`TM-M5`, `TM-L1`..`TM-L4`). Strictly `PLAY` credits — no real
+    money or payment rails.
+
+    ## Trust Boundary & Authentication (`ADR-006` D1, `TM-H1`, `TM-H2`, `TM-H3`)
+    - `/v1/internal/wallets/**` runs on a dedicated `@Order(1)` `SecurityFilterChain`
+      with **CORS disabled** (`Access-Control-Allow-*` headers are never emitted),
+      **CSRF disabled**, and **stateless sessions**.
+    - All `/v1/internal/**` responses (`200`, `4xx`, `5xx`) emit
+      `Cache-Control: no-store`.
+    - Callers must present a short-lived **per-service RS256 (`SHA256withRSA`)
+      Service JWT** in `Authorization: Bearer <service-jwt>` (max token size
+      `4096` bytes; required headers `alg=RS256`, `typ` in `{JWT, service+jwt}`,
+      required `kid`, no `crit`; required claims `iss`, `sub == iss`,
+      single-string `aud=casino-wallet-internal`, integer epoch `iat`/`exp`,
+      optional `nbf`, `exp > iat`, max TTL `300s`, UUID `jti`).
+    - Player JWTs (`aud=casino-api`) are structurally isolated from this chain and
+      are always rejected with `401 Unauthorized`.
+    - Service `gameId` authorization is enforced before any database access;
+      unauthorized `gameId` mutations fail closed with `403 GAME_ACCESS_DENIED`.
+    - `GET /.well-known/jwks.json` is public (`security: []`) and exposes only
+      `casino`'s active RS256 player access-token public key(s) for stateless
+      verification at each game service's edge.
+
+    ## Permanent Deduplication, Bounds & Concurrency (`ADR-006` D4, D5, `TM-H4`, `TM-M4`)
+    - Both `WAGER` and `PAYOUT` acquire PostgreSQL row locks in strict global order:
+      `players (FOR UPDATE)` → `wallets (FOR UPDATE)` (`ADR-002`).
+    - Two-tier idempotency: (1) non-expired 24-hour `idempotency_records` lookup
+      by `(walletId, Idempotency-Key)`, followed by (2) permanent `ledger_entries`
+      lookup by `(walletId, externalReferenceId, type)`. Replaying an identical
+      round returns `200 OK` with the original receipt even after the 24-hour
+      idempotency purge. `Idempotency-Key` **must** be distinct between `WAGER`
+      and `PAYOUT` for the same round (e.g. `wager:{roundId}` vs `payout:{roundId}`).
+    - Global amount bounds are `0.01`–`10,000.00` for `WAGER` and
+      `0.01`–`1,000,000.00` for `PAYOUT` (scale `<= 2`). Each registered game
+      service may also configure tighter per-service `maxWagerAmount` /
+      `maxPayoutAmount` ceilings (`<=` global bounds); exceeding either returns
+      `400 VALIDATION_ERROR`.
+    - Mid-round self-exclusion (`AC-SE-8`): new `WAGER`s fail closed with `403`
+      (`SELF_EXCLUDED`). `PAYOUT`s backed by an existing settled `WAGER` succeed
+      (`200 OK`) for `SELF_EXCLUDED` players within the configured settlement
+      window (default `48h`) without changing `player.status`; payouts for
+      `SELF_EXCLUDED` players whose prior `WAGER` is older than the settlement
+      window are rejected with `422 PAYOUT_WINDOW_EXPIRED`.
+
+    ## Rate-Limiting & Payload-Cap Policy (`ADR-006` D6, `TM-M1`, `TM-M2`)
+    - `POST /v1/internal/wallets/{playerId}/wagers` and
+      `POST /v1/internal/wallets/{playerId}/payouts` enforce **separate
+      per-`serviceId` rate-limit budgets** (preventing `WAGER` spikes from
+      starving `PAYOUT` settlement), returning `RateLimit-*` headers and
+      `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`) with `Retry-After` when
+      exceeded, plus a **`<= 8 KB` (`8192`-byte)** request body cap
+      (`413 PAYLOAD_TOO_LARGE`).
+    - `GET /.well-known/jwks.json` enforces a **per-IP rate limit of
+      `120 req/min`**, returning `RateLimit-*` headers and `429 Too Many Requests`
+      (`RATE_LIMIT_EXCEEDED`) with `Retry-After` when exceeded.
+    - Database capacity on `casino` is additionally protected via HikariCP
+      session `lock_timeout = 5000ms` (mapped to retryable `503 SERVICE_UNAVAILABLE`)
+      and separate client-side Resilience4j bulkheads/circuit-breakers
+      (`wallet-wager` and `wallet-payout`).
+
+    ## Planned Phase 1 OpenAPI Diff (Scheduled for Slice S0-C)
+    - `casino/frontend` runs `npm run api:check` inside `npm run check`, which
+      strictly diff-checks `casino/openapi-phase-1.yaml` against committed
+      `casino/frontend/src/api/schema.d.ts`.
+    - Therefore `casino/openapi-phase-1.yaml` is intentionally **not** modified in
+      this design-only pass. In **Slice S0-C** (when `GET /v1/wallets/me/transactions`
+      exposes `WAGER`/`PAYOUT` history and `casino/frontend` types are regenerated
+      together via `npm run api:gen`), apply this minimal additive diff to
+      `casino/openapi-phase-1.yaml`:
+      1. `components.schemas.TransactionType.enum`: expand from
+         `[DEPOSIT, WITHDRAWAL]` to `[DEPOSIT, WITHDRAWAL, WAGER, PAYOUT]`.
+      2. `components.schemas.WalletTransactionResponse.properties`: add two
+         optional nullable metadata fields (`null` for `DEPOSIT`/`WITHDRAWAL`,
+         populated for `WAGER`/`PAYOUT`):
+         - `gameId`: `{ type: string, nullable: true, example: "classic-3reel" }`
+         - `externalReferenceId`: `{ type: string, nullable: true, example: "0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f" }`
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+security:
+  - internalServiceBearerAuth: []
+
+tags:
+  - name: InternalWallets
+    description: |
+      Service-to-service play-money wallet `WAGER` and `PAYOUT` operations
+      (`ROLE_GAME_SERVICE`, `Cache-Control: no-store` on all responses, no CORS
+      headers emitted).
+  - name: JWKS
+    description: |
+      Public RFC 7517 JWK Set discovery for stateless verification of `casino`
+      RS256 player access tokens (`security: []`, per-IP `120 req/min`).
+
+paths:
+  /v1/internal/wallets/{playerId}/wagers:
+    post:
+      tags: [InternalWallets]
+      operationId: debitGameWager
+      summary: Debit a play-money game wager from a player's wallet
+      description: |
+        Atomically debits a play-money `WAGER` (`0.01`–`10,000.00` `PLAY` global
+        bound, or tighter per-service `maxWagerAmount` ceiling, scale `<= 2`)
+        from the target player's wallet inside a single ACID transaction locking
+        `players (FOR UPDATE)` before `wallets (FOR UPDATE)` (`ADR-002`).
+
+        - **Pre-DB validation & authorization:** Malformed `{playerId}` UUIDs,
+          missing/malformed `Idempotency-Key` headers, or payload/ceiling
+          violations return `400 VALIDATION_ERROR`. Service `gameId` allowlist
+          checks execute before any DB access and reject unauthorized `gameId`s
+          with `403 GAME_ACCESS_DENIED`.
+        - **Idempotent & permanent replay:** Replaying an already-committed `WAGER`
+          with the same `(walletId, externalReferenceId, WAGER)` and identical
+          `(amount, gameId)` returns `200 OK` with the original settled receipt
+          both within 24 hours (`idempotency_records`) and permanently after 24
+          hours (`ledger_entries`), even if the player subsequently self-excluded.
+        - **Fail-closed compliance:** Any new `WAGER` for a `SELF_EXCLUDED` player
+          is rejected with `403 Forbidden` (`SELF_EXCLUDED`) with no balance
+          change and no browser cookie headers.
+        - **Response headers & CORS:** All responses (`200`, `4xx`, `5xx`) emit
+          `Cache-Control: no-store` and never emit `Access-Control-Allow-*` CORS
+          headers. Rate-limited per `serviceId` under a dedicated `WAGER` budget.
+        - **Retry policy:** Clients may retry `429 RATE_LIMIT_EXCEEDED`,
+          `503 SERVICE_UNAVAILABLE`, and transient transport errors using the
+          exact same `Idempotency-Key` and `externalReferenceId`. Never retry
+          other `4xx` responses.
+      parameters:
+        - $ref: '#/components/parameters/PlayerId'
+        - $ref: '#/components/parameters/WagerIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalWagerRequest'
+            examples:
+              slotSpinWager:
+                summary: Classic 3-reel slot wager
+                value:
+                  amount: 2.50
+                  gameId: classic-3reel
+                  externalReferenceId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+              pennySlotWager:
+                summary: Minimum penny-stake wager
+                value:
+                  amount: 0.01
+                  gameId: classic-3reel
+                  externalReferenceId: 0193c9e1-1122-7b30-8a44-5b6c7d8e9f01
+      responses:
+        '200':
+          description: Wager debited (or replayed idempotently with original settled receipt)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalWalletTransactionResponse'
+              examples:
+                wagerSettled:
+                  summary: Wager debited successfully
+                  value:
+                    transactionId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                    walletId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                    type: WAGER
+                    amount: 2.50
+                    balanceAfter: 97.50
+                    gameId: classic-3reel
+                    externalReferenceId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                    createdAt: '2026-12-16T15:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/WagerForbidden'
+        '404':
+          $ref: '#/components/responses/PlayerNotFound'
+        '409':
+          $ref: '#/components/responses/WagerConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/InsufficientFunds'
+        '429':
+          $ref: '#/components/responses/InternalTooManyRequests'
+        '503':
+          $ref: '#/components/responses/InternalServiceUnavailable'
+
+  /v1/internal/wallets/{playerId}/payouts:
+    post:
+      tags: [InternalWallets]
+      operationId: creditGamePayout
+      summary: Credit a play-money game payout to a player's wallet
+      description: |
+        Atomically credits a play-money `PAYOUT` (`0.01`–`1,000,000.00` `PLAY`
+        global bound, or tighter per-service `maxPayoutAmount` ceiling, scale
+        `<= 2`) to the target player's wallet inside a single ACID transaction
+        locking `players (FOR UPDATE)` before `wallets (FOR UPDATE)` (`ADR-002`).
+
+        - **Pre-DB validation & authorization:** Malformed `{playerId}` UUIDs,
+          missing/malformed `Idempotency-Key` headers, or payload/ceiling
+          violations return `400 VALIDATION_ERROR`. Service `gameId` allowlist
+          checks execute before any DB access and reject unauthorized `gameId`s
+          with `403 GAME_ACCESS_DENIED`.
+        - **Zero-win rounds:** Losing rounds with `totalWin == 0.00` MUST NOT
+          call `/payouts`; `amount <= 0` is rejected with `400 VALIDATION_ERROR`.
+        - **Prior-wager invariant (`BR-WG-3`):** Requires a previously settled
+          `WAGER` ledger entry for `(walletId, externalReferenceId)`. Unbacked
+          payouts are rejected with `422 WAGER_NOT_FOUND`; payouts whose `gameId`
+          differs from the prior `WAGER`'s `gameId` are rejected with
+          `409 GAME_MISMATCH`.
+        - **Mid-round self-exclusion settlement (`AC-SE-8`, `TM-H4`):** Once the
+          prior settled `WAGER` is verified, `PAYOUT` succeeds (`200 OK`) for
+          `ACTIVE` players, and for `SELF_EXCLUDED` players provided the prior
+          `WAGER` is within the configured settlement window (default `48h`),
+          without altering `player.status`. If the player is `SELF_EXCLUDED` and
+          the prior `WAGER` is older than the settlement window, `PAYOUT` is
+          rejected with `422 PAYOUT_WINDOW_EXPIRED`.
+        - **Idempotent & permanent replay:** Replaying an already-committed
+          `PAYOUT` with identical `(walletId, externalReferenceId, PAYOUT, amount,
+          gameId)` returns `200 OK` with the original settled receipt both within
+          24 hours and permanently after 24 hours. `Idempotency-Key` **must** be
+          distinct from the `WAGER`'s `Idempotency-Key` for the same round.
+        - **Response headers & CORS:** All responses (`200`, `4xx`, `5xx`) emit
+          `Cache-Control: no-store` and never emit `Access-Control-Allow-*` CORS
+          headers. Rate-limited per `serviceId` under a separate `PAYOUT` budget
+          isolated from `WAGER`.
+      parameters:
+        - $ref: '#/components/parameters/PlayerId'
+        - $ref: '#/components/parameters/PayoutIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalPayoutRequest'
+            examples:
+              slotWinPayout:
+                summary: Winning slot round payout
+                value:
+                  amount: 12.50
+                  gameId: classic-3reel
+                  externalReferenceId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+              highMultiplierPayout:
+                summary: High-multiplier jackpot win payout
+                value:
+                  amount: 25000.00
+                  gameId: classic-3reel
+                  externalReferenceId: 0193c9e2-2233-7c40-9b55-6c7d8e9f0a12
+      responses:
+        '200':
+          description: Payout credited (or replayed idempotently with original settled receipt)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalWalletTransactionResponse'
+              examples:
+                payoutSettled:
+                  summary: Payout credited successfully
+                  value:
+                    transactionId: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                    walletId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                    type: PAYOUT
+                    amount: 12.50
+                    balanceAfter: 110.00
+                    gameId: classic-3reel
+                    externalReferenceId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                    createdAt: '2026-12-16T15:00:01Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/PayoutForbidden'
+        '404':
+          $ref: '#/components/responses/PlayerNotFound'
+        '409':
+          $ref: '#/components/responses/PayoutConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/PayoutUnprocessable'
+        '429':
+          $ref: '#/components/responses/InternalTooManyRequests'
+        '503':
+          $ref: '#/components/responses/InternalServiceUnavailable'
+
+  /.well-known/jwks.json:
+    get:
+      tags: [JWKS]
+      operationId: getJwks
+      summary: Retrieve active RS256 public signing keys (RFC 7517 JWK Set)
+      description: |
+        Public, unauthenticated endpoint exposing `casino`'s active RS256
+        **player access-token** public key(s) in standard RFC 7517 JWK Set format
+        so game services can verify player Bearer JWTs statelessly (`ADR-003`,
+        `ADR-006` D2, `TM-M2`, `TM-L1`).
+
+        - Each JWK includes a deterministic RFC 7638 SHA-256 thumbprint `kid`
+          matching the `kid` header emitted on access tokens by `/v1/auth/login`
+          and `/v1/auth/refresh`.
+        - Emits a strong `ETag` header derived from `kid` alongside
+          `Cache-Control: public, max-age=300, stale-while-revalidate=60`;
+          conditional requests sending a matching `If-None-Match` header receive
+          `304 Not Modified`.
+        - Rate-limited per IP to `120 req/min` (`429 RATE_LIMIT_EXCEEDED` with
+          `Retry-After`).
+        - Non-`GET` methods are not supported: unauthenticated non-`GET`
+          requests fail closed with `401 UNAUTHORIZED` (Spring Security), while
+          authenticated non-`GET` requests return `405 METHOD_NOT_ALLOWED`.
+        - Never exposes private key parameters (`d`, `p`, `q`, `dp`, `dq`, `qi`)
+          or internal service-to-service keys.
+        - Callers should cache responses per `Cache-Control` / `ETag` and
+          perform a bounded refresh (at most once per 30s) when encountering an
+          unknown `kid`, failing closed (`503`) if no valid key is available.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: Active RS256 public key set returned
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlJwks'
+            ETag:
+              $ref: '#/components/headers/JwksETag'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JwksResponse'
+              examples:
+                activeRsaPublicKey:
+                  summary: Single active RS256 public key
+                  value:
+                    keys:
+                      - kty: RSA
+                        use: sig
+                        alg: RS256
+                        kid: NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs
+                        n: 0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw
+                        e: AQAB
+        '304':
+          description: Not Modified — client's `If-None-Match` ETag matches the active JWK Set.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlJwks'
+            ETag:
+              $ref: '#/components/headers/JwksETag'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+        '429':
+          $ref: '#/components/responses/JwksTooManyRequests'
+        '503':
+          $ref: '#/components/responses/JwksServiceUnavailable'
+
+components:
+  securitySchemes:
+    internalServiceBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Per-service RS256 (`SHA256withRSA`) Service JWT
+        (`Authorization: Bearer <service-jwt>`) authenticated on the isolated
+        `@Order(1)` `/v1/internal/**` `SecurityFilterChain` (`ROLE_GAME_SERVICE`,
+        no CORS, `Cache-Control: no-store` on all responses).
+
+        Strict verification requirements (`TM-H1`, `TM-H2`):
+        - **Max token size:** `4096` bytes (oversized tokens rejected with `401`).
+        - **Required JWS headers:**
+          - `alg`: MUST be `"RS256"` (all other algorithms including `none` / `HS*` rejected).
+          - `typ`: MUST be `"JWT"` or `"service+jwt"`.
+          - `kid`: Required non-blank key identifier matching a configured RSA public key for `iss`.
+          - `crit`: MUST NOT be present (rejected if present).
+        - **Required JWT claims:**
+          - `iss`: Registered game-service identifier (e.g. `slot-engine`).
+          - `sub`: MUST equal `iss`.
+          - `aud`: MUST be a single JSON string equal to `"casino-wallet-internal"` (arrays or other audiences rejected).
+          - `iat`: Integer Unix epoch seconds (`<= now + 30s`).
+          - `exp`: Integer Unix epoch seconds (`> now - 30s`, `exp > iat`, and `exp - iat <= 300s`; 60s TTL recommended).
+          - `nbf`: Optional integer Unix epoch seconds (if present, MUST satisfy `nbf <= now + 30s`).
+          - `jti`: Required non-blank UUID string for structured audit correlation.
+
+        Player access tokens (`aud = casino-api`) are always rejected with `401`.
+
+  parameters:
+    PlayerId:
+      name: playerId
+      in: path
+      required: true
+      description: |
+        UUID of the target player whose `PLAY` wallet is being mutated.
+        Malformed UUIDs are rejected with `400 Bad Request` (`VALIDATION_ERROR`).
+      schema:
+        type: string
+        format: uuid
+        example: 8f9c2a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b
+
+    WagerIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Deterministic idempotency key (`8–128` printable non-whitespace ASCII
+        characters matching `^[\x21-\x7E]{8,128}$`). Missing or malformed keys
+        return `400 Bad Request` (`VALIDATION_ERROR`).
+
+        **Must be distinct between `WAGER` and `PAYOUT` for the same round**
+        (recommended convention: `wager:{roundId}` for wagers, `payout:{roundId}`
+        for payouts). Retained for 24 hours in `idempotency_records`; permanent
+        deduplication beyond 24 hours is additionally guaranteed by
+        `(walletId, externalReferenceId, WAGER)`. Reusing an active key with a
+        different payload returns `409 Conflict` (`IDEMPOTENCY_KEY_CONFLICT`).
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        pattern: '^[\x21-\x7E]{8,128}$'
+        example: wager:0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    PayoutIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Deterministic idempotency key (`8–128` printable non-whitespace ASCII
+        characters matching `^[\x21-\x7E]{8,128}$`). Missing or malformed keys
+        return `400 Bad Request` (`VALIDATION_ERROR`).
+
+        **Must be distinct between `WAGER` and `PAYOUT` for the same round**
+        (recommended convention: `payout:{roundId}` for payouts, `wager:{roundId}`
+        for wagers). Retained for 24 hours in `idempotency_records`; permanent
+        deduplication beyond 24 hours is additionally guaranteed by
+        `(walletId, externalReferenceId, PAYOUT)`. Reusing an active key with a
+        different payload returns `409 Conflict` (`IDEMPOTENCY_KEY_CONFLICT`).
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        pattern: '^[\x21-\x7E]{8,128}$'
+        example: payout:0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: |
+        Optional request correlation identifier propagated across game-service
+        and `casino` structured logs and distributed traces (`TM-L3`). If
+        omitted or not matching `^[A-Za-z0-9._-]{1,128}$`, `casino` silently
+        replaces it with a freshly generated UUID rather than rejecting the
+        request with `400`, and echoes the sanitized value on the response.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+        example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      required: false
+      description: |
+        Optional conditional-request ETag previously returned by
+        `GET /.well-known/jwks.json`. When it matches the active JWK Set ETag,
+        `casino` returns `304 Not Modified` with no response body.
+      schema:
+        type: string
+        example: '"NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"'
+
+  headers:
+    CacheControlNoStore:
+      description: Prevents caching of all `/v1/internal/**` responses (`no-store`).
+      schema:
+        type: string
+        enum: [no-store]
+        example: no-store
+
+    CacheControlJwks:
+      description: Public caching policy for RS256 JWK Set responses.
+      schema:
+        type: string
+        enum: ['public, max-age=300, stale-while-revalidate=60']
+        example: 'public, max-age=300, stale-while-revalidate=60'
+
+    JwksETag:
+      description: Strong ETag derived from the active JWK `kid` thumbprint for conditional caching.
+      schema:
+        type: string
+        example: '"NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"'
+
+    CorrelationId:
+      description: Request correlation identifier echoed for distributed trace and log correlation.
+      schema:
+        type: string
+        example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    RateLimitLimit:
+      description: Maximum requests allowed in the current rate-limit window.
+      schema:
+        type: integer
+        example: 120
+
+    RateLimitRemaining:
+      description: Remaining requests in the current rate-limit window.
+      schema:
+        type: integer
+        example: 119
+
+    RateLimitReset:
+      description: Seconds until the current rate-limit window resets.
+      schema:
+        type: integer
+        example: 60
+
+    RetryAfter:
+      description: Seconds to wait before retrying after a `429 Too Many Requests` response.
+      schema:
+        type: integer
+        example: 5
+
+  schemas:
+    InternalTransactionType:
+      type: string
+      enum: [WAGER, PAYOUT]
+      description: Ledger transaction type for internal game-service wallet operations.
+
+    InternalWagerRequest:
+      type: object
+      additionalProperties: false
+      required: [amount, gameId, externalReferenceId]
+      properties:
+        amount:
+          type: number
+          format: decimal
+          minimum: 0.01
+          maximum: 10000.00
+          multipleOf: 0.01
+          description: |
+            Wager stake in `PLAY` credits (`0.01`–`10,000.00` global bound,
+            scale `<= 2`). Registered services may configure a tighter optional
+            per-service `maxWagerAmount` ceiling (`<= 10,000.00`); exceeding it
+            returns `400 VALIDATION_ERROR`. Must not exceed the player's
+            available wallet balance.
+          example: 2.50
+        gameId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          description: |
+            Lowercase kebab-case game identifier authorized for the calling
+            service principal (e.g. `classic-3reel`, `blackjack`). Unauthorized
+            `gameId` values are rejected with `403 GAME_ACCESS_DENIED` before DB
+            access.
+          example: classic-3reel
+        externalReferenceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:/-]{1,128}$'
+          description: |
+            Stable game-side round or bet-leg identifier (e.g. `roundId`),
+            restricted to `^[A-Za-z0-9._:/-]{1,128}$` and permanently unique per
+            `(walletId, externalReferenceId, WAGER)`.
+          example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    InternalPayoutRequest:
+      type: object
+      additionalProperties: false
+      required: [amount, gameId, externalReferenceId]
+      properties:
+        amount:
+          type: number
+          format: decimal
+          minimum: 0.01
+          maximum: 1000000.00
+          multipleOf: 0.01
+          description: |
+            Winning payout in `PLAY` credits (`0.01`–`1,000,000.00` global bound,
+            scale `<= 2`). Registered services may configure a tighter optional
+            per-service `maxPayoutAmount` ceiling (`<= 1,000,000.00`); exceeding
+            it returns `400 VALIDATION_ERROR`. Zero-win rounds (`0.00`) must not
+            invoke `/payouts`.
+          example: 12.50
+        gameId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          description: |
+            Lowercase kebab-case game identifier. Must be authorized for the
+            calling service principal (`403 GAME_ACCESS_DENIED` before DB access)
+            and must match the `gameId` of the prior settled `WAGER`
+            (`409 GAME_MISMATCH`).
+          example: classic-3reel
+        externalReferenceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:/-]{1,128}$'
+          description: |
+            Must match the `externalReferenceId` of an existing settled `WAGER`
+            for this wallet (`^[A-Za-z0-9._:/-]{1,128}$`); permanently unique per
+            `(walletId, externalReferenceId, PAYOUT)`.
+          example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    InternalWalletTransactionResponse:
+      type: object
+      required:
+        - transactionId
+        - walletId
+        - type
+        - amount
+        - balanceAfter
+        - gameId
+        - externalReferenceId
+        - createdAt
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        walletId:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        type:
+          $ref: '#/components/schemas/InternalTransactionType'
+        amount:
+          type: number
+          format: decimal
+          example: 2.50
+        balanceAfter:
+          type: number
+          format: decimal
+          minimum: 0
+          example: 97.50
+        gameId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          example: classic-3reel
+        externalReferenceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:/-]{1,128}$'
+          example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-16T15:00:00Z'
+
+    RsaJwk:
+      type: object
+      additionalProperties: false
+      description: |
+        RFC 7517 RSA public JWK for RS256 JWT signature verification. Never
+        contains private key parameters (`d`, `p`, `q`, `dp`, `dq`, `qi`).
+      required: [kty, use, alg, kid, n, e]
+      properties:
+        kty:
+          type: string
+          enum: [RSA]
+          description: Key Type (RFC 7518 §6.1).
+          example: RSA
+        use:
+          type: string
+          enum: [sig]
+          description: Public Key Use (RFC 7517 §4.2).
+          example: sig
+        alg:
+          type: string
+          enum: [RS256]
+          description: JWS signing algorithm (RFC 7518 §3.1).
+          example: RS256
+        kid:
+          type: string
+          minLength: 1
+          description: Deterministic RFC 7638 SHA-256 JWK Thumbprint (or configured key ID).
+          example: NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs
+        n:
+          type: string
+          minLength: 1
+          description: Base64URL-encoded (no padding) unsigned big-endian RSA modulus (RFC 7518 §6.3.1.1).
+          example: 0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw
+        e:
+          type: string
+          minLength: 1
+          description: Base64URL-encoded (no padding) unsigned big-endian RSA public exponent (RFC 7518 §6.3.1.2).
+          example: AQAB
+
+    JwksResponse:
+      type: object
+      additionalProperties: false
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/RsaJwk'
+
+    InternalWalletErrorCode:
+      type: string
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - GAME_ACCESS_DENIED
+        - SELF_EXCLUDED
+        - PLAYER_NOT_FOUND
+        - IDEMPOTENCY_KEY_CONFLICT
+        - EXTERNAL_REFERENCE_CONFLICT
+        - GAME_MISMATCH
+        - PAYLOAD_TOO_LARGE
+        - INSUFFICIENT_FUNDS
+        - WAGER_NOT_FOUND
+        - PAYOUT_WINDOW_EXPIRED
+        - RATE_LIMIT_EXCEEDED
+        - SERVICE_UNAVAILABLE
+      description: Machine-readable RFC 7807 `errorCode` values returned by this API.
+
+    ProblemDetail:
+      type: object
+      required: [type, title, status, detail, errorCode]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://casino.gnovoab.com/errors/insufficient-funds
+        title:
+          type: string
+          example: Insufficient Funds
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: string
+          example: Requested wager exceeds available play-money balance.
+        errorCode:
+          $ref: '#/components/schemas/InternalWalletErrorCode'
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                example: amount
+              message:
+                type: string
+                example: must be greater than or equal to 0.01
+
+  responses:
+    BadRequest:
+      description: |
+        Request validation error (`VALIDATION_ERROR`) — malformed `{playerId}`
+        UUID, missing or malformed `Idempotency-Key` header, invalid amount
+        scale or global/per-service ceiling breach, or invalid
+        `gameId`/`externalReferenceId` format.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            invalidAmount:
+              summary: Amount fails scale, global bound, or per-service ceiling validation
+              value:
+                type: https://casino.gnovoab.com/errors/validation-error
+                title: Validation Error
+                status: 400
+                detail: Request validation failed.
+                errorCode: VALIDATION_ERROR
+                fieldErrors:
+                  - field: amount
+                    message: must be greater than or equal to 0.01
+            malformedPlayerIdOrIdempotencyKey:
+              summary: Malformed playerId UUID or missing/invalid Idempotency-Key header
+              value:
+                type: https://casino.gnovoab.com/errors/validation-error
+                title: Validation Error
+                status: 400
+                detail: Invalid playerId UUID or missing/malformed Idempotency-Key header.
+                errorCode: VALIDATION_ERROR
+
+    Unauthorized:
+      description: |
+        Missing, oversized (`> 4096` bytes), malformed, expired, wrong-`alg`,
+        wrong-`typ`, missing-`kid`, `crit`-bearing, wrong-`aud`, unknown-`iss`,
+        or invalid-signature service JWT (`UNAUTHORIZED`), including any player
+        JWT presented to `/v1/internal/**`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            invalidServiceJwt:
+              summary: Missing or invalid internal service JWT
+              value:
+                type: https://casino.gnovoab.com/errors/unauthorized
+                title: Unauthorized
+                status: 401
+                detail: Missing, invalid, or expired internal service authentication credentials.
+                errorCode: UNAUTHORIZED
+
+    WagerForbidden:
+      description: |
+        Forbidden due to:
+        - `GAME_ACCESS_DENIED`: Authenticated service is not authorized for the requested `gameId` (checked before any DB access).
+        - `FORBIDDEN`: Caller lacks `ROLE_GAME_SERVICE` or the internal wallet chain is disabled.
+        - `SELF_EXCLUDED`: Target player is self-excluded (fail-closed on new `WAGER`; no browser cookie headers emitted).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            gameAccessDenied:
+              summary: Service not authorized for requested gameId
+              value:
+                type: https://casino.gnovoab.com/errors/game-access-denied
+                title: Game Access Denied
+                status: 403
+                detail: Authenticated game service is not authorized to transact for the requested gameId.
+                errorCode: GAME_ACCESS_DENIED
+            forbidden:
+              summary: Missing ROLE_GAME_SERVICE or internal chain disabled
+              value:
+                type: https://casino.gnovoab.com/errors/forbidden
+                title: Forbidden
+                status: 403
+                detail: Caller does not have permission to access internal wallet endpoints.
+                errorCode: FORBIDDEN
+            selfExcluded:
+              summary: Player is self-excluded
+              value:
+                type: https://casino.gnovoab.com/errors/self-excluded
+                title: Self-Excluded
+                status: 403
+                detail: Player is self-excluded and cannot place new wagers.
+                errorCode: SELF_EXCLUDED
+
+    PayoutForbidden:
+      description: |
+        Forbidden due to:
+        - `GAME_ACCESS_DENIED`: Authenticated service is not authorized for the requested `gameId` (checked before any DB access).
+        - `FORBIDDEN`: Caller lacks `ROLE_GAME_SERVICE`, internal wallet chain is disabled, or target player is in a non-eligible status (neither `ACTIVE` nor `SELF_EXCLUDED`).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            gameAccessDenied:
+              summary: Service not authorized for requested gameId
+              value:
+                type: https://casino.gnovoab.com/errors/game-access-denied
+                title: Game Access Denied
+                status: 403
+                detail: Authenticated game service is not authorized to transact for the requested gameId.
+                errorCode: GAME_ACCESS_DENIED
+            forbidden:
+              summary: Missing ROLE_GAME_SERVICE, internal chain disabled, or ineligible player status
+              value:
+                type: https://casino.gnovoab.com/errors/forbidden
+                title: Forbidden
+                status: 403
+                detail: Caller does not have permission to settle this payout.
+                errorCode: FORBIDDEN
+
+    PlayerNotFound:
+      description: Target `playerId` does not exist (`PLAYER_NOT_FOUND`).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            playerNotFound:
+              summary: Unknown player UUID
+              value:
+                type: https://casino.gnovoab.com/errors/player-not-found
+                title: Player Not Found
+                status: 404
+                detail: Player was not found.
+                errorCode: PLAYER_NOT_FOUND
+
+    WagerConflict:
+      description: |
+        Conflict due to either:
+        - `IDEMPOTENCY_KEY_CONFLICT`: Non-expired `Idempotency-Key` reused with a different `(type, amount, gameId, externalReferenceId)`.
+        - `EXTERNAL_REFERENCE_CONFLICT`: `(walletId, externalReferenceId, WAGER)` already settled with a different `amount` or `gameId`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            idempotencyKeyConflict:
+              summary: Idempotency-Key reused with mismatched payload
+              value:
+                type: https://casino.gnovoab.com/errors/idempotency-key-conflict
+                title: Idempotency Key Conflict
+                status: 409
+                detail: Idempotency-Key was already used with a different request payload.
+                errorCode: IDEMPOTENCY_KEY_CONFLICT
+            externalReferenceConflict:
+              summary: externalReferenceId already settled with different amount or gameId
+              value:
+                type: https://casino.gnovoab.com/errors/external-reference-conflict
+                title: External Reference Conflict
+                status: 409
+                detail: External reference was already settled with a different amount or gameId.
+                errorCode: EXTERNAL_REFERENCE_CONFLICT
+
+    PayoutConflict:
+      description: |
+        Conflict due to:
+        - `IDEMPOTENCY_KEY_CONFLICT`: Non-expired `Idempotency-Key` reused with a different `(type, amount, gameId, externalReferenceId)` (including accidentally reusing the `WAGER`'s `Idempotency-Key`).
+        - `EXTERNAL_REFERENCE_CONFLICT`: `(walletId, externalReferenceId, PAYOUT)` already settled with a different `amount` or `gameId`.
+        - `GAME_MISMATCH`: `PAYOUT` `gameId` does not match the prior settled `WAGER`'s `gameId`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            idempotencyKeyConflict:
+              summary: Idempotency-Key reused with mismatched payload
+              value:
+                type: https://casino.gnovoab.com/errors/idempotency-key-conflict
+                title: Idempotency Key Conflict
+                status: 409
+                detail: Idempotency-Key was already used with a different request payload.
+                errorCode: IDEMPOTENCY_KEY_CONFLICT
+            externalReferenceConflict:
+              summary: externalReferenceId already settled with different amount or gameId
+              value:
+                type: https://casino.gnovoab.com/errors/external-reference-conflict
+                title: External Reference Conflict
+                status: 409
+                detail: External reference was already settled with a different amount or gameId.
+                errorCode: EXTERNAL_REFERENCE_CONFLICT
+            gameMismatch:
+              summary: Payout gameId does not match prior wager gameId
+              value:
+                type: https://casino.gnovoab.com/errors/game-mismatch
+                title: Game Mismatch
+                status: 409
+                detail: Payout gameId does not match the prior settled wager for this externalReferenceId.
+                errorCode: GAME_MISMATCH
+
+    PayloadTooLarge:
+      description: Request payload exceeds the `<= 8 KB` (`8192`-byte) internal wallet body cap (`PAYLOAD_TOO_LARGE`, `TM-M1`). Rejected before JSON deserialization.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            payloadTooLarge:
+              summary: Request body exceeds 8192 bytes
+              value:
+                type: https://casino.gnovoab.com/errors/payload-too-large
+                title: Payload Too Large
+                status: 413
+                detail: Request body exceeds maximum allowed size of 8192 bytes.
+                errorCode: PAYLOAD_TOO_LARGE
+
+    InsufficientFunds:
+      description: Requested `WAGER` amount exceeds the player's available play-money balance (`INSUFFICIENT_FUNDS`).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            insufficientFunds:
+              summary: Wallet balance too low for wager
+              value:
+                type: https://casino.gnovoab.com/errors/insufficient-funds
+                title: Insufficient Funds
+                status: 422
+                detail: Requested wager exceeds available play-money balance.
+                errorCode: INSUFFICIENT_FUNDS
+
+    PayoutUnprocessable:
+      description: |
+        Unprocessable `PAYOUT` precondition failure:
+        - `WAGER_NOT_FOUND`: No prior settled `WAGER` ledger entry exists for `(walletId, externalReferenceId)`.
+        - `PAYOUT_WINDOW_EXPIRED`: Target player is `SELF_EXCLUDED` and the prior settled `WAGER` is older than the configured settlement window (default `48h`).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            wagerNotFound:
+              summary: Unbacked payout rejected
+              value:
+                type: https://casino.gnovoab.com/errors/wager-not-found
+                title: Wager Not Found
+                status: 422
+                detail: No prior settled wager exists for the given externalReferenceId.
+                errorCode: WAGER_NOT_FOUND
+            payoutWindowExpired:
+              summary: Self-excluded player's prior wager exceeded settlement window
+              value:
+                type: https://casino.gnovoab.com/errors/payout-window-expired
+                title: Payout Window Expired
+                status: 422
+                detail: Payout settlement window for this self-excluded player's prior wager has expired.
+                errorCode: PAYOUT_WINDOW_EXPIRED
+
+    InternalTooManyRequests:
+      description: Per-`serviceId` rate limit exceeded (`RATE_LIMIT_EXCEEDED`); `WAGER` and `PAYOUT` have separate budgets. Retryable after `Retry-After` using the same `Idempotency-Key`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            rateLimitExceeded:
+              summary: Service rate limit exceeded
+              value:
+                type: https://casino.gnovoab.com/errors/rate-limit-exceeded
+                title: Too Many Requests
+                status: 429
+                detail: Service rate limit exceeded. Retry after the indicated delay with the same Idempotency-Key.
+                errorCode: RATE_LIMIT_EXCEEDED
+
+    JwksTooManyRequests:
+      description: Per-IP rate limit (`120 req/min`) exceeded on `GET /.well-known/jwks.json` (`RATE_LIMIT_EXCEEDED`).
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            jwksRateLimitExceeded:
+              summary: JWKS per-IP rate limit exceeded
+              value:
+                type: https://casino.gnovoab.com/errors/rate-limit-exceeded
+                title: Too Many Requests
+                status: 429
+                detail: Rate limit exceeded for JWKS endpoint. Retry after the indicated delay.
+                errorCode: RATE_LIMIT_EXCEEDED
+
+    InternalServiceUnavailable:
+      description: Retryable transient unavailability (`SERVICE_UNAVAILABLE`), such as PostgreSQL `lock_timeout` (`55P03`), deadlock (`40P01`), or database unavailability. Transaction rolled back cleanly; safe to retry with the same `Idempotency-Key`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            serviceUnavailable:
+              summary: Lock timeout or transient DB unavailability
+              value:
+                type: https://casino.gnovoab.com/errors/service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: Service is temporarily unavailable. Please retry with the same Idempotency-Key.
+                errorCode: SERVICE_UNAVAILABLE
+
+    JwksServiceUnavailable:
+      description: Transient unavailability serving the JWK Set (`SERVICE_UNAVAILABLE`). Callers with a valid cached key should continue serving from cache; callers without a valid key must fail closed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            jwksServiceUnavailable:
+              summary: JWKS temporarily unavailable
+              value:
+                type: https://casino.gnovoab.com/errors/service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: Service is temporarily unavailable.
+                errorCode: SERVICE_UNAVAILABLE
