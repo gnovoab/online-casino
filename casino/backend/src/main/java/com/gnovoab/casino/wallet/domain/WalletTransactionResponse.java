@@ -12,10 +12,7 @@ public record WalletTransactionResponse(
     @Schema(description = "Transaction type") TransactionType type,
     @Schema(description = "Transaction amount, scale 2", example = "250.00", format = "decimal")
         BigDecimal amount,
-    @Schema(
-            description = "Balance after this transaction, scale 2",
-            example = "350.00",
-            format = "decimal")
+    @Schema(description = "Balance after, scale 2", example = "350.00", format = "decimal")
         BigDecimal balanceAfter,
     @Schema(description = "Transaction timestamp (UTC)", format = "date-time") Instant createdAt) {
 

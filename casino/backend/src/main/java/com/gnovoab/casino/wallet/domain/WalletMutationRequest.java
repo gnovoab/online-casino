@@ -10,7 +10,7 @@ import java.math.BigDecimal;
 @Schema(description = "Play-money deposit/withdrawal amount")
 public record WalletMutationRequest(
     @Schema(
-            description = "Amount with at most 2 fractional digits, 1.00 to 10,000.00",
+            description = "Amount, at most 2 fractional digits, 1.00 to 10,000.00",
             example = "250.00",
             format = "decimal",
             minimum = "1.00",
