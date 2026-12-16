@@ -78,6 +78,11 @@ public class WalletController {
         responseCode = "409",
         description = "Idempotency-Key reused with different payload"),
     @ApiResponse(
+        responseCode = "503",
+        description =
+            "Retryable lock failure (lock timeout/deadlock): nothing was applied; retry with"
+                + " the same Idempotency-Key"),
+    @ApiResponse(
         responseCode = "500",
         description = "Internal server error (wallet invariant violated)")
   })
