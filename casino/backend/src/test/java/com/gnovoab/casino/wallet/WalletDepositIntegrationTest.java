@@ -427,8 +427,14 @@ class WalletDepositIntegrationTest {
     assertThat(results).hasSize(2);
     assertThat(results.stream().map(WalletTransactionResponse::transactionId).distinct().count())
         .isEqualTo(2);
+    // Whichever deposit commits second observes the summed 250.00; the first observes its own
+    // amount.
     assertThat(results.stream().map(WalletTransactionResponse::balanceAfter).toList())
-        .containsExactlyInAnyOrder(new BigDecimal("100.00"), new BigDecimal("250.00"));
+        .contains(new BigDecimal("250.00"))
+        .filteredOn(balance -> balance.compareTo(new BigDecimal("250.00")) != 0)
+        .singleElement()
+        .satisfies(balance ->
+            assertThat(balance).isIn(new BigDecimal("100.00"), new BigDecimal("150.00")));
     assertThat(ledgerEntryRepository.count()).isEqualTo(2);
     assertThat(walletRepository.findByPlayerId(player.getId()).orElseThrow().getBalance())
         .isEqualByComparingTo(new BigDecimal("250.00"));
