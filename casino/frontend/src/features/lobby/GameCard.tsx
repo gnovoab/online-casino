@@ -13,14 +13,24 @@ const STATUS_LABELS = {
 } as const;
 
 /**
- * A single lobby game card (ui-spec §5.1, §1A.7).
+ * A single lobby game card (ui-spec §5.1, §1A.7) with the auth-aware CTA:
  *
- * Phase 1 games are all `COMING_SOON`, so the call to action is an honest
- * disabled button with helper text. The guest "Play" modal (ui-spec §2.1)
- * and actual game launch land in a follow-up slice once the shared `Modal`
- * primitive exists; until then no card renders a dead or misleading action.
+ * - `COMING_SOON` (all Phase 1 games): honest disabled `Coming Soon` button
+ *   plus helper text, for guests and active players alike.
+ * - `AVAILABLE` + guest: enabled `Play <name>` opens the Guest Auth modal
+ *   (`onPlay`, ui-spec §2.1 / AC-SITE-2).
+ * - `AVAILABLE` + active player: enabled primary `Play <name>` (ui-spec
+ *   §5.1 Phase 2+ treatment; no launch target exists in Phase 1).
  */
-export function GameCard({ game }: { game: GameCatalogItem }) {
+export function GameCard({
+  game,
+  isGuest,
+  onPlay,
+}: {
+  game: GameCatalogItem;
+  isGuest: boolean;
+  onPlay: (game: GameCatalogItem) => void;
+}) {
   const hintId = `${useId().replace(/:/g, "")}-coming-soon-hint`;
   const comingSoon = game.status === "COMING_SOON";
   return (
@@ -44,6 +54,10 @@ export function GameCard({ game }: { game: GameCatalogItem }) {
             This game is not available yet.
           </p>
         </>
+      ) : isGuest ? (
+        <Button type="button" onClick={() => onPlay(game)}>
+          Play {game.name}
+        </Button>
       ) : (
         <Button type="button">Play {game.name}</Button>
       )}

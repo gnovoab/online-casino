@@ -1,16 +1,24 @@
+import { useState } from "react";
 import { useLocation } from "react-router-dom";
+import { useAuth } from "../../auth/authContext";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { Skeleton } from "../../components/Skeleton";
 import { CategoryFilter } from "./CategoryFilter";
 import { GameCard } from "./GameCard";
+import { GuestPlayModal } from "./GuestPlayModal";
 import "./lobby.css";
-import { useLobbyGames } from "./useLobbyGames";
+import { useLobbyGames, type GameCatalogItem } from "./useLobbyGames";
 
 const SKELETON_CARD_COUNT = 6;
 
 export function LobbyPage() {
   const location = useLocation();
+  const { session } = useAuth();
+  // The session gates only the card CTA (guest Play -> auth modal, §2.1);
+  // the public catalog fetch itself never reads the session (auth: false).
+  const isGuest = !session;
+  const [playGame, setPlayGame] = useState<GameCatalogItem | null>(null);
   const signedOut = (location.state as { signedOut?: boolean } | null)?.signedOut;
   const { category, games, loading, failed, selectCategory, retry } = useLobbyGames();
   const countText =
@@ -57,12 +65,13 @@ export function LobbyPage() {
           <ul className="lobby-grid">
             {games.map((game) => (
               <li key={game.gameId}>
-                <GameCard game={game} />
+                <GameCard game={game} isGuest={isGuest} onPlay={setPlayGame} />
               </li>
             ))}
           </ul>
         </section>
       )}
+      <GuestPlayModal game={playGame} onClose={() => setPlayGame(null)} />
     </>
   );
 }
