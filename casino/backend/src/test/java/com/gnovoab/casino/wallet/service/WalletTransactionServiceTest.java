@@ -132,6 +132,8 @@ class WalletTransactionServiceTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("350.00"),
+            null,
+            null,
             NOW.minusSeconds(60));
     IdempotencyRecord record =
         storedRecord(wallet.getId(), expectedHash("DEPOSIT", "250.00"), stored);
@@ -165,6 +167,8 @@ class WalletTransactionServiceTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("350.00"),
+            null,
+            null,
             NOW.minusSeconds(60));
     when(idempotencyRecordRepository.findById(any()))
         .thenReturn(
@@ -203,6 +207,8 @@ class WalletTransactionServiceTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("350.00"),
+            null,
+            null,
             NOW.minus(Duration.ofDays(2)));
     // Same hash but expired at exactly NOW (expires_at == now is no longer after now).
     IdempotencyRecord expired =

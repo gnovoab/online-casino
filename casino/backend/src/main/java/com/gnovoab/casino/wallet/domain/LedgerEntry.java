@@ -35,6 +35,14 @@ public class LedgerEntry {
   @Column(name = "idempotency_key", nullable = false, length = 128)
   private String idempotencyKey;
 
+  @Column(name = "external_reference_id", length = 128)
+  @org.jspecify.annotations.Nullable
+  private String externalReferenceId;
+
+  @Column(name = "game_id", length = 64)
+  @org.jspecify.annotations.Nullable
+  private String gameId;
+
   @Column(name = "created_at", nullable = false)
   private Instant createdAt;
 
@@ -49,12 +57,27 @@ public class LedgerEntry {
       BigDecimal balanceAfter,
       String idempotencyKey,
       Instant createdAt) {
+    this(id, walletId, type, amount, balanceAfter, idempotencyKey, null, null, createdAt);
+  }
+
+  public LedgerEntry(
+      UUID id,
+      UUID walletId,
+      TransactionType type,
+      BigDecimal amount,
+      BigDecimal balanceAfter,
+      String idempotencyKey,
+      @org.jspecify.annotations.Nullable String externalReferenceId,
+      @org.jspecify.annotations.Nullable String gameId,
+      Instant createdAt) {
     this.id = id;
     this.walletId = walletId;
     this.type = type;
     this.amount = amount;
     this.balanceAfter = balanceAfter;
     this.idempotencyKey = idempotencyKey;
+    this.externalReferenceId = externalReferenceId;
+    this.gameId = gameId;
     this.createdAt = createdAt;
   }
 
@@ -80,6 +103,14 @@ public class LedgerEntry {
 
   public String getIdempotencyKey() {
     return idempotencyKey;
+  }
+
+  public @org.jspecify.annotations.Nullable String getExternalReferenceId() {
+    return externalReferenceId;
+  }
+
+  public @org.jspecify.annotations.Nullable String getGameId() {
+    return gameId;
   }
 
   public Instant getCreatedAt() {

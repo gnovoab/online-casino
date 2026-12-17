@@ -11,7 +11,8 @@ public record JwtProperties(
     long refreshTokenTtlDays,
     @Nullable String privateKeyPem,
     @Nullable String publicKeyPem,
-    boolean allowEphemeralKeys) {
+    boolean allowEphemeralKeys,
+    @Nullable String keyId) {
 
   public String effectiveIssuer() {
     return (issuer == null || issuer.isBlank()) ? "https://casino.gnovoab.com" : issuer;
@@ -27,5 +28,10 @@ public record JwtProperties(
 
   public long effectiveRefreshTokenTtlDays() {
     return refreshTokenTtlDays > 0 ? refreshTokenTtlDays : 7L;
+  }
+
+  @Override
+  public @Nullable String keyId() {
+    return keyId;
   }
 }

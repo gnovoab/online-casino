@@ -16,6 +16,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gnovoab.casino.CasinoApplication;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.repository.PlayerRepository;
@@ -75,7 +76,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 // CASINO_LOCK_TIMEOUT_MS=500 keeps the lock-timeout rollback test fast; MutableClock drives the
 // 24h idempotency expiry boundary deterministically.
-@SpringBootTest(properties = {"CASINO_LOCK_TIMEOUT_MS=500", "casino.rate-limit.enabled=false"})
+@SpringBootTest(
+    classes = CasinoApplication.class,
+    properties = {"CASINO_LOCK_TIMEOUT_MS=500", "casino.rate-limit.enabled=false"})
 @AutoConfigureMockMvc
 @ActiveProfiles("dev")
 @Testcontainers

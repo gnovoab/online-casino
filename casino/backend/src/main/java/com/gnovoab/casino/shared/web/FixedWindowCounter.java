@@ -10,22 +10,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>A window never moves backwards: a late request that observed an older clock reading is counted
  * in the newer window already stored for the key, so a boundary race cannot reset a budget.
  */
-final class FixedWindowCounter {
+public final class FixedWindowCounter {
 
   private final Clock clock;
   private final long windowSeconds;
   private final ConcurrentHashMap<String, WindowCounter> counters = new ConcurrentHashMap<>();
   private final AtomicLong lastCleanupWindow = new AtomicLong(Long.MIN_VALUE);
 
-  FixedWindowCounter(Clock clock, long windowSeconds) {
+  public FixedWindowCounter(Clock clock, long windowSeconds) {
     this.clock = clock;
     this.windowSeconds = windowSeconds;
   }
 
   /** Result of one hit: the count in the key's current window and seconds until it resets. */
-  record Hit(int count, long resetSeconds) {}
+  public record Hit(int count, long resetSeconds) {}
 
-  Hit hit(String key) {
+  public Hit hit(String key) {
     long nowEpochSec = clock.instant().getEpochSecond();
     long windowStart = (nowEpochSec / windowSeconds) * windowSeconds;
 

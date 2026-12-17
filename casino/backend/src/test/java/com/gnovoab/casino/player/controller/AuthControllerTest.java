@@ -49,7 +49,7 @@ class AuthControllerTest {
     authService = mock(AuthService.class);
     registrationService = mock(RegistrationService.class);
     refreshCookieSupport =
-        new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true));
+        new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true, null));
     limiter =
         new AccountLoginRateLimiter(new RateLimitProperties(true, 5, 5, 20, 20, 60, 3), CLOCK);
     controller =

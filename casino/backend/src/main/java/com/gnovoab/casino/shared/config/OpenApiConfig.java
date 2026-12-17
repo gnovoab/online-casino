@@ -14,6 +14,7 @@ public class OpenApiConfig {
 
   public static final String BEARER_AUTH_SCHEME = "bearerAuth";
   public static final String REFRESH_COOKIE_SCHEME = "refreshCookie";
+  public static final String INTERNAL_SERVICE_BEARER_AUTH_SCHEME = "internalServiceBearerAuth";
 
   @Bean
   public OpenAPI casinoOpenApi() {
@@ -38,6 +39,14 @@ public class OpenApiConfig {
                     new SecurityScheme()
                         .type(SecurityScheme.Type.APIKEY)
                         .in(SecurityScheme.In.COOKIE)
-                        .name(RefreshCookieSupport.COOKIE_NAME)));
+                        .name(RefreshCookieSupport.COOKIE_NAME))
+                .addSecuritySchemes(
+                    INTERNAL_SERVICE_BEARER_AUTH_SCHEME,
+                    new SecurityScheme()
+                        .type(SecurityScheme.Type.HTTP)
+                        .scheme("bearer")
+                        .bearerFormat("JWT")
+                        .description(
+                            "Per-service RS256 (SHA256withRSA) Service JWT for /v1/internal/** endpoints")));
   }
 }

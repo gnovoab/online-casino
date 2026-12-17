@@ -64,6 +64,24 @@ public class Wallet {
     this.updatedAt = now;
   }
 
+  /**
+   * Debits {@code amount} and bumps {@code updatedAt} atomically. Caller must ensure sufficient
+   * balance before calling.
+   */
+  public void applyDebit(BigDecimal amount, Instant now) {
+    this.balance = this.balance.subtract(amount).setScale(2, RoundingMode.UNNECESSARY);
+    this.updatedAt = now;
+  }
+
+  /**
+   * Credits {@code amount} and bumps {@code updatedAt} atomically (alias for applyDeposit for
+   * clarity).
+   */
+  public void applyCredit(BigDecimal amount, Instant now) {
+    this.balance = this.balance.add(amount).setScale(2, RoundingMode.UNNECESSARY);
+    this.updatedAt = now;
+  }
+
   public UUID getId() {
     return id;
   }

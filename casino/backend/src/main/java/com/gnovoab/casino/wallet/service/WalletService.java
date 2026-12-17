@@ -2,6 +2,7 @@ package com.gnovoab.casino.wallet.service;
 
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.PlayerAccessStatusPort;
+import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.domain.WalletResponse;
 import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
@@ -89,6 +90,55 @@ public class WalletService {
           "Header 'Idempotency-Key' is required and must be 8-128 characters.");
     }
     return walletTransactionService.deposit(playerId, idempotencyKey, amount);
+  }
+
+  /**
+   * Internal game service wager debit (POST /v1/internal/wallets/{playerId}/wagers). Pre-conditions
+   * validated by controller: non-null principal, gameId allowed, amount bounds, strict regexes on
+   * idempotencyKey/externalReferenceId/gameId.
+   *
+   * <p>Phase 2+ feature — not implemented in Phase 1.
+   */
+  public WalletTransactionResponse debitGameWager(
+      UUID playerId,
+      String idempotencyKey,
+      BigDecimal amount,
+      String externalReferenceId,
+      String gameId,
+      String serviceId) {
+    throw new UnsupportedOperationException("Phase 2+ feature: game wager debit not implemented");
+  }
+
+  /**
+   * Internal game service payout credit (POST /v1/internal/wallets/{playerId}/payouts).
+   * Pre-conditions validated by controller: non-null principal, gameId allowed, amount bounds,
+   * strict regexes on idempotencyKey/externalReferenceId/gameId.
+   *
+   * <p>Phase 2+ feature — not implemented in Phase 1.
+   */
+  public WalletTransactionResponse creditGamePayout(
+      UUID playerId,
+      String idempotencyKey,
+      BigDecimal amount,
+      String externalReferenceId,
+      String gameId,
+      String serviceId) {
+    throw new UnsupportedOperationException("Phase 2+ feature: game payout credit not implemented");
+  }
+
+  /**
+   * Internal game service read-only ledger lookup (GET
+   * /v1/internal/wallets/{playerId}/ledger-entries). Pre-conditions validated by controller:
+   * non-null principal, gameId allowed, strict regexes. Runs under @Transactional(readOnly = true)
+   * with zero FOR UPDATE locks.
+   *
+   * <p>Phase 2+ feature — not implemented in Phase 1.
+   */
+  @Transactional(readOnly = true)
+  public WalletTransactionResponse getLedgerEntry(
+      UUID playerId, String externalReferenceId, TransactionType type, String gameId) {
+    throw new UnsupportedOperationException(
+        "Phase 2+ feature: ledger entry lookup not implemented");
   }
 
   private static IllegalStateException invariantViolation(UUID playerId) {

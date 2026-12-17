@@ -150,6 +150,8 @@ class WalletServiceTest {
             com.gnovoab.casino.wallet.domain.TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("250.00"),
+            null,
+            null,
             UPDATED_AT);
     when(walletTransactionService.deposit(playerId, "key-12345678", new BigDecimal("250.00")))
         .thenReturn(expected);

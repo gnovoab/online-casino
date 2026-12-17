@@ -89,6 +89,8 @@ class WalletControllerTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("250.00"),
+            null,
+            null,
             Instant.parse("2026-12-11T10:20:00Z"));
     when(walletService.deposit(playerId, "key-12345678", new BigDecimal("250.00")))
         .thenReturn(expected);
