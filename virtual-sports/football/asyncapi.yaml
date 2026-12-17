@@ -854,6 +854,7 @@ components:
         - traceId
         - quarantinedAt
         - originalPayload
+        - originalPayloadTruncated
       description: |
         Consumer-owned DLQ alert copy published by Sportsbook `DlqAlertRelay`
         when a deterministic poison event quarantines a `seriesId`. Contains
@@ -938,7 +939,7 @@ components:
           example: '{"schemaVersion":1,"messageId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","seriesId":"vf-20261217-001","sequenceNumber":3,"eventType":"RESULT","occurredAt":"2026-12-17T15:00:00Z","results":[{"marketId":"1X2","selectionCode":"HOME","result":1,"partial":false}]}'
         originalPayloadTruncated:
           type: boolean
-          description: True when the raw original payload exceeded the bounded storage limit and was truncated for the alert copy.
+          description: Required explicit boolean indicator (always present). True when the raw original payload exceeded the bounded storage limit and was truncated for the alert copy; false otherwise.
           example: false
 
     CompetitionControlState:

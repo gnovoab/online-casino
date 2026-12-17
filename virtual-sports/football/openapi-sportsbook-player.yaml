@@ -71,14 +71,31 @@ info:
         honest state (refund-pending is never shown as accepted/win).
       - `200 OK` — idempotent replay of an existing non-`FAILED` bet with the
         same `Idempotency-Key` + canonical payload; returns the current
-        persisted `BetResponse` state with zero second wallet call/row.
+        persisted `BetResponse` state with zero second wallet call/row. Also
+        the fallback replay for a sweeper-derived `FAILED` bet with no
+        persisted placement failure HTTP status (e.g. `WAGER_NOT_COMMITTED`):
+        returns `200 OK` with `BetResponse.status = FAILED` and
+        `failureCode = WAGER_NOT_COMMITTED` (no fabricated failure HTTP
+        status).
       - `4xx`/`503` `ProblemDetail` — pre-check rejection (no bet created), or
-        `FAILED` terminal wallet outcome (`403 SELF_EXCLUDED`,
-        `422 INSUFFICIENT_FUNDS`, `422 WAGER_REJECTED`, `503
-        SERVICE_UNAVAILABLE`) persisted with `failureCode`/`failureHttpStatus`;
-        same-key replay of a `FAILED` bet returns the persisted failure
-        HTTP status/error code. Same key + different payload always returns
-        `409 IDEMPOTENCY_KEY_CONFLICT`.
+        a persisted `FAILED` terminal wallet outcome mapped below; same-key
+        replay of a `FAILED` bet with a persisted failure HTTP status returns
+        that persisted status/error code. Same key + different payload always
+        returns `409 IDEMPOTENCY_KEY_CONFLICT`.
+
+      Explicit placement outcome table (wallet outcome → persisted bet status /
+      internal failure fields / client response). `failureHttpStatus` is
+      internal-only (persisted, not exposed on `BetResponse`):
+
+      | Wallet / saga outcome | Bet status | `failureCode` | `failureHttpStatus` (internal) | Client response |
+      | --- | --- | --- | --- | --- |
+      | `casino` `403 SELF_EXCLUDED` (terminal pre-commit) | `FAILED` | `SELF_EXCLUDED` | `403` | `403 SELF_EXCLUDED` `ProblemDetail` |
+      | `casino` `422 INSUFFICIENT_FUNDS` (terminal pre-commit) | `FAILED` | `INSUFFICIENT_FUNDS` | `422` | `422 INSUFFICIENT_FUNDS` `ProblemDetail` |
+      | Verified non-retryable pre-commit wallet `4xx` other than the two rows above | `FAILED` | `WAGER_REJECTED` | `422` | `422 WAGER_REJECTED` `ProblemDetail` |
+      | Terminal pre-commit wallet `503 SERVICE_UNAVAILABLE` (definitively not committed) | `FAILED` | `SERVICE_UNAVAILABLE` | `503` | `503 SERVICE_UNAVAILABLE` `ProblemDetail` |
+      | Ambiguous wallet outcome (timeout, transport error, unclassified transient failure) | `WAGER_UNKNOWN` | absent | absent | `202 Accepted` `BetResponse` |
+      | Confirmed debit but market closed/suspended/expired/quarantined at finalize (or confirmed late debit) | `REJECTED_REFUND_PENDING` → `REJECTED_REFUNDED` | absent | absent | `202 Accepted` `BetResponse`; ADR-007 `REFUND(reason=REJECTED_WAGER)` |
+      | Sweeper resolves ambiguous debit as confirmed absent (no ledger entry) | `FAILED` | `WAGER_NOT_COMMITTED` | absent (nullable) | No direct placement response; same-key replay returns `200 OK` `BetResponse(status=FAILED, failureCode=WAGER_NOT_COMMITTED)` |
     - Honest `BetStatus` enum covers all architecture states:
       `PENDING_WAGER`, `WAGER_UNKNOWN`, `OPEN`, `FAILED`,
       `REJECTED_REFUND_PENDING`, `REJECTED_REFUNDED`,
@@ -253,18 +270,25 @@ paths:
            ledger-entries lookup (never re-POST `/wagers`) and routes a late
            debit after closure/suspension/expiry/finalize window to
            `REJECTED_REFUND_PENDING` + ADR-007 refund. Explicit terminal wallet
-           rejection (`403 SELF_EXCLUDED`/`422 INSUFFICIENT_FUNDS`/verified
-           non-retryable `4xx`/terminal `503`) persists a `FAILED` bet and
-           returns the mapped error response.
+           rejection (`403 SELF_EXCLUDED` → `SELF_EXCLUDED`, `422
+           INSUFFICIENT_FUNDS` → `INSUFFICIENT_FUNDS`, verified non-retryable
+           pre-commit `4xx` → `422 WAGER_REJECTED`, terminal pre-commit `503` →
+           `503 SERVICE_UNAVAILABLE`) persists a `FAILED` bet with internal
+           `failureCode`/`failureHttpStatus` and returns the mapped error
+           response. `WAGER_REJECTED` is never used for a terminal pre-commit
+           `503`.
 
         **Idempotency:** enforced by unique `(playerId, clientIdempotencyKey)`
         + canonical request hash. Same key + same payload replays the existing
         bet state with zero second wallet call/row: a non-`FAILED` bet returns
-        `200 OK` with current `BetResponse`; a `FAILED` bet returns the persisted
-        failure HTTP status/error code. Same key + different payload returns
-        `409 IDEMPOTENCY_KEY_CONFLICT`. Concurrent duplicate races re-read the
-        winner row and never create a second bet. Rate-limited per verified
-        `sub` before persistence.
+        `200 OK` with current `BetResponse`; a `FAILED` bet with a persisted
+        failure HTTP status returns that persisted failure HTTP status/error
+        code; a sweeper-derived `FAILED` bet with no persisted failure HTTP
+        status (e.g. `WAGER_NOT_COMMITTED`) returns the fallback `200 OK` with
+        `BetResponse(status=FAILED, failureCode=WAGER_NOT_COMMITTED)`. Same key
+        + different payload returns `409 IDEMPOTENCY_KEY_CONFLICT`. Concurrent
+        duplicate races re-read the winner row and never create a second bet.
+        Rate-limited per verified `sub` before persistence.
       security:
         - playerBearerAuth: []
       parameters:
@@ -323,7 +347,7 @@ paths:
                     createdAt: '2026-12-17T12:05:31Z'
                     updatedAt: '2026-12-17T12:05:31Z'
         '200':
-          description: Idempotent replay of an existing non-FAILED bet (same Idempotency-Key + payload) returning current persisted BetResponse state
+          description: Idempotent replay of an existing non-FAILED bet (same Idempotency-Key + payload), or fallback replay of a sweeper-derived FAILED bet with no persisted failure HTTP status (e.g. WAGER_NOT_COMMITTED), returning current persisted BetResponse state
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
@@ -357,6 +381,24 @@ paths:
                     kickoffAt: '2026-12-17T13:30:00Z'
                     createdAt: '2026-12-17T12:05:31Z'
                     updatedAt: '2026-12-17T12:05:31Z'
+                replayedSweeperFailedWithoutFailureHttpStatus:
+                  summary: Replay of a sweeper-derived FAILED bet with no persisted failure HTTP status (fallback 200 BetResponse)
+                  value:
+                    betId: 0193c9ec-8899-72a0-adbb-2c3d4e5f6078
+                    status: FAILED
+                    failureCode: WAGER_NOT_COMMITTED
+                    currency: PLAY
+                    seriesId: vf-20261217-001
+                    marketId: 1X2
+                    selectionCode: HOME
+                    stake: 2.50
+                    acceptedOdds: '2.10'
+                    oddsVersion: 1
+                    homeTeam: Northbridge FC
+                    awayTeam: Riverside Athletic
+                    kickoffAt: '2026-12-17T13:30:00Z'
+                    createdAt: '2026-12-17T12:05:31Z'
+                    updatedAt: '2026-12-17T12:25:00Z'
         '202':
           description: |
             Bet durably persisted but NOT confirmed OPEN (`status` is honestly
@@ -968,6 +1010,15 @@ components:
             `#128` per `OQ-FB-01`). Must not exceed the available wallet balance
             (`422 INSUFFICIENT_FUNDS`). No real-money amount/currency field
             exists (`REQ-FB-003`).
+
+            Wire encoding note (JSON number + `multipleOf: 0.01` pitfall): JSON
+            numbers are decoded as binary floating point by many validators, so
+            servers must validate `stake` as an exact decimal with scale `<= 2`
+            and bounds inclusive (`0.01`–`10,000.00`) using decimal-aware
+            parsing (e.g. `BigDecimal`/`parseBigDecimal`), never binary float
+            arithmetic. Requests such as `2.50`, `2.5`, and `3` are equivalent
+            exact-decimal stakes; more than two fractional digits (e.g.
+            `2.501`) are rejected `400 VALIDATION_ERROR`.
           example: 2.50
         expectedOdds:
           $ref: '#/components/schemas/DecimalOdds'
@@ -1003,8 +1054,9 @@ components:
         - `OPEN`: confirmed accepted pre-match bet after successful finalize
           barrier and wallet debit; only this state is a confirmed placement.
         - `FAILED`: terminal non-acceptance with no `OPEN` bet (e.g.
-          `SELF_EXCLUDED`, `INSUFFICIENT_FUNDS`, confirmed-absent
-          `WAGER_NOT_COMMITTED`, or verified pre-commit rejection); no refund.
+          `SELF_EXCLUDED`, `INSUFFICIENT_FUNDS`, `WAGER_REJECTED`,
+          `SERVICE_UNAVAILABLE`, or sweeper-derived confirmed-absent
+          `WAGER_NOT_COMMITTED`); no refund.
         - `REJECTED_REFUND_PENDING`: confirmed debit but placement rejected by
           the finalize barrier (or confirmed late debit) — stake-return ADR-007
           `REFUND(reason=REJECTED_WAGER)` queued/pending; never an accepted bet
@@ -1048,6 +1100,13 @@ components:
         `payoutAmount` appears only for winning settlement states and
         `failureCode` only for a `FAILED` bet. Balance is never fabricated here;
         players read authoritative wallet balance from `casino` `/v1/wallets/me`.
+
+        `failureCode` is exposed; the persisted `failureHttpStatus` is
+        internal-only and not returned on `BetResponse`. Clients branch on
+        `status`/`failureCode` and observe the failure HTTP status from the
+        placement (or failed-replay) response. A sweeper-derived `FAILED` bet
+        (`failureCode=WAGER_NOT_COMMITTED`) has no persisted failure HTTP
+        status and replays as `200 OK` with this `BetResponse`.
       properties:
         betId:
           type: string
@@ -1112,9 +1171,13 @@ components:
           pattern: '^[A-Z0-9_]{1,64}$'
           description: |
             Static machine failure code when `status = FAILED` (e.g.
-            `SELF_EXCLUDED`, `INSUFFICIENT_FUNDS`, `WAGER_NOT_COMMITTED`,
-            `WAGER_REJECTED`); absent for non-`FAILED` states. Never contains
-            raw exception text, SQL, JWT, or PII.
+            `SELF_EXCLUDED`, `INSUFFICIENT_FUNDS`, `WAGER_REJECTED`,
+            `SERVICE_UNAVAILABLE`, or sweeper-derived `WAGER_NOT_COMMITTED`);
+            absent for non-`FAILED` states. `WAGER_NOT_COMMITTED` is derived by
+            the sweeper and has no persisted placement failure HTTP status
+            (same-key replay returns `200 OK` with this `BetResponse`). The
+            persisted `failureHttpStatus` is internal-only and not exposed on
+            `BetResponse`. Never contains raw exception text, SQL, JWT, or PII.
           example: SELF_EXCLUDED
         homeTeam:
           type: string
@@ -1193,9 +1256,14 @@ components:
         Stable machine-readable RFC 7807 `errorCode` values for the Sportsbook
         Player API. Placement pre-check failure codes follow the fail-closed
         precedence lattice (`MATCH_QUARANTINED` > `RESULT_CLOSED` >
-        `ODDS_SUSPENDED` > `ODDS_EXPIRED` > `ODDS_MISMATCH`); `SELF_EXCLUDED`,
-        `INSUFFICIENT_FUNDS`, and `WAGER_REJECTED` map terminal wallet
-        rejections with a `FAILED` bet row and no acceptance/finalize.
+        `ODDS_SUSPENDED` > `ODDS_EXPIRED` > `ODDS_MISMATCH`). Terminal
+        pre-commit wallet rejections persist a `FAILED` bet row (no
+        acceptance/finalize) mapped as: `403 SELF_EXCLUDED` → `SELF_EXCLUDED`,
+        `422 INSUFFICIENT_FUNDS` → `INSUFFICIENT_FUNDS`, verified non-retryable
+        pre-commit `4xx` → `422 WAGER_REJECTED`, and terminal pre-commit `503`
+        → `503 SERVICE_UNAVAILABLE`. Sweeper-derived `WAGER_NOT_COMMITTED` is a
+        `BetResponse.failureCode` only (no persisted failure HTTP status;
+        same-key replay returns `200 OK` `BetResponse`).
 
     ProblemDetail:
       type: object
@@ -1297,10 +1365,11 @@ components:
       description: |
         `casino` authoritatively rejected the new wager with `403 SELF_EXCLUDED`.
         The Sportsbook records the bet `FAILED` with `failureCode=SELF_EXCLUDED`
-        and returns this error (no `OPEN` bet, no acceptance/finalize, no
-        browser/wallet cookie mutation). Replaying the same `Idempotency-Key` +
-        payload returns the same persisted failure status/code with no second
-        wallet call.
+        and internal `failureHttpStatus=403` and returns this error (no `OPEN`
+        bet, no acceptance/finalize, no browser/wallet cookie mutation).
+        Replaying the same `Idempotency-Key` + payload returns the same
+        persisted 403/`SELF_EXCLUDED` failure status/code with no second wallet
+        call.
       headers:
         Cache-Control:
           $ref: '#/components/headers/CacheControlNoStore'
@@ -1439,12 +1508,25 @@ components:
       description: |
         Terminal wallet/bet outcome after a `PENDING_WAGER` row was created:
         - `INSUFFICIENT_FUNDS`: `casino` rejected new `WAGER` with `422
-          INSUFFICIENT_FUNDS`; bet persisted `FAILED`, no finalize/acceptance.
-        - `WAGER_REJECTED`: verified non-retryable pre-commit wallet rejection
-          or terminal pre-commit `503` mapped to terminal `FAILED` (definitive
-          non-acceptance, distinct from ambiguous `WAGER_UNKNOWN`); no refund.
-        Same-key replay returns this persisted failure status/code with no
-        second wallet call.
+          INSUFFICIENT_FUNDS`; bet persisted `FAILED` with
+          failureCode=`INSUFFICIENT_FUNDS` and internal failureHttpStatus=`422`,
+          no finalize/acceptance.
+        - `WAGER_REJECTED`: verified non-retryable pre-commit wallet `4xx`
+          rejection other than `SELF_EXCLUDED`/`INSUFFICIENT_FUNDS`; bet
+          persisted `FAILED` with failureCode=`WAGER_REJECTED` and internal
+          failureHttpStatus=`422`; no refund.
+
+        Terminal pre-commit wallet `503` is NEVER mapped to `WAGER_REJECTED`; it
+        persists `FAILED` with failureCode=`SERVICE_UNAVAILABLE` and internal
+        failureHttpStatus=`503` and returns `503 SERVICE_UNAVAILABLE` (see
+        `ServiceUnavailable`). Ambiguous wallet outcomes remain `WAGER_UNKNOWN`
+        (`202 Accepted`), not `FAILED`. Sweeper-derived `WAGER_NOT_COMMITTED` has
+        no persisted failure HTTP status and replays as `200 OK` with
+        `BetResponse(status=FAILED, failureCode=WAGER_NOT_COMMITTED)` rather
+        than this 422 response.
+
+        Same-key replay of a `FAILED` bet with a persisted failure HTTP status
+        returns this persisted failure status/code with no second wallet call.
       headers:
         Cache-Control:
           $ref: '#/components/headers/CacheControlNoStore'
@@ -1535,10 +1617,19 @@ components:
         Fail-closed transient unavailability (`SERVICE_UNAVAILABLE`): local
         Sportsbook PostgreSQL unavailable or `55P03`/`40P01` rollback, no valid
         cached player JWKS key while JWKS refresh is unavailable, or a terminal
-        pre-commit wallet `503` on placement. Safe to retry with bounded backoff
-        and the same `Idempotency-Key` on placement; never assume an accepted bet
-        or fabricated balance. If a bet row already exists, read its honest
-        state via `GET /v1/bets/{betId}`.
+        pre-commit wallet `503` on placement.
+
+        A terminal pre-commit wallet `503` (definitively not committed) is
+        persisted as a `FAILED` bet with failureCode=`SERVICE_UNAVAILABLE` and
+        internal failureHttpStatus=`503`; this response is the mapped placement
+        failure and same-key replay returns this persisted `503
+        SERVICE_UNAVAILABLE` with no second wallet call. For local
+        Sportsbook/JWKS unavailability occurring before persistence, no bet row
+        is created and bounded retry with the same `Idempotency-Key` is safe;
+        never assume an accepted bet or fabricated balance, and when a bet row
+        already exists (e.g. interrupted mid-saga) read its honest state via
+        `GET /v1/bets/{betId}`. Ambiguous wallet outcomes are recorded
+        `WAGER_UNKNOWN` (`202 Accepted`), not this `503`.
       headers:
         Cache-Control:
           $ref: '#/components/headers/CacheControlNoStore'

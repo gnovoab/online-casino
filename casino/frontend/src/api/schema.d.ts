@@ -965,7 +965,7 @@ export interface operations {
     listMyTransactions: {
         parameters: {
             query?: {
-                /** @description Optional transaction type filter. Accepts `DEPOSIT`, `WITHDRAWAL`, or `REFUND` (additive ADR-007 stake-return credit type; `?type=REFUND` returns positive-amount refund items with `gameId`/`externalReferenceId` populated and no internal `refundReason`). */
+                /** @description Optional transaction type filter. Accepts `DEPOSIT`, `WITHDRAWAL`, or `REFUND` (additive ADR-007 stake-return credit type). `?type=REFUND` returns positive-amount refund items using the current `WalletTransactionResponse` fields (`transactionId`, `walletId`, `type`, `amount`, `balanceAfter`, `createdAt`) with no internal `refundReason`; optional nullable `gameId`/`externalReferenceId` metadata fields are scheduled for Slice S0-C (ADR-006) and are not yet part of this response. */
                 type?: components["schemas"]["TransactionType"];
                 /** @description Inclusive start timestamp (ISO-8601 UTC) */
                 from?: string;
