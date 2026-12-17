@@ -1,0 +1,83 @@
+spring:
+  application:
+    name: football-engine
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    user: ${FLYWAY_USER:}
+    password: ${FLYWAY_PASSWORD:}
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      # Bound every pooled session's lock waits at the PostgreSQL level; PostgreSQL ignores JPA
+      # lock.timeout hints. The runtime role is DML-only; migrations use FLYWAY_USER.
+      connection-init-sql: "SET lock_timeout = '${FOOTBALL_LOCK_TIMEOUT_MS:5000}ms'"
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      auto-create: ${KAFKA_ADMIN_AUTO_CREATE:false}
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful
+  forward-headers-strategy: native
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  tracing:
+    sampling:
+      probability: 1.0
+
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    root: INFO
+    com.gnovoab.virtualsports.football: INFO
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+football:
+  kafka:
+    topics:
+      auto-create: ${KAFKA_TOPICS_AUTO_CREATE:false}
+    match-events:
+      partitions: ${FOOTBALL_KAFKA_MATCH_EVENTS_PARTITIONS:6}
+      retention-ms: ${FOOTBALL_KAFKA_MATCH_EVENTS_RETENTION_MS:604800000}
+    control:
+      partitions: ${FOOTBALL_KAFKA_CONTROL_PARTITIONS:3}
+
+engine:
+  snapshot:
+    enabled: ${ENGINE_SNAPSHOT_ENABLED:false}
+    audience: virtual-football-engine-snapshot
+    max-token-ttl-seconds: 60
+    rate-limit-per-minute: 120
+    readers:
+      virtual-football-sportsbook:
+        enabled: true
+        public-keys: ${SNAPSHOT_READER_VIRTUAL_FOOTBALL_SPORTSBOOK_PUBLIC_KEYS:}

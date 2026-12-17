@@ -1,0 +1,36 @@
+spring:
+  output:
+    ansi:
+      enabled: always
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/football_engine}
+    username: ${DB_USER:football_engine_app}
+    password: ${DB_PASSWORD:football_engine_app}
+  flyway:
+    user: ${FLYWAY_USER:football_engine_flyway}
+    password: ${FLYWAY_PASSWORD:football_engine_flyway}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus,metrics
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  structured:
+    format:
+      console: ""
+  pattern:
+    console: "%clr(%d{HH:mm:ss.SSS}){faint} %clr(%-5level) %clr([%X{traceId:-},%X{spanId:-}]){magenta} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %clr(:){faint} %m%n%wEx"
+  level:
+    root: INFO
+    com.gnovoab.virtualsports.football: DEBUG
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
