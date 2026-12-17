@@ -127,6 +127,16 @@ class JwtServiceJwksTest {
   }
 
   @Test
+  @DisplayName("Fails fast when configured key-id contains invalid characters")
+  void invalidConfiguredKeyIdFailsFast() {
+    JwtProperties props = new JwtProperties(null, null, 0, 0, null, null, true, "bad\"kid,value");
+
+    assertThatThrownBy(() -> new JwtService(props, CLOCK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("key id");
+  }
+
+  @Test
   @DisplayName("Fails fast when private and public RSA moduli do not match")
   void mismatchedKeyPairModuliFailFast() throws Exception {
     KeyPair privatePair = KeyPairGenerator.getInstance("RSA").generateKeyPair();
