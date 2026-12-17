@@ -42,6 +42,10 @@ public class MatchReadModelService {
     return matches.countAll();
   }
 
+  public List<MatchRow> findQuarantinedMatches() {
+    return matches.findQuarantined();
+  }
+
   public List<MatchRow> findMatchesPage(int limit, long offset) {
     return matches.findPage(limit, offset);
   }

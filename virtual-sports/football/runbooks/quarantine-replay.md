@@ -84,6 +84,9 @@ FROM quarantine_buffer WHERE series_id = :seriesId;
 ```
 
 Check structured logs (bounded fields only; no PII/JWT/raw payload) and DLQ/replay metrics.
+`QuarantineSlaMonitor` emits bounded structured `WARN` at 1h from `quarantined_at` and escalates
+with `ERROR` before the strict `< 20h` SLA (18h escalation, 20h breach; seriesId only as a log
+join key, never a metric tag).
 
 ## 5. Failure path and escalation
 

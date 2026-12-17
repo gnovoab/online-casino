@@ -42,6 +42,16 @@ public class MatchesRepository {
         .optional();
   }
 
+  public List<MatchRow> findQuarantined() {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM matches WHERE quarantined = true"
+                + " AND quarantined_at IS NOT NULL ORDER BY quarantined_at ASC, series_id ASC")
+        .query(MatchesRepository::map)
+        .list();
+  }
+
   public List<MatchRow> findPage(int limit, long offset) {
     return jdbc.sql(
             "SELECT "
