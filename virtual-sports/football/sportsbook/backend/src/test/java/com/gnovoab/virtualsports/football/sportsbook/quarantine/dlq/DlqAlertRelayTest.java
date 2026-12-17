@@ -49,8 +49,8 @@ class DlqAlertRelayTest {
           URI.create("http://localhost:8081"),
           false,
           "");
-  private final QuarantineMetrics metrics =
-      new QuarantineMetrics(new SimpleMeterRegistry(), buffer);
+  private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+  private final QuarantineMetrics metrics = new QuarantineMetrics(registry, buffer);
   private final DlqAlertRelay relay =
       new DlqAlertRelay(buffer, kafkaTemplate, properties, JSON, metrics, clock, true);
 
@@ -184,7 +184,36 @@ class DlqAlertRelayTest {
     int published = relay.relayOnce();
     assertThat(published).isZero();
     verify(buffer, org.mockito.Mockito.never()).markDlqPublished(any(Long.class), any());
-    assertThat(new SimpleMeterRegistry().find("x").counters()).isEmpty();
+    assertThat(
+            registry
+                .get("vs.dlq.publish.failures")
+                .tag("outcome", "BROKER_ERROR")
+                .counter()
+                .count())
+        .isEqualTo(2.0);
+  }
+
+  @SuppressWarnings("unchecked")
+  @Test
+  void partialFailureContinuesToNextRowAndMarksOnlySuccessfulRowPublished() {
+    when(buffer.findPendingDlqTriggers(50))
+        .thenReturn(
+            List.of(row(1, "vf-1", "INVALID_JSON", "{}"), row(2, "vf-2", "INVALID_JSON", "{}")));
+    when(kafkaTemplate.send(any(ProducerRecord.class)))
+        .thenReturn(CompletableFuture.failedFuture(new RuntimeException("broker down")))
+        .thenReturn(CompletableFuture.completedFuture(null));
+    int published = relay.relayOnce();
+    assertThat(published).isEqualTo(1);
+    verify(buffer, org.mockito.Mockito.never())
+        .markDlqPublished(org.mockito.ArgumentMatchers.eq(1L), any());
+    verify(buffer).markDlqPublished(2L, clock.instant());
+    assertThat(
+            registry
+                .get("vs.dlq.publish.failures")
+                .tag("outcome", "BROKER_ERROR")
+                .counter()
+                .count())
+        .isEqualTo(1.0);
   }
 
   @SuppressWarnings({"unchecked", "rawtypes"})
@@ -198,5 +227,99 @@ class DlqAlertRelayTest {
     when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(future);
     assertThat(relay.relayOnce()).isZero();
     assertThat(Thread.interrupted()).isTrue();
+  }
+
+  @SuppressWarnings("unchecked")
+  @Test
+  void relayHandlesMissingTraceHeadersAndMalformedTraceParent() throws Exception {
+    QuarantineBufferRow noHeaders =
+        new QuarantineBufferRow(
+            5,
+            "vs.soccer.match-events.v1",
+            0,
+            1L,
+            "vf-1",
+            null,
+            1L,
+            1,
+            "{}".getBytes(StandardCharsets.UTF_8),
+            "{}",
+            null,
+            false,
+            null,
+            clock.instant(),
+            null,
+            null,
+            null);
+    when(buffer.findPendingDlqTriggers(50)).thenReturn(List.of(noHeaders));
+    when(kafkaTemplate.send(any(ProducerRecord.class)))
+        .thenReturn(CompletableFuture.completedFuture(null));
+    assertThat(relay.relayOnce()).isEqualTo(1);
+    ArgumentCaptor<ProducerRecord<Object, Object>> captor =
+        ArgumentCaptor.forClass(ProducerRecord.class);
+    verify(kafkaTemplate).send(captor.capture());
+    String traceparent =
+        new String(
+            captor.getValue().headers().lastHeader("traceparent").value(), StandardCharsets.UTF_8);
+    assertThat(traceparent).startsWith("00-").endsWith("-01");
+    assertThat(captor.getValue().headers().lastHeader("tracestate")).isNull();
+    assertThat(captor.getValue().headers().lastHeader("x-correlation-id")).isNull();
+
+    DlqAlertEventPayload noTrace = relay.buildPayload(noHeaders);
+    assertThat(noTrace.traceId()).hasSize(32);
+    QuarantineBufferRow shortTrace =
+        new QuarantineBufferRow(
+            6,
+            "vs.soccer.match-events.v1",
+            0,
+            2L,
+            "vf-1",
+            null,
+            null,
+            null,
+            null,
+            "{\"traceparent\":\"00-short-x\"}",
+            null,
+            false,
+            null,
+            clock.instant(),
+            null,
+            null,
+            null);
+    DlqAlertEventPayload malformed = relay.buildPayload(shortTrace);
+    assertThat(malformed.traceId()).hasSize(32).isNotEqualTo("short");
+    assertThat(malformed.originalPayload()).isEmpty();
+    QuarantineBufferRow malformedHeader =
+        new QuarantineBufferRow(
+            7,
+            "vs.soccer.match-events.v1",
+            0,
+            3L,
+            "vf-1",
+            null,
+            null,
+            null,
+            "x".getBytes(StandardCharsets.UTF_8),
+            "{\"traceparent\":\"garbage\",\"traceState\":\"x\"}",
+            null,
+            false,
+            null,
+            clock.instant(),
+            null,
+            null,
+            null);
+    assertThat(relay.buildPayload(malformedHeader).traceId()).hasSize(32);
+  }
+
+  @Test
+  void truncationWithoutSurrogateAndScheduledRelayRunsWhenEnabled() {
+    QuarantineBufferRow longPayload =
+        row(8, "vf-1", "INVALID_JSON", "b".repeat(DlqAlertRelay.MAX_PAYLOAD_CHARS + 5));
+    DlqAlertEventPayload payload = relay.buildPayload(longPayload);
+    assertThat(payload.originalPayloadTruncated()).isTrue();
+    assertThat(payload.originalPayload().length()).isEqualTo(DlqAlertRelay.MAX_PAYLOAD_CHARS);
+    when(buffer.findPendingDlqTriggers(50)).thenReturn(List.of());
+    relay.scheduledRelay();
+    verify(buffer).findPendingDlqTriggers(50);
   }
 }
