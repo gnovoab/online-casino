@@ -1,8 +1,6 @@
 package com.gnovoab.virtualsports.football.sportsbook.readmodel.snapshot;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -10,7 +8,9 @@ import static org.mockito.Mockito.when;
 import com.gnovoab.virtualsports.football.sportsbook.support.MutableClock;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -22,8 +22,9 @@ class ReadModelBootstrapTest {
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   private final SnapshotRecoveryMetrics metrics = new SnapshotRecoveryMetrics(registry);
   private final MutableClock clock = new MutableClock(Instant.parse("2026-12-17T12:00:00Z"));
+  private final List<Duration> sleeps = new ArrayList<>();
   private final ReadModelBootstrap bootstrap =
-      new ReadModelBootstrap(port, applyService, metrics, clock);
+      new ReadModelBootstrap(port, applyService, metrics, clock, sleeps::add);
 
   private MatchSnapshot snapshot(String seriesId, long sequence) {
     return new MatchSnapshot(
@@ -64,29 +65,73 @@ class ReadModelBootstrapTest {
   }
 
   @Test
-  void startupFailureIsSurfacedAsBoundedMetricWithoutCrashing() {
+  void onApplicationReadyAppliesHappyPathWithoutSleeping() {
+    MatchSnapshot match = snapshot("vf-1", 2);
+    when(port.fetchActiveMatches()).thenReturn(List.of(match));
+    when(applyService.applySnapshot(match, clock.instant()))
+        .thenReturn(new SnapshotApplyResult(true, 2, false));
+    bootstrap.onApplicationReady();
+    verify(applyService).applySnapshot(match, clock.instant());
+    assertThat(sleeps).isEmpty();
+    assertThat(registry.get("vs.feed.snapshot.applied").counter().count()).isEqualTo(1.0);
+  }
+
+  @Test
+  void retriesWithBoundedBackoffUntilSuccess() {
+    MatchSnapshot match = snapshot("vf-1", 2);
+    when(port.fetchActiveMatches())
+        .thenThrow(
+            new SnapshotRecoveryException(SnapshotRecoveryException.Kind.UNAVAILABLE, 503, "x"))
+        .thenThrow(new IllegalStateException("db down"))
+        .thenReturn(List.of(match));
+    when(applyService.applySnapshot(match, clock.instant()))
+        .thenReturn(new SnapshotApplyResult(true, 2, false));
+    assertThat(bootstrap.bootstrapWithRetry()).isEqualTo(1);
+    assertThat(sleeps).containsExactly(Duration.ofMillis(200), Duration.ofMillis(400));
+    assertThat(
+            registry
+                .get("vs.feed.snapshot.failures")
+                .tag("outcome", "UNAVAILABLE")
+                .counter()
+                .count())
+        .isEqualTo(1.0);
+    assertThat(
+            registry.get("vs.feed.snapshot.failures").tag("outcome", "DB_ERROR").counter().count())
+        .isEqualTo(1.0);
+    assertThat(registry.get("vs.feed.snapshot.applied").counter().count()).isEqualTo(1.0);
+  }
+
+  @Test
+  void boundedFailureStopsAfterMaxAttemptsAndBackoffIsCapped() {
     when(port.fetchActiveMatches())
         .thenThrow(
             new SnapshotRecoveryException(SnapshotRecoveryException.Kind.UNAUTHORIZED, 401, "x"));
-    bootstrap.onApplicationReady();
+    assertThat(bootstrap.bootstrapWithRetry()).isZero();
+    assertThat(sleeps)
+        .containsExactly(
+            Duration.ofMillis(200),
+            Duration.ofMillis(400),
+            Duration.ofMillis(800),
+            Duration.ofMillis(1600));
     assertThat(
             registry
                 .get("vs.feed.snapshot.failures")
                 .tag("outcome", "UNAUTHORIZED")
                 .counter()
                 .count())
-        .isEqualTo(1.0);
-    doThrow(new IllegalStateException("db down")).when(port).fetchActiveMatches();
-    bootstrap.onApplicationReady();
-    assertThat(
-            registry.get("vs.feed.snapshot.failures").tag("outcome", "DB_ERROR").counter().count())
-        .isEqualTo(1.0);
+        .isEqualTo(5.0);
+    assertThat(ReadModelBootstrap.backoffForAttempt(1)).isEqualTo(Duration.ofMillis(200));
+    assertThat(ReadModelBootstrap.backoffForAttempt(5)).isEqualTo(Duration.ofSeconds(2));
+    assertThat(ReadModelBootstrap.backoffForAttempt(20)).isEqualTo(Duration.ofSeconds(2));
   }
 
   @Test
-  void onApplicationReadyAppliesHappyPath() {
-    when(port.fetchActiveMatches()).thenReturn(List.of(snapshot("vf-1", 2)));
+  void boundedRuntimeFailureStopsAndRecordsDbError() {
+    when(port.fetchActiveMatches()).thenThrow(new IllegalStateException("db down"));
     bootstrap.onApplicationReady();
-    verify(applyService).applySnapshot(any(MatchSnapshot.class), any(Instant.class));
+    assertThat(sleeps).hasSize(4).allMatch(delay -> delay.compareTo(Duration.ofSeconds(2)) <= 0);
+    assertThat(
+            registry.get("vs.feed.snapshot.failures").tag("outcome", "DB_ERROR").counter().count())
+        .isEqualTo(5.0);
   }
 }

@@ -121,8 +121,10 @@ class ConfigBeansTest {
             URI.create("http://localhost:8081"),
             false,
             "");
-    SnapshotRecoveryPort port = new ReadModelConfig().snapshotRecoveryPort(props, JSON);
+    ReadModelConfig readModelConfig = new ReadModelConfig();
+    SnapshotRecoveryPort port = readModelConfig.snapshotRecoveryPort(props, JSON);
     assertThat(port.fetchActiveMatches()).isEmpty();
+    assertThat(readModelConfig.readModelBootstrapSleeper(duration -> {})).isNotNull();
   }
 
   @Test
