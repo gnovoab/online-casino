@@ -82,4 +82,24 @@ engine:
     readers:
       virtual-football-sportsbook:
         enabled: true
+        # JSON object mapping kid -> PEM SPKI public key (>=2048-bit RSA); never a private key.
         public-keys: ${SNAPSHOT_READER_VIRTUAL_FOOTBALL_SPORTSBOOK_PUBLIC_KEYS:}
+  league:
+    code: ${ENGINE_LEAGUE_CODE:virtual-league-s1}
+    name: ${ENGINE_LEAGUE_NAME:Virtual Soccer League — Slice 1}
+    season: ${ENGINE_LEAGUE_SEASON:2026}
+  scheduler:
+    enabled: ${ENGINE_SCHEDULER_ENABLED:false}
+    replica-id: ${ENGINE_REPLICA_ID:engine-local}
+    match-duration-minutes: ${ENGINE_MATCH_DURATION_MINUTES:90}
+    fixture-lead-minutes: ${ENGINE_FIXTURE_LEAD_MINUTES:90}
+    lease-ttl-seconds: ${ENGINE_LEASE_TTL_SECONDS:30}
+    odds-refresh-seconds: ${ENGINE_ODDS_REFRESH_SECONDS:30}
+    odds-validity-seconds: ${ENGINE_ODDS_VALIDITY_SECONDS:60}
+    claim-batch-size: ${ENGINE_SCHEDULER_CLAIM_BATCH_SIZE:10}
+    poll-interval-ms: ${ENGINE_SCHEDULER_POLL_INTERVAL_MS:1000}
+  relay:
+    enabled: ${ENGINE_RELAY_ENABLED:false}
+    batch-size: ${ENGINE_RELAY_BATCH_SIZE:100}
+    ack-timeout-ms: ${ENGINE_RELAY_ACK_TIMEOUT_MS:10000}
+    poll-interval-ms: ${ENGINE_RELAY_POLL_INTERVAL_MS:1000}

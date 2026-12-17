@@ -4,15 +4,21 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideOutsideOfPackage;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.virtualsports.football.engine.odds.ForbiddenRandomFixture;
+import com.gnovoab.virtualsports.football.engine.snapshot.ForbiddenWritableSnapshotTransactionalFixture;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -29,6 +35,39 @@ import org.springframework.web.client.RestClient;
 class ArchitectureRulesTest {
 
   private static final String ENGINE_PACKAGE = "com.gnovoab.virtualsports.football.engine..";
+
+  private static final ArchCondition<JavaMethod> READ_ONLY_TRANSACTIONAL =
+      new ArchCondition<>("be annotated with @Transactional(readOnly = true)") {
+        @Override
+        public void check(JavaMethod method, ConditionEvents events) {
+          Transactional annotation = method.getAnnotationOfType(Transactional.class);
+          if (!annotation.readOnly()) {
+            events.add(
+                SimpleConditionEvent.violated(
+                    method,
+                    method.getFullName() + " must declare @Transactional(readOnly = true)"));
+          }
+        }
+      };
+
+  private static final ArchRule OPERATOR_AGNOSTIC_NAMES =
+      noClasses()
+          .that()
+          .resideInAPackage(ENGINE_PACKAGE)
+          .should()
+          .haveSimpleNameContaining("Player")
+          .orShould()
+          .haveSimpleNameContaining("Wallet")
+          .orShould()
+          .haveSimpleNameContaining("SelfExclusion")
+          .orShould()
+          .haveSimpleNameContaining("Currency")
+          .orShould()
+          .haveSimpleNameContaining("Casino")
+          .orShould()
+          .haveSimpleNameContaining("Bet")
+          .as("REQ-FB-004: Engine must not define player/bet/wallet/self-exclusion/currency types")
+          .because("the Feed Engine is operator- and currency-agnostic");
 
   private static final JavaClasses CLASSES =
       new ClassFileImporter()
@@ -104,19 +143,16 @@ class ArchitectureRulesTest {
           .as("REQ-FB-004: Engine must not depend on casino/player/bet/wallet concepts")
           .because("the Feed Engine is operator- and currency-agnostic");
 
-  // #129: no controllers exist in the scaffold yet; drop allowEmptyShould once they land.
   private static final ArchRule CONTROLLERS_DO_NOT_ACCESS_REPOSITORIES =
       noClasses()
           .that()
-          .resideInAPackage("..engine..controller..")
+          .resideInAPackage("..engine.snapshot.web..")
           .should()
           .dependOnClassesThat()
-          .resideInAPackage("..repository..")
+          .resideInAnyPackage("..repository..", "..persistence..")
           .as("layering: controller -> service -> repository")
-          .because("controllers must delegate to services, never repositories directly")
-          .allowEmptyShould(true);
+          .because("controllers must delegate to services, never repositories directly");
 
-  // #129: no snapshot package exists in the scaffold yet; drop allowEmptyShould once it lands.
   private static final ArchRule SNAPSHOT_CONTROLLER_IS_READ_ONLY =
       noClasses()
           .that()
@@ -127,11 +163,35 @@ class ArchitectureRulesTest {
           .dependOnClassesThat()
           .resideInAPackage("..outbox..")
           .as("REQ-FB-011: Snapshot API must remain read-only and never depend on the outbox")
-          .because("snapshot queries are read-only and never write or publish events")
-          .allowEmptyShould(true);
+          .because("snapshot queries are read-only and never write or publish events");
 
-  // #129: no @Transactional production classes exist until the feature slices land; violation
-  // fixtures below prove the rule catches both class-level and method-level annotations.
+  private static final ArchRule SNAPSHOT_PACKAGE_NEVER_DEPENDS_ON_OUTBOX_OR_KAFKA =
+      noClasses()
+          .that()
+          .resideInAPackage("..engine.snapshot..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              "..engine.outbox..",
+              "..engine.infrastructure.outbox..",
+              "org.apache.kafka.clients.producer..")
+          .orShould()
+          .dependOnClassesThat()
+          .haveFullyQualifiedName("org.springframework.kafka.core.KafkaTemplate")
+          .as("REQ-FB-011: Snapshot packages are read-only and never write or publish events")
+          .because("snapshot queries must not reach any outbox/Kafka producer path");
+
+  private static final ArchRule SNAPSHOT_TRANSACTIONS_ARE_READ_ONLY =
+      methods()
+          .that()
+          .areDeclaredInClassesThat()
+          .resideInAPackage("..engine.snapshot..")
+          .and()
+          .areAnnotatedWith(Transactional.class)
+          .should(READ_ONLY_TRANSACTIONAL)
+          .as("REQ-FB-011: Snapshot @Transactional methods must be readOnly = true")
+          .because("snapshot queries execute in read-only PostgreSQL transactions");
+
   private static final ArchRule NO_NETWORK_OR_KAFKA_IN_TRANSACTIONAL_METHODS =
       noClasses()
           .that()
@@ -148,8 +208,18 @@ class ArchitectureRulesTest {
           .dependOnClassesThat()
           .haveFullyQualifiedName("org.springframework.kafka.core.KafkaTemplate")
           .as("zero outbound HTTP/Kafka inside @Transactional classes or methods")
-          .because("transactions are short DB-only critical sections; external calls run outside")
-          .allowEmptyShould(true);
+          .because("transactions are short DB-only critical sections; external calls run outside");
+
+  private static final ArchRule FILTERS_ARE_CONSTRUCTED_IN_CONFIG =
+      noClasses()
+          .that()
+          .areAssignableTo(jakarta.servlet.Filter.class)
+          .should()
+          .beAnnotatedWith(org.springframework.stereotype.Component.class)
+          .orShould()
+          .beAnnotatedWith(org.springframework.stereotype.Service.class)
+          .as("ADR-006 TM-H3: servlet filters are constructed in configuration, not @Component")
+          .because("filter registration order and dependencies must be explicit in config");
 
   @Test
   @DisplayName("Rule scopes select real scaffold classes so the suite is non-vacuous")
@@ -162,6 +232,16 @@ class ArchitectureRulesTest {
                 resideInAPackage(ENGINE_PACKAGE)
                     .and(resideOutsideOfPackage("..engine.simulation.."))))
         .isNotEmpty();
+    assertThat(CLASSES.that(resideInAPackage("..engine.snapshot.."))).isNotEmpty();
+    assertThat(CLASSES.that(resideInAPackage("..engine.snapshot.web.."))).isNotEmpty();
+    assertThat(
+            CLASSES.stream()
+                .filter(javaClass ->
+                    javaClass.isAnnotatedWith(Transactional.class)
+                        || javaClass.getMethods().stream()
+                            .anyMatch(method -> method.isAnnotatedWith(Transactional.class))))
+        .isNotEmpty();
+    assertThat(CLASSES.that(assignableTo(jakarta.servlet.Filter.class))).isNotEmpty();
   }
 
   @Test
@@ -224,10 +304,27 @@ class ArchitectureRulesTest {
   }
 
   @Test
-  @DisplayName("Layering and read-only snapshot rules cover the engine scaffold")
+  @DisplayName("Layering and read-only snapshot rules cover real controllers and services")
   void layeringAndSnapshotRulesPass() {
     CONTROLLERS_DO_NOT_ACCESS_REPOSITORIES.check(CLASSES);
     SNAPSHOT_CONTROLLER_IS_READ_ONLY.check(CLASSES);
+    SNAPSHOT_PACKAGE_NEVER_DEPENDS_ON_OUTBOX_OR_KAFKA.check(CLASSES);
+    SNAPSHOT_TRANSACTIONS_ARE_READ_ONLY.check(CLASSES);
+    OPERATOR_AGNOSTIC_NAMES.check(CLASSES);
+    FILTERS_ARE_CONSTRUCTED_IN_CONFIG.check(CLASSES);
+
+    JavaClasses writableFixture =
+        new ClassFileImporter().importClasses(ForbiddenWritableSnapshotTransactionalFixture.class);
+    assertThatThrownBy(() -> SNAPSHOT_TRANSACTIONS_ARE_READ_ONLY.check(writableFixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("readOnly = true");
+
+    JavaClasses filterFixture =
+        new ClassFileImporter()
+            .importClasses(com.gnovoab.virtualsports.fixture.ForbiddenComponentFilterFixture.class);
+    assertThatThrownBy(() -> FILTERS_ARE_CONSTRUCTED_IN_CONFIG.check(filterFixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("TM-H3");
   }
 
   @Test

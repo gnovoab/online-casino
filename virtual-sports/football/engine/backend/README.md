@@ -29,8 +29,15 @@ on macOS Colima export `DOCKER_HOST` and `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE`
 (ECS JSON logs, Swagger/OpenAPI `403`). Use the Gradle `bootRun` task or set **Active profiles**
 to `dev` in the Run Configuration.
 
-Scaffold includes: `Clock` bean, `RngPort` + deterministic `SeededRng` adapter, baseline Flyway
-`V1` schema (`leagues`, `matches`, `markets`, `selections`, `selection_results`, `outbox_events`),
-Kafka topic provisioning config for `vs.soccer.match-events.v1` / `vs.soccer.control.v1`,
-deny-by-default stateless security baseline, health/metrics/OpenAPI logging/tracing baseline,
-and ArchUnit outbox/`Clock`/`RngPort`/operator-agnostic rules. No feed business handlers yet.
+Slice 1 implementation includes: single active league + 90-minute scheduler with per-match
+single-writer lease/fencing (`engine.scheduler.enabled`, default off for bare contexts);
+deterministic simulation and pre-match 1X2 odds via injected `Clock` and `RngPort` seeded from the
+persisted `rng_seed`; PostgreSQL Transactional Outbox (`outbox_events`, `Propagation.MANDATORY`)
+plus single-threaded ordered Kafka relay (`..infrastructure.outbox..` only, `engine.relay.enabled`
+default off); `FIXTURE` / pre-match `ODDS` / irreversible `RESULT` payloads matching AsyncAPI
+(including W3C trace/correlation headers); Flyway `V2` additive feed columns; and the read-only
+Snapshot REST API (`GET /v1/matches/active`, `GET /v1/matches/{seriesId}/snapshot`) with strict
+RS256 reader Service JWT verification, fail-closed toggle, per-reader rate limiting, RFC 7807
+errors, and no mutation routes. ArchUnit rules enforce the outbox-only Kafka boundary, injected
+`Clock`/`RngPort`, read-only snapshot, no HTTP/Kafka in `@Transactional`, and operator-agnostic
+boundaries.
