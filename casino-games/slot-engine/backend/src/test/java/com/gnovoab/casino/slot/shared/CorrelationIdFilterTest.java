@@ -150,6 +150,7 @@ class CorrelationIdFilterTest {
     assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     assertThat(response.getContentAsString())
         .contains("\"status\":503")
+        .contains("\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\"")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
         .doesNotContain("secret-detail")
         .doesNotContain("IllegalStateException");

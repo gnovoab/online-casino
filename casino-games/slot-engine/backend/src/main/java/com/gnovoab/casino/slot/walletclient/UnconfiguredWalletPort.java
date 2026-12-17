@@ -10,7 +10,10 @@ package com.gnovoab.casino.slot.walletclient;
 public final class UnconfiguredWalletPort implements WalletPort {
 
   @Override
-  public WagerOutcome wager(WagerCommand command) {
+  public WagerOutcome wager(WagerCommand command, WagerAttemptGuard beforeAttempt) {
+    if (!beforeAttempt.allowAttempt()) {
+      return WagerOutcome.LeaseLost.INSTANCE;
+    }
     return new WagerOutcome.PreCommitRejected(WagerOutcome.PreCommitFailure.OTHER);
   }
 

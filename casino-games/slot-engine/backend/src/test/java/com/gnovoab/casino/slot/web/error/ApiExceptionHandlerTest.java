@@ -2,15 +2,20 @@ package com.gnovoab.casino.slot.web.error;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.gnovoab.casino.slot.round.RoundStatus;
 import com.gnovoab.casino.slot.shared.ApiErrorCode;
 import com.gnovoab.casino.slot.shared.ApiException;
+import com.gnovoab.casino.slot.shared.CorrelationIdFilter;
 import com.gnovoab.casino.slot.shared.FieldError;
 import com.gnovoab.casino.slot.shared.RateLimitSnapshot;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -140,6 +145,50 @@ class ApiExceptionHandlerTest {
     ProblemResponse unavailableBody = java.util.Objects.requireNonNull(response.getBody());
     assertThat(unavailableBody.type())
         .isEqualTo("https://casino.gnovoab.com/errors/service-unavailable");
+  }
+
+  @Test
+  @DisplayName(
+      "Catch-all maps unexpected exceptions to non-leaking 503 and logs only class + correlation id")
+  void unexpectedExceptionMapping() {
+    ch.qos.logback.classic.Logger logger =
+        (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(ApiExceptionHandler.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.setContext(logger.getLoggerContext());
+    appender.start();
+    logger.addAppender(appender);
+    MDC.put(CorrelationIdFilter.MDC_KEY, "corr-unhandled-1");
+    ResponseEntity<ProblemResponse> response;
+    try {
+      response =
+          handler.handleUnexpected(
+              new IllegalStateException("jdbc-secret-detail player-123-token"));
+    } finally {
+      logger.detachAppender(appender);
+      appender.stop();
+      MDC.clear();
+    }
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    assertThat(response.getHeaders().getContentType())
+        .isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+    assertThat(response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+    assertThat(response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("2");
+    ProblemResponse body = java.util.Objects.requireNonNull(response.getBody());
+    assertThat(body.errorCode()).isEqualTo("SERVICE_UNAVAILABLE");
+    assertThat(body.status()).isEqualTo(503);
+    assertThat(body.type()).isEqualTo("https://casino.gnovoab.com/errors/service-unavailable");
+    assertThat(body.detail()).doesNotContain("jdbc-secret-detail");
+    String logged =
+        appender.list.stream()
+            .map(ILoggingEvent::getFormattedMessage)
+            .collect(java.util.stream.Collectors.joining("\n"));
+    assertThat(logged)
+        .contains("Unhandled server exception")
+        .contains("corr-unhandled-1")
+        .contains("IllegalStateException")
+        .doesNotContain("jdbc-secret-detail")
+        .doesNotContain("player-123-token");
   }
 
   private void assertMapping(ApiException ex, ApiErrorCode code, int status, String typeUri) {

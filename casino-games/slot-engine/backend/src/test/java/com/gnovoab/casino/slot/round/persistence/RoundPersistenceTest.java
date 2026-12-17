@@ -12,10 +12,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.gnovoab.casino.slot.round.RoundStatus;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.hibernate.exception.ConstraintViolationException;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -59,6 +61,11 @@ class RoundPersistenceTest {
         T0.plusSeconds(120),
         "handler-1",
         UUID.randomUUID());
+  }
+
+  private static DataIntegrityViolationException uniqueViolation(String message) {
+    return new DataIntegrityViolationException(
+        message, new SQLException("duplicate key value violates unique constraint", "23505"));
   }
 
   private RoundCreationDecision create(String key) {
@@ -134,7 +141,7 @@ class RoundPersistenceTest {
     when(repository.findByPlayerIdAndGameIdAndStatusIn(PLAYER, GAME, RoundStatus.ACTIVE_STATES))
         .thenReturn(List.of());
     when(repository.saveAndFlush(any()))
-        .thenThrow(new DataIntegrityViolationException("unique race"))
+        .thenThrow(uniqueViolation("unique race"))
         .thenReturn(saved);
 
     RoundCreationDecision decision = create("idem-key-0004");
@@ -151,13 +158,105 @@ class RoundPersistenceTest {
         .thenReturn(Optional.empty());
     when(repository.findByPlayerIdAndGameIdAndStatusIn(PLAYER, GAME, RoundStatus.ACTIVE_STATES))
         .thenReturn(List.of());
-    when(repository.saveAndFlush(any()))
-        .thenThrow(new DataIntegrityViolationException("persistent race"));
+    when(repository.saveAndFlush(any())).thenThrow(uniqueViolation("persistent race"));
 
     assertThatThrownBy(() -> create("idem-key-0005"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("Unable to resolve round creation race");
     verify(repository, times(5)).saveAndFlush(any());
+    verify(repository, times(6))
+        .findByPlayerIdAndGameIdAndClientIdempotencyKey(PLAYER, GAME, "idem-key-0005");
+  }
+
+  @Test
+  @DisplayName(
+      "After race exhaustion one final lookup returns Existing when the winning row is visible")
+  void finalLookupFindsExistingAfterRaceExhaustion() {
+    GameRoundEntity recovered = initiated("idem-key-0006");
+    when(repository.findByPlayerIdAndGameIdAndClientIdempotencyKey(PLAYER, GAME, "idem-key-0006"))
+        .thenReturn(
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.of(recovered));
+    when(repository.findByPlayerIdAndGameIdAndStatusIn(PLAYER, GAME, RoundStatus.ACTIVE_STATES))
+        .thenReturn(List.of());
+    when(repository.saveAndFlush(any())).thenThrow(uniqueViolation("persistent race"));
+
+    RoundCreationDecision decision = create("idem-key-0006");
+
+    assertThat(decision).isInstanceOf(RoundCreationDecision.Existing.class);
+    assertThat(((RoundCreationDecision.Existing) decision).round().id())
+        .isEqualTo(recovered.getId());
+    verify(repository, times(5)).saveAndFlush(any());
+    verify(repository, times(6))
+        .findByPlayerIdAndGameIdAndClientIdempotencyKey(PLAYER, GAME, "idem-key-0006");
+  }
+
+  @Test
+  @DisplayName(
+      "After race exhaustion one final lookup returns ActiveConflict when an active row is visible")
+  void finalLookupFindsActiveConflictAfterRaceExhaustion() {
+    when(repository.findByPlayerIdAndGameIdAndClientIdempotencyKey(PLAYER, GAME, "idem-key-0007"))
+        .thenReturn(Optional.empty());
+    when(repository.findByPlayerIdAndGameIdAndStatusIn(PLAYER, GAME, RoundStatus.ACTIVE_STATES))
+        .thenReturn(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(initiated("other-key-0007")));
+    when(repository.saveAndFlush(any())).thenThrow(uniqueViolation("persistent race"));
+
+    RoundCreationDecision decision = create("idem-key-0007");
+
+    assertThat(decision).isInstanceOf(RoundCreationDecision.ActiveConflict.class);
+    verify(repository, times(5)).saveAndFlush(any());
+  }
+
+  @Test
+  @DisplayName("Non-unique integrity violations are rethrown immediately without retry")
+  void nonUniqueIntegrityViolationIsRethrown() {
+    when(repository.findByPlayerIdAndGameIdAndClientIdempotencyKey(PLAYER, GAME, "idem-key-0008"))
+        .thenReturn(Optional.empty());
+    when(repository.findByPlayerIdAndGameIdAndStatusIn(PLAYER, GAME, RoundStatus.ACTIVE_STATES))
+        .thenReturn(List.of());
+    when(repository.saveAndFlush(any()))
+        .thenThrow(
+            new DataIntegrityViolationException(
+                "check constraint", new SQLException("check violation", "23514")));
+
+    assertThatThrownBy(() -> create("idem-key-0008"))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("check constraint");
+    verify(repository, times(1)).saveAndFlush(any());
+    verify(repository, times(1))
+        .findByPlayerIdAndGameIdAndClientIdempotencyKey(PLAYER, GAME, "idem-key-0008");
+  }
+
+  @Test
+  @DisplayName("Hibernate ConstraintViolationException SQLState 23505 is treated as a unique race")
+  void hibernateConstraintViolationUniqueStateIsRetried() {
+    GameRoundEntity saved = initiated("idem-key-0009");
+    when(repository.findByPlayerIdAndGameIdAndClientIdempotencyKey(PLAYER, GAME, "idem-key-0009"))
+        .thenReturn(Optional.empty());
+    when(repository.findByPlayerIdAndGameIdAndStatusIn(PLAYER, GAME, RoundStatus.ACTIVE_STATES))
+        .thenReturn(List.of());
+    when(repository.saveAndFlush(any()))
+        .thenThrow(
+            new DataIntegrityViolationException(
+                "hibernate race",
+                new ConstraintViolationException(
+                    "duplicate", new SQLException("duplicate", "23505"), "uq_game_rounds")))
+        .thenReturn(saved);
+
+    RoundCreationDecision decision = create("idem-key-0009");
+
+    assertThat(decision).isInstanceOf(RoundCreationDecision.Created.class);
+    verify(repository, times(2)).saveAndFlush(any());
   }
 
   @Test

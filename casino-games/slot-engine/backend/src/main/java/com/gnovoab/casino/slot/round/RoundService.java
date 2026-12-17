@@ -196,18 +196,23 @@ public final class RoundService {
     UUID syncToken = UUID.randomUUID();
     Instant now = clock.instant();
     Instant lockedUntil = now.plus(settings.syncWagerGrace());
-    RoundCreationDecision decision =
-        persistence.createOrLookup(
-            playerId,
-            gameId,
-            idempotencyKey,
-            requestHash,
-            coinValueMinorUnits,
-            totalBetMinorUnits,
-            now,
-            lockedUntil,
-            handlerId,
-            syncToken);
+    RoundCreationDecision decision;
+    try {
+      decision =
+          persistence.createOrLookup(
+              playerId,
+              gameId,
+              idempotencyKey,
+              requestHash,
+              coinValueMinorUnits,
+              totalBetMinorUnits,
+              now,
+              lockedUntil,
+              handlerId,
+              syncToken);
+    } catch (IllegalStateException ex) {
+      throw ApiException.serviceUnavailable();
+    }
     if (decision instanceof RoundCreationDecision.ActiveConflict) {
       throw ApiException.activeRoundInProgress();
     }
@@ -262,8 +267,12 @@ public final class RoundService {
     WagerOutcome wagerOutcome =
         walletPort.wager(
             new WagerCommand(
-                round.id(), playerId, gameId, totalBetMinorUnits, "wager:" + round.id()));
+                round.id(), playerId, gameId, totalBetMinorUnits, "wager:" + round.id()),
+            () -> persistence.isLeaseHeld(round.id(), syncToken, clock.instant()));
     Instant now = clock.instant();
+    if (wagerOutcome instanceof WagerOutcome.LeaseLost) {
+      return mapPersistedAfterSaga(reload(round.id()), rateLimit);
+    }
     if (wagerOutcome instanceof WagerOutcome.Confirmed confirmed) {
       return handleWagerConfirmed(
           round,

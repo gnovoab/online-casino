@@ -2,6 +2,7 @@ package com.gnovoab.casino.slot.testsupport;
 
 import com.gnovoab.casino.slot.walletclient.PayoutCommand;
 import com.gnovoab.casino.slot.walletclient.PayoutOutcome;
+import com.gnovoab.casino.slot.walletclient.WagerAttemptGuard;
 import com.gnovoab.casino.slot.walletclient.WagerCommand;
 import com.gnovoab.casino.slot.walletclient.WagerOutcome;
 import com.gnovoab.casino.slot.walletclient.WalletPort;
@@ -90,7 +91,10 @@ public final class ControllableWalletPort implements WalletPort {
   }
 
   @Override
-  public WagerOutcome wager(WagerCommand command) {
+  public WagerOutcome wager(WagerCommand command, WagerAttemptGuard beforeAttempt) {
+    if (!beforeAttempt.allowAttempt()) {
+      return WagerOutcome.LeaseLost.INSTANCE;
+    }
     wagerCalls.incrementAndGet();
     wagerCommands.add(command);
     CountDownLatch release = wagerRelease;

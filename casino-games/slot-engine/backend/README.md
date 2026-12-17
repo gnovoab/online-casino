@@ -120,7 +120,7 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 | `SLOT_JWKS_URL` | `casino` JWKS endpoint consumed by the verifier | `http://localhost:8080/.well-known/jwks.json` |
 | `SLOT_JWKS_CONNECT_TIMEOUT_MS` | JWKS HTTP connect timeout | `1000` |
 | `SLOT_JWKS_READ_TIMEOUT_MS` | JWKS HTTP request/read timeout | `2000` |
-| `SLOT_JWKS_MAX_AGE_SECONDS` | Fallback JWKS cache TTL when `Cache-Control` has no `max-age` | `300` |
+| `SLOT_JWKS_MAX_AGE_SECONDS` | Fallback JWKS cache TTL when `Cache-Control` has no `max-age` (also used for `max-age<=0` so per-request refreshes cannot exceed casino rate limits) | `300` |
 | `SLOT_JWKS_UNKNOWN_KID_COOLDOWN_SECONDS` | Minimum interval between bounded unknown-`kid`/failed-cache refreshes | `30` |
 | `SLOT_AUTH_MAX_TOKEN_LENGTH` | Maximum accepted raw Bearer token length | `8192` |
 | `SLOT_JWKS_STARTUP_PREFETCH` | Best-effort JWKS warmup at startup | `true` |
@@ -128,7 +128,7 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 | `SLOT_SYNC_PAYOUT_GRACE_SECONDS` | Creator lease grace written on `PAYOUT_PENDING` | `60` |
 | `SLOT_INITIAL_WAGER_BACKOFF_SECONDS` | Initial retry/backoff due time for unresolved rounds | `30` |
 | `SLOT_POLL_RETRY_AFTER_SECONDS` | `Retry-After` value for `202`/`ROUND_IN_PROGRESS` polling | `2` |
-| `SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE` | Per-verified-player `POST /rounds` fixed-window limit | `120` |
+| `SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE` | Per-verified-player `POST /rounds` fixed-window limit (process-local per replica; stale windows pruned and tracked-player map bounded to 10,000 per process, oldest evicted at cap) | `120` |
 
 ## Architecture at a Glance
 
@@ -139,10 +139,10 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 | `math` | `RngPort`, production `SecureRandomRngAdapter`; `math.kernel` pure exact-integer evaluator & immutable records; `math.config` strict loaders, canonical `mathHash`, fail-fast validator gates 1–8, catalogs and verification report I/O |
 | `auth` | Stateless RS256 player JWT verification (`PlayerJwtVerifier`), strict JWKS parser (`JwksDocument`), conditional ETag/max-age in-memory `JwksCache` with bounded unknown-`kid` refresh, `HttpJwksFetcher`, and `PlayerJwtAuthenticationFilter` (`ROLE_PLAYER`, 401/503 fail-closed) |
 | `round` | `RoundService` (config, create/replay/read, lookup-before-conflict decision table, synchronous saga), strict `SpinRequestParser`, canonical request hash, per-player `PlayerRateLimiter`, response mapping/`StepJsonCodec`; `round.persistence` exclusive `game_rounds` owner (`RoundPersistence` guarded SQL + `GameRoundEntity`/`GameRoundRepository`) |
-| `walletclient` | `WalletPort` typed outcomes (`wager`/`payout`) and fail-closed Slice 1 `UnconfiguredWalletPort` placeholder; the real per-service Service-JWT HTTP client, resilience policies, and `lookupWager` land in WI-SE-009 (#114) |
+| `walletclient` | `WalletPort` typed outcomes (`wager`/`payout`) carrying a pre-attempt `WagerAttemptGuard` lease fence (must be called before every WAGER send/retry; denial returns `WagerOutcome.LeaseLost` with no send) and fail-closed Slice 1 `UnconfiguredWalletPort` placeholder; the real per-service Service-JWT HTTP client, resilience policies, and `lookupWager` land in WI-SE-009 (#114) |
 | `config` | `Clock` bean (UTC), security/JWK/round/rate-limit properties and beans, OpenAPI 3.1 config, Flyway runner, math/observability beans |
 | `shared` | `CorrelationIdFilter` (strict `X-Correlation-Id`, silent UUID fallback, MDC + echo), `SensitiveHeaderObservationFilter`, `ApiErrorCode`/`ApiException` RFC 7807 model, bounded `SlotMetrics`, `TracePropagation` |
-| `web` | Public REQ-SL-001 `SlotApiController` routes, `web.error.ApiExceptionHandler` (`application/problem+json`, retry/rate-limit headers), dev-only `/v1/slots/info` probe; actuator health/metrics |
+| `web` | Public REQ-SL-001 `SlotApiController` routes, `web.error.ApiExceptionHandler` (`application/problem+json`, retry/rate-limit headers, non-leaking catch-all `503 SERVICE_UNAVAILABLE` for unexpected server/DB failures), dev-only `/v1/slots/info` probe; actuator health/metrics |
 
 ### Architectural Invariants (Enforced by `ArchitectureRulesTest`)
 
@@ -179,6 +179,17 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 
 All `/v1/slots/**` responses echo validated `X-Correlation-Id`; errors are RFC 7807
 `application/problem+json` with `errorCode`, `Cache-Control: no-store`, and no tokens/PII.
+Unexpected server/DB failures return a static non-leaking `503 SERVICE_UNAVAILABLE` (`Retry-After: 2`)
+while only the exception class and correlation id are logged; servlet `ERROR` dispatches are permitted
+so container error handling is not masked as `401`, while direct external `/error` stays protected.
+Auth parsing is skipped on non-`/v1/slots/**` paths (for example actuator health/docs).
+
+**Rate-limit budget limitation:** `PlayerRateLimiter` is a process-local in-memory fixed 60-second
+window keyed by verified JWT `sub`; there is no shared store. Across `N` replicas the effective
+aggregate budget can be up to `N × 120` requests/minute per player, and windows are aligned to epoch
+boundaries per process. Stale windows are pruned at window rollover and the tracked-player map is
+bounded (10,000 entries per process; oldest entry evicted at capacity) so memory cannot grow without
+bound.
 
 - `src/main/resources/application.yml` — base config (`ddl-auto: validate`, `open-in-view: false`,
   ECS structured JSON logging, OpenTelemetry tracing, graceful shutdown, health-only actuator,
@@ -230,6 +241,9 @@ This runs:
      persistence guards/entity mapping, and latch-synchronized concurrency scenarios.
    - `AuthJwksOutageIntegrationTest` — fail-closed `503 SERVICE_UNAVAILABLE` on unreachable JWKS
      with zero DB/wallet side effects; missing/malformed tokens still `401`; correlation fallback.
+   - `ServerErrorIntegrationTest` — unhandled persistence/datasource `RuntimeException` returns
+     static non-leaking `503 SERVICE_UNAVAILABLE` ProblemDetail with headers; direct `/error` stays
+     protected while servlet `ERROR` dispatch is permitted; permitted non-API paths skip auth parsing.
    - `ArchitectureRulesTest` — Clock, RngPort/randomness, math purity, filter, auth/round/walletclient
      layering, and controller-purity rules with non-vacuous scope assertions and negative fixtures.
    - Unit tests for auth (`HttpJwksFetcher`, `JwksCache`, `JwksDocument`,

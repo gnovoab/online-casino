@@ -2,12 +2,14 @@ package com.gnovoab.casino.slot.round.persistence;
 
 import com.gnovoab.casino.slot.round.GameRound;
 import com.gnovoab.casino.slot.round.RoundStatus;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -69,10 +71,49 @@ public final class RoundPersistence {
                     leaseToken)),
             "Round creation transaction returned no decision");
       } catch (DataIntegrityViolationException ex) {
+        if (!isUniqueKeyRace(ex)) {
+          throw ex;
+        }
         // Concurrent creator won the idempotency or active-round unique index; re-run the decision.
       }
     }
+    Optional<RoundCreationDecision> finalDecision =
+        finalLookupAfterRace(playerId, gameId, clientIdempotencyKey);
+    if (finalDecision.isPresent()) {
+      return finalDecision.get();
+    }
     throw new IllegalStateException("Unable to resolve round creation race after retries");
+  }
+
+  private Optional<RoundCreationDecision> finalLookupAfterRace(
+      UUID playerId, String gameId, String clientIdempotencyKey) {
+    Optional<GameRoundEntity> existing =
+        repository.findByPlayerIdAndGameIdAndClientIdempotencyKey(
+            playerId, gameId, clientIdempotencyKey);
+    if (existing.isPresent()) {
+      return Optional.of(new RoundCreationDecision.Existing(toDomain(existing.get())));
+    }
+    List<GameRoundEntity> active =
+        repository.findByPlayerIdAndGameIdAndStatusIn(playerId, gameId, RoundStatus.ACTIVE_STATES);
+    if (!active.isEmpty()) {
+      return Optional.of(RoundCreationDecision.ActiveConflict.INSTANCE);
+    }
+    return Optional.empty();
+  }
+
+  private static boolean isUniqueKeyRace(DataIntegrityViolationException ex) {
+    Throwable current = ex;
+    while (current != null) {
+      if (current instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+        return true;
+      }
+      if (current instanceof ConstraintViolationException hibernate
+          && "23505".equals(hibernate.getSQLState())) {
+        return true;
+      }
+      current = current.getCause();
+    }
+    return false;
   }
 
   private RoundCreationDecision createOrLookupInTransaction(

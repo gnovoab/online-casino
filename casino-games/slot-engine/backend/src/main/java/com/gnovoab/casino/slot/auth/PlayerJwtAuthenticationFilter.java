@@ -1,6 +1,7 @@
 package com.gnovoab.casino.slot.auth;
 
 import com.gnovoab.casino.slot.shared.ApiErrorCode;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,6 +18,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ServletRequestPathUtils;
 
 /**
  * Stateless player Bearer authentication filter wired in {@code SecurityConfig} (never a
@@ -33,6 +35,19 @@ public final class PlayerJwtAuthenticationFilter extends OncePerRequestFilter {
 
   public PlayerJwtAuthenticationFilter(PlayerJwtVerifier verifier) {
     this.verifier = verifier;
+  }
+
+  @Override
+  protected boolean shouldNotFilter(HttpServletRequest request) {
+    if (request.getDispatcherType() == DispatcherType.ERROR) {
+      return true;
+    }
+    try {
+      String path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
+      return !path.startsWith("/v1/slots/");
+    } catch (RuntimeException ex) {
+      return false;
+    }
   }
 
   @Override
@@ -84,6 +99,7 @@ public final class PlayerJwtAuthenticationFilter extends OncePerRequestFilter {
     HttpStatus status = HttpStatus.valueOf(code.httpStatus());
     response.setStatus(status.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
     response.getWriter().write(problemJson(code, status));
   }
 

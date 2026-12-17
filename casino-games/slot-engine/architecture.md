@@ -118,7 +118,7 @@ Layered by feature, mirroring `casino` conventions. There is exactly one table i
 | --- | --- | --- | --- | --- |
 | `round` | `RoundService` (create/replay/get/latest), round DTO records, `RoundStatus` enum | `round.saga` (state transitions), `round.persistence` | `game_rounds` (exclusive R/W) | Direct synchronous calls to `math` kernel port, `wallet` port, `auth` principal. Sweeper lives **inside** `round` (`round.sweeper`) so it never reaches into another module's tables. |
 | `math` | `SlotEvaluator` port, `MathPackCatalog` (loaded packs by `(mathModelId, version)`), `GameCatalog` (descriptors by `gameId`), `RngPort` interface | `math.kernel` (pure), `math.config` (Jackson loader + validator) | None (classpath JSON artifacts are read-only inputs) | Direct calls only; no Spring/JPA dependency in `math.kernel` (§11.3). |
-| `walletclient` | `WalletPort` (`wager`, `payout`, `lookupWager`) returning typed outcomes | `walletclient.http` (RestClient + Service-JWT minter), resilience config | None | Direct synchronous REST to `casino` per ADR-006; `game_rounds` status is the durable intent log (no outbox in Slice 1 — see ADR-SL-02 note). |
+| `walletclient` | `WalletPort` (`wager`, `payout`, `lookupWager`) returning typed outcomes; `wager` receives a pre-attempt `WagerAttemptGuard` fence (ADR-SL-02/§8.3) that the client must call before every send/retry and map a deny to `WagerOutcome.LeaseLost` (no send) | `walletclient.http` (RestClient + Service-JWT minter), resilience config | None | Direct synchronous REST to `casino` per ADR-006; `game_rounds` status is the durable intent log (no outbox in Slice 1 — see ADR-SL-02 note). |
 | `auth` | `PlayerJwtVerifier` port, JWKS cache component | filter wiring in `config` | None | Direct calls to `casino` JWKS (cached); no DB. |
 | `web` | REST controllers for the four REQ-SL-001 routes | `web.error` (RFC 7807 mapping) | None | `controller → round/math services` only; never repositories (casino convention). |
 | `config`/`shared` | `Clock` bean, security config, resilience instance config, correlation-id filter, metrics | — | None | — |
@@ -317,7 +317,10 @@ returning `429 RATE_LIMIT_EXCEEDED` + `Retry-After`/`RateLimit-*`. The numeric d
 fixed here (lifecycle §8 says "exact default confirmed in Architecture/API design"; the candidate
 `120 req/min` in that section is an example, not a decision) — TENSION T-3, owner WI-SE-003.
 The failed-rate-limit outcome must never create a persisted round (limiter runs pre-persistence,
-like validation).
+like validation). Implementation note: the limiter is process-local/per-replica (in-memory fixed
+window; no shared store), so `N` replicas provide an aggregate budget of up to `N ×` the per-player
+limit; stale windows are pruned at window rollover and the tracked-player map is bounded (oldest
+entry evicted at capacity) to prevent unbounded memory growth.
 
 ## 8. Round Lifecycle, Idempotency & Saga (REQ-SL-003, REQ-SL-004)
 

@@ -17,9 +17,16 @@ class WalletPortPlaceholderTest {
     UUID playerId = UUID.randomUUID();
 
     WagerOutcome wager =
-        port.wager(new WagerCommand(roundId, playerId, "classic-3reel", 100L, "wager:" + roundId));
+        port.wager(
+            new WagerCommand(roundId, playerId, "classic-3reel", 100L, "wager:" + roundId),
+            () -> true);
     assertThat(wager)
         .isEqualTo(new WagerOutcome.PreCommitRejected(WagerOutcome.PreCommitFailure.OTHER));
+    assertThat(
+            port.wager(
+                new WagerCommand(roundId, playerId, "classic-3reel", 100L, "wager:" + roundId),
+                () -> false))
+        .isEqualTo(WagerOutcome.LeaseLost.INSTANCE);
     PayoutOutcome payout =
         port.payout(
             new PayoutCommand(roundId, playerId, "classic-3reel", 500L, "payout:" + roundId));
@@ -49,6 +56,7 @@ class WalletPortPlaceholderTest {
 
     assertThat(new WagerOutcome.Confirmed(9_900L).balanceAfterMinorUnits()).isEqualTo(9_900L);
     assertThat(WagerOutcome.Ambiguous.INSTANCE).isEqualTo(new WagerOutcome.Ambiguous());
+    assertThat(WagerOutcome.LeaseLost.INSTANCE).isEqualTo(new WagerOutcome.LeaseLost());
     assertThat(new PayoutOutcome.Confirmed(10_400L).balanceAfterMinorUnits()).isEqualTo(10_400L);
     assertThat(PayoutOutcome.TransientFailure.INSTANCE)
         .isEqualTo(new PayoutOutcome.TransientFailure());

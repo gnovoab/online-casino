@@ -2,8 +2,12 @@ package com.gnovoab.casino.slot.web.error;
 
 import com.gnovoab.casino.slot.shared.ApiErrorCode;
 import com.gnovoab.casino.slot.shared.ApiException;
+import com.gnovoab.casino.slot.shared.CorrelationIdFilter;
 import com.gnovoab.casino.slot.shared.RateLimitSnapshot;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -14,6 +18,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 /** Leak-free RFC 7807 mapping for {@link ApiException} including retry/rate-limit headers. */
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
   public static final String RATE_LIMIT_LIMIT = "RateLimit-Limit";
   public static final String RATE_LIMIT_REMAINING = "RateLimit-Remaining";
@@ -39,6 +45,19 @@ public class ApiExceptionHandler {
     addRetryAfter(builder, ex.retryAfterSeconds());
     addRateLimit(builder, ex.rateLimit());
     return builder.body(body);
+  }
+
+  /**
+   * Catch-all for unexpected server/DB failures: return a static, non-leaking 503 ProblemDetail and
+   * log only the exception class plus the validated correlation id (never messages/PII).
+   */
+  @ExceptionHandler(Exception.class)
+  public ResponseEntity<ProblemResponse> handleUnexpected(Exception ex) {
+    LOG.error(
+        "Unhandled server exception correlationId={} exception={}",
+        MDC.get(CorrelationIdFilter.MDC_KEY),
+        ex.getClass().getName());
+    return handle(ApiException.serviceUnavailable());
   }
 
   static void addRetryAfter(

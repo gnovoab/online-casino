@@ -33,6 +33,7 @@ import com.gnovoab.casino.slot.testsupport.MutableClock;
 import com.gnovoab.casino.slot.testsupport.TestMathCatalog;
 import com.gnovoab.casino.slot.walletclient.PayoutCommand;
 import com.gnovoab.casino.slot.walletclient.PayoutOutcome;
+import com.gnovoab.casino.slot.walletclient.WagerAttemptGuard;
 import com.gnovoab.casino.slot.walletclient.WagerCommand;
 import com.gnovoab.casino.slot.walletclient.WagerOutcome;
 import com.gnovoab.casino.slot.walletclient.WalletPort;
@@ -655,7 +656,8 @@ class RoundServiceTest {
     GameRound initial = round(roundId, player, KEY, HASH, RoundStatus.INITIATED, null, null);
     GameRound unknown = round(roundId, player, KEY, HASH, RoundStatus.WAGER_UNKNOWN, null, null);
     stubCreated(initial, unknown);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(WagerOutcome.Ambiguous.INSTANCE);
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(WagerOutcome.Ambiguous.INSTANCE);
     when(persistence.markWagerUnknown(eq(roundId), any(), any(), any())).thenReturn(1);
 
     CreateRoundOutcome outcome = service.createRound(player, GAME_ID, KEY, BODY);
@@ -664,7 +666,10 @@ class RoundServiceTest {
     assertThat(outcome.round().status()).isEqualTo(RoundStatus.WAGER_UNKNOWN);
     assertThat(outcome.retryAfterSeconds()).isEqualTo(2);
     verify(persistence).markWagerUnknown(eq(roundId), any(), eq(T0), eq(T0.plusSeconds(30)));
-    verify(walletPort).wager(new WagerCommand(roundId, player, GAME_ID, 100L, "wager:" + roundId));
+    verify(walletPort)
+        .wager(
+            eq(new WagerCommand(roundId, player, GAME_ID, 100L, "wager:" + roundId)),
+            any(WagerAttemptGuard.class));
     verify(walletPort, never()).payout(any());
     assertThat(rng.invocations()).isZero();
   }
@@ -679,7 +684,8 @@ class RoundServiceTest {
     GameRound settled =
         resolvedRound(roundId, player, KEY, RoundStatus.SETTLED, 0L, 9_900L, 9_900L);
     stubCreated(initial, settled);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(WagerOutcome.Ambiguous.INSTANCE);
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(WagerOutcome.Ambiguous.INSTANCE);
     when(persistence.markWagerUnknown(eq(roundId), any(), any(), any())).thenReturn(0);
 
     CreateRoundOutcome outcome = service.createRound(player, GAME_ID, KEY, BODY);
@@ -697,7 +703,8 @@ class RoundServiceTest {
     GameRound settled =
         resolvedRound(roundId, player, KEY, RoundStatus.SETTLED, 0L, 9_900L, 9_900L);
     stubCreated(initial, settled);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(new WagerOutcome.Confirmed(9_900L));
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(new WagerOutcome.Confirmed(9_900L));
     when(persistence.commitWagerConfirmedSettled(
             eq(roundId),
             any(),
@@ -741,7 +748,8 @@ class RoundServiceTest {
     GameRound settled =
         resolvedRound(roundId, player, KEY, RoundStatus.SETTLED, 5_000L, 9_900L, 14_900L);
     stubCreated(initial, settled);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(new WagerOutcome.Confirmed(9_900L));
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(new WagerOutcome.Confirmed(9_900L));
     when(persistence.commitWagerConfirmedPayoutPending(
             eq(roundId),
             any(),
@@ -796,7 +804,8 @@ class RoundServiceTest {
     GameRound pending =
         resolvedRound(roundId, player, KEY, RoundStatus.PAYOUT_PENDING, 5_000L, 9_900L, null);
     stubCreated(initial, pending);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(new WagerOutcome.Confirmed(9_900L));
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(new WagerOutcome.Confirmed(9_900L));
     when(persistence.commitWagerConfirmedPayoutPending(
             eq(roundId),
             any(),
@@ -848,7 +857,8 @@ class RoundServiceTest {
         .thenReturn(new RoundCreationDecision.Created(initial2));
     when(persistence.isLeaseHeld(eq(round2), any(), any())).thenReturn(true);
     when(persistence.findById(round2)).thenReturn(Optional.of(reconciliation));
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(new WagerOutcome.Confirmed(9_900L));
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(new WagerOutcome.Confirmed(9_900L));
     when(persistence.commitWagerConfirmedPayoutPending(
             eq(round2),
             any(),
@@ -891,7 +901,7 @@ class RoundServiceTest {
       GameRound initial = round(roundId, player, KEY, HASH, RoundStatus.INITIATED, null, null);
       GameRound failed = round(roundId, player, KEY, HASH, RoundStatus.FAILED, null, null);
       stubCreated(initial, failed);
-      when(walletPort.wager(any(WagerCommand.class)))
+      when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
           .thenReturn(new WagerOutcome.PreCommitRejected(entry.getKey()));
       when(persistence.markFailed(eq(roundId), any(), any(), anyString(), any(Integer.class)))
           .thenReturn(1);
@@ -927,7 +937,7 @@ class RoundServiceTest {
     GameRound initial = round(roundId, player, KEY, HASH, RoundStatus.INITIATED, null, null);
     GameRound failed = round(roundId, player, KEY, HASH, RoundStatus.FAILED, "SELF_EXCLUDED", 403);
     stubCreated(initial, failed);
-    when(walletPort.wager(any(WagerCommand.class)))
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
         .thenReturn(
             new WagerOutcome.PreCommitRejected(WagerOutcome.PreCommitFailure.SELF_EXCLUDED));
     when(persistence.markFailed(eq(roundId), any(), any(), anyString(), any(Integer.class)))
@@ -947,7 +957,8 @@ class RoundServiceTest {
     GameRound loseSettled =
         resolvedRound(loseId, player, KEY, RoundStatus.SETTLED, 0L, 9_900L, 9_900L);
     stubCreated(loseInitial, loseSettled);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(new WagerOutcome.Confirmed(9_900L));
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(new WagerOutcome.Confirmed(9_900L));
     when(persistence.commitWagerConfirmedSettled(
             eq(loseId),
             any(),
@@ -984,7 +995,8 @@ class RoundServiceTest {
         .thenReturn(new RoundCreationDecision.Created(winInitial));
     when(persistence.isLeaseHeld(eq(winId), any(), any())).thenReturn(true);
     when(persistence.findById(winId)).thenReturn(Optional.of(winPending));
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(new WagerOutcome.Confirmed(9_900L));
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(new WagerOutcome.Confirmed(9_900L));
     when(persistence.commitWagerConfirmedPayoutPending(
             eq(winId),
             any(),
@@ -1024,13 +1036,114 @@ class RoundServiceTest {
             any()))
         .thenReturn(new RoundCreationDecision.Created(initial));
     when(persistence.isLeaseHeld(eq(roundId), any(), any())).thenReturn(true);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(WagerOutcome.Ambiguous.INSTANCE);
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(WagerOutcome.Ambiguous.INSTANCE);
     when(persistence.markWagerUnknown(eq(roundId), any(), any(), any())).thenReturn(1);
     when(persistence.findById(roundId)).thenReturn(Optional.empty());
 
     assertThatThrownBy(() -> service.createRound(player, GAME_ID, KEY, BODY))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("Persisted round not found");
+  }
+
+  @Test
+  @DisplayName("Pre-attempt lease fence stops a retry before the second WAGER send")
+  void preAttemptLeaseFenceStopsRetry() {
+    UUID player = UUID.randomUUID();
+    UUID roundId = UUID.randomUUID();
+    GameRound initial = round(roundId, player, KEY, HASH, RoundStatus.INITIATED, null, null);
+    GameRound unknown = round(roundId, player, KEY, HASH, RoundStatus.WAGER_UNKNOWN, null, null);
+    when(persistence.createOrLookup(
+            any(),
+            anyString(),
+            anyString(),
+            anyString(),
+            anyLong(),
+            anyLong(),
+            any(),
+            any(),
+            anyString(),
+            any()))
+        .thenReturn(new RoundCreationDecision.Created(initial));
+    // First call is RoundService's pre-saga check, second is attempt 1 guard, third (retry) denies.
+    when(persistence.isLeaseHeld(eq(roundId), any(), any())).thenReturn(true, true, false);
+    when(persistence.findById(roundId)).thenReturn(Optional.of(unknown));
+    java.util.concurrent.atomic.AtomicInteger sends =
+        new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger guardChecks =
+        new java.util.concurrent.atomic.AtomicInteger();
+    WalletPort fencingWallet =
+        new WalletPort() {
+          @Override
+          public WagerOutcome wager(WagerCommand command, WagerAttemptGuard beforeAttempt) {
+            guardChecks.incrementAndGet();
+            if (!beforeAttempt.allowAttempt()) {
+              return WagerOutcome.LeaseLost.INSTANCE;
+            }
+            sends.incrementAndGet();
+            guardChecks.incrementAndGet();
+            if (!beforeAttempt.allowAttempt()) {
+              return WagerOutcome.LeaseLost.INSTANCE;
+            }
+            sends.incrementAndGet();
+            return new WagerOutcome.Confirmed(9_900L);
+          }
+
+          @Override
+          public PayoutOutcome payout(PayoutCommand command) {
+            throw new AssertionError("unexpected payout");
+          }
+        };
+    RoundService service =
+        new RoundService(
+            gameCatalog,
+            mathPackCatalog,
+            evaluator,
+            rng,
+            fencingWallet,
+            persistence,
+            new PlayerRateLimiter(clock, 120),
+            clock,
+            metrics,
+            new RoundSettings(
+                Duration.ofSeconds(120), Duration.ofSeconds(60), Duration.ofSeconds(30), 2));
+
+    CreateRoundOutcome outcome = service.createRound(player, GAME_ID, KEY, BODY);
+
+    assertThat(outcome.httpStatus()).isEqualTo(202);
+    assertThat(outcome.round().status()).isEqualTo(RoundStatus.WAGER_UNKNOWN);
+    assertThat(sends.get()).isEqualTo(1);
+    assertThat(guardChecks.get()).isEqualTo(2);
+    verify(persistence, never()).markFailed(any(), any(), any(), anyString(), any(Integer.class));
+    verify(persistence, never()).markWagerUnknown(any(), any(), any(), any());
+    verify(walletPort, never()).wager(any(), any());
+  }
+
+  @Test
+  @DisplayName("Creation race exhaustion maps to non-leaking 503 SERVICE_UNAVAILABLE")
+  void creationRaceExhaustionMapsTo503() {
+    RoundService service = service();
+    UUID player = UUID.randomUUID();
+    when(persistence.createOrLookup(
+            any(),
+            anyString(),
+            anyString(),
+            anyString(),
+            anyLong(),
+            anyLong(),
+            any(),
+            any(),
+            anyString(),
+            any()))
+        .thenThrow(
+            new IllegalStateException("Unable to resolve round creation race after retries"));
+    ApiException ex =
+        org.assertj.core.api.Assertions.catchThrowableOfType(
+            () -> service.createRound(player, GAME_ID, KEY, BODY), ApiException.class);
+    assertThat(ex).isNotNull();
+    assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.SERVICE_UNAVAILABLE);
+    assertThat(ex.retryAfterSeconds()).isEqualTo(2);
+    verify(walletPort, never()).wager(any(), any());
   }
 
   @Test
@@ -1043,7 +1156,8 @@ class RoundServiceTest {
     GameRound settled =
         resolvedRound(roundId, player, KEY, RoundStatus.SETTLED, 0L, 9_900L, 9_900L);
     stubCreated(initial, settled);
-    when(walletPort.wager(any(WagerCommand.class))).thenReturn(new WagerOutcome.Confirmed(9_900L));
+    when(walletPort.wager(any(WagerCommand.class), any(WagerAttemptGuard.class)))
+        .thenReturn(new WagerOutcome.Confirmed(9_900L));
     when(persistence.commitWagerConfirmedSettled(
             eq(roundId),
             any(),

@@ -6,7 +6,10 @@ package com.gnovoab.casino.slot.walletclient;
  * persisted state.
  */
 public sealed interface WagerOutcome
-    permits WagerOutcome.Confirmed, WagerOutcome.PreCommitRejected, WagerOutcome.Ambiguous {
+    permits WagerOutcome.Confirmed,
+        WagerOutcome.PreCommitRejected,
+        WagerOutcome.Ambiguous,
+        WagerOutcome.LeaseLost {
 
   /** Casino confirmed the wager; {@code balanceAfterMinorUnits} is casino's exact balanceAfter. */
   record Confirmed(long balanceAfterMinorUnits) implements WagerOutcome {}
@@ -17,6 +20,11 @@ public sealed interface WagerOutcome
   /** At least one attempt was ambiguous (or retries exhausted ambiguously). */
   record Ambiguous() implements WagerOutcome {
     public static final Ambiguous INSTANCE = new Ambiguous();
+  }
+
+  /** Pre-attempt lease fence denied; nothing was sent and persisted state must be re-read. */
+  record LeaseLost() implements WagerOutcome {
+    public static final LeaseLost INSTANCE = new LeaseLost();
   }
 
   /** Non-leaking client-facing classification of a verified pre-commit rejection. */

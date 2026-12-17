@@ -62,6 +62,31 @@ class PlayerRateLimiterTest {
   }
 
   @Test
+  @DisplayName("Prunes stale windows and bounds tracked players with oldest-entry eviction")
+  void prunesAndBoundsTrackedPlayers() {
+    MutableClock clock = new MutableClock(T0);
+    PlayerRateLimiter limiter = new PlayerRateLimiter(clock, 1, 60L, 2);
+    UUID a = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    UUID b = UUID.fromString("00000000-0000-0000-0000-000000000002");
+    UUID c = UUID.fromString("00000000-0000-0000-0000-000000000003");
+
+    assertThat(limiter.tryAcquire(a).allowed()).isTrue();
+    assertThat(limiter.tryAcquire(b).allowed()).isTrue();
+    assertThat(limiter.trackedPlayers()).isEqualTo(2);
+    // At capacity, adding c evicts oldest a; c gets a fresh window.
+    assertThat(limiter.tryAcquire(c).allowed()).isTrue();
+    assertThat(limiter.trackedPlayers()).isEqualTo(2);
+    assertThat(limiter.tryAcquire(a).allowed()).isTrue();
+    assertThat(limiter.trackedPlayers()).isEqualTo(2);
+    assertThat(limiter.tryAcquire(a).allowed()).isFalse();
+
+    // At next window rollover stale entries are pruned back to only active players.
+    clock.advanceSeconds(60);
+    assertThat(limiter.tryAcquire(a).allowed()).isTrue();
+    assertThat(limiter.trackedPlayers()).isEqualTo(1);
+  }
+
+  @Test
   @DisplayName("Rejects non-positive limit and window")
   void rejectsInvalidConfiguration() {
     MutableClock clock = new MutableClock(T0);
@@ -72,6 +97,8 @@ class PlayerRateLimiterTest {
     assertThatThrownBy(() -> new PlayerRateLimiter(clock, 10, 0))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new PlayerRateLimiter(clock, 10, -2))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new PlayerRateLimiter(clock, 10, 60, 0))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }

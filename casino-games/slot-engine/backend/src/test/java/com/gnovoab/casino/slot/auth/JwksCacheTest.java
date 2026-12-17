@@ -102,7 +102,7 @@ class JwksCacheTest {
   }
 
   @Test
-  @DisplayName("Negative max-age falls back to default; zero max-age expires immediately")
+  @DisplayName("Non-positive max-age falls back to default cache TTL")
   void maxAgeEdgeCases() {
     FakeFetcher negative = new FakeFetcher(new JwksFetchResult.Found(keys("k1"), "\"e1\"", -5L));
     JwksCache cache = cache(negative);
@@ -119,6 +119,10 @@ class JwksCacheTest {
     JwksCache zeroCache =
         new JwksCache(zero, zeroClock, Duration.ofSeconds(300), Duration.ofSeconds(30), metrics);
     assertThat(zeroCache.lookup("k1")).isInstanceOf(JwksKeyLookup.Found.class);
+    zeroClock.advanceSeconds(299);
+    assertThat(zeroCache.lookup("k1")).isInstanceOf(JwksKeyLookup.Found.class);
+    assertThat(zero.calls).isEqualTo(1);
+    zeroClock.advanceSeconds(1);
     assertThat(zeroCache.lookup("k1")).isInstanceOf(JwksKeyLookup.Found.class);
     assertThat(zero.calls).isEqualTo(2);
   }

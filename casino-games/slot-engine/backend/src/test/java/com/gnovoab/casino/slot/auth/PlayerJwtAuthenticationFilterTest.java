@@ -8,10 +8,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -63,6 +65,7 @@ class PlayerJwtAuthenticationFilterTest {
 
     assertThat(response.getStatus()).isEqualTo(401);
     assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
     assertThat(response.getContentAsString())
         .contains("\"errorCode\":\"UNAUTHORIZED\"")
         .contains("\"type\":\"https://casino.gnovoab.com/errors/unauthorized\"")
@@ -126,8 +129,10 @@ class PlayerJwtAuthenticationFilterTest {
 
     assertThat(response.getStatus()).isEqualTo(503);
     assertThat(response.getHeader(HttpHeaders.RETRY_AFTER)).isEqualTo("2");
+    assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
     assertThat(response.getContentAsString())
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .contains("\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\"")
         .doesNotContain("token");
     verify(chain, never()).doFilter(any(), any());
   }
@@ -155,6 +160,39 @@ class PlayerJwtAuthenticationFilterTest {
   }
 
   @Test
+  @DisplayName("Skips auth parsing on permitted non-API paths such as actuator health")
+  void skipsAuthParsingOnNonApiPaths() throws Exception {
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/actuator/health");
+    request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer bad-token");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    AtomicBoolean chainCalled = new AtomicBoolean();
+    FilterChain chain = (req, res) -> chainCalled.set(true);
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(chainCalled).isTrue();
+    verify(verifier, never()).verify(any());
+    assertThat(response.getStatus()).isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("Skips auth parsing on servlet ERROR dispatch so errors are not masked as 401")
+  void skipsAuthParsingOnErrorDispatch() throws Exception {
+    MockHttpServletRequest request =
+        new MockHttpServletRequest("GET", "/v1/slots/classic-3reel/config");
+    request.setDispatcherType(DispatcherType.ERROR);
+    request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer bad-token");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    AtomicBoolean chainCalled = new AtomicBoolean();
+    FilterChain chain = (req, res) -> chainCalled.set(true);
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(chainCalled).isTrue();
+    verify(verifier, never()).verify(any());
+  }
+
+  @Test
   @DisplayName("Unexpected verifier exception fails closed with 503 and never leaks the token")
   void verifierExceptionFailsClosed503() throws Exception {
     when(verifier.verify("token")).thenThrow(new IllegalStateException("unexpected"));
@@ -168,8 +206,10 @@ class PlayerJwtAuthenticationFilterTest {
 
     assertThat(response.getStatus()).isEqualTo(503);
     assertThat(response.getHeader(HttpHeaders.RETRY_AFTER)).isEqualTo("2");
+    assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
     assertThat(response.getContentAsString())
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
+        .contains("\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\"")
         .doesNotContain("token");
     verify(chain, never()).doFilter(any(), any());
   }

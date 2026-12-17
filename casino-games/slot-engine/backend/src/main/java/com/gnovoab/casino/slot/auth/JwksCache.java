@@ -158,7 +158,7 @@ public final class JwksCache {
   }
 
   private Duration ttl(@Nullable Long maxAgeSeconds) {
-    if (maxAgeSeconds == null || maxAgeSeconds < 0L) {
+    if (maxAgeSeconds == null || maxAgeSeconds <= 0L) {
       return defaultMaxAge;
     }
     return Duration.ofSeconds(maxAgeSeconds);
