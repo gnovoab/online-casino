@@ -7,7 +7,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.virtualsports.football.sportsbook.feed.ForbiddenFeedHttpFixture;
+import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
@@ -22,16 +24,24 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.SplittableRandom;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @DisplayName("Sportsbook Architecture & Harness Fitness Functions")
+@SuppressWarnings("NullAway")
 class ArchitectureRulesTest {
 
   private static final String SPORTSBOOK_PACKAGE =
@@ -42,8 +52,6 @@ class ArchitectureRulesTest {
           .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
           .importPackages("com.gnovoab.virtualsports.football.sportsbook");
 
-  // #129: no @Transactional production classes exist until the feature slices land; violation
-  // fixtures below prove the rule catches both class-level and method-level annotations.
   private static final ArchRule NO_HTTP_OR_KAFKA_IN_TRANSACTIONAL_METHODS =
       noClasses()
           .that()
@@ -60,8 +68,7 @@ class ArchitectureRulesTest {
           .dependOnClassesThat()
           .haveFullyQualifiedName("org.springframework.kafka.core.KafkaTemplate")
           .as("zero outbound HTTP/Kafka inside @Transactional classes or methods")
-          .because("transactions are short DB-only critical sections; external calls run outside")
-          .allowEmptyShould(true);
+          .because("transactions are short DB-only critical sections; external calls run outside");
 
   private static final ArchRule NO_DIRECT_TIME_IN_SPORTSBOOK =
       noClasses()
@@ -95,7 +102,6 @@ class ArchitectureRulesTest {
           .as("Sportsbook performs no outcome randomness")
           .because("odds/results come from trusted feed events, never local RNG");
 
-  // #129: no feed package exists in the scaffold yet; drop allowEmptyShould once it lands.
   private static final ArchRule FEED_CONSUMER_HAS_NO_OUTBOUND_HTTP =
       noClasses()
           .that()
@@ -104,11 +110,9 @@ class ArchitectureRulesTest {
           .dependOnClassesThat()
           .resideInAnyPackage(
               "org.springframework.web.client..", "..sportsbook.walletclient.http..")
-          .as("REQ-FB-012: Kafkaconsumer feed path has zero outbound HTTP")
-          .because("wallet and snapshot HTTP calls must happen outside poll()/apply transactions")
-          .allowEmptyShould(true);
+          .as("REQ-FB-012: Kafka consumer feed path has zero outbound HTTP")
+          .because("wallet and snapshot HTTP calls must happen outside poll()/apply transactions");
 
-  // #129: filters are added in the feature slices; keep the rule wired with fixture proof.
   private static final ArchRule FILTERS_ARE_NOT_COMPONENTS =
       noClasses()
           .that()
@@ -118,25 +122,87 @@ class ArchitectureRulesTest {
           .orShould()
           .beAnnotatedWith(org.springframework.stereotype.Service.class)
           .as("filters must be instantiated in SecurityConfig, never component-scanned")
-          .because("filter wiring stays explicit and reviewable")
-          .allowEmptyShould(true);
+          .because("filter wiring stays explicit and reviewable");
 
-  // #129: no controllers exist in the scaffold yet; drop allowEmptyShould once they land.
   private static final ArchRule CONTROLLERS_DO_NOT_ACCESS_REPOSITORIES_OR_WORKERS =
       noClasses()
           .that()
-          .resideInAPackage("..sportsbook..controller..")
+          .resideInAPackage("..sportsbook.web..")
+          .should()
+          .dependOnClassesThat(JavaClass.Predicates.simpleNameEndingWith("Repository"))
+          .orShould()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              "..sportsbook.settlement.worker..",
+              "..sportsbook.bet.reconciliation..",
+              "..sportsbook.quarantine.replay..",
+              "..sportsbook.quarantine.dlq..",
+              "..sportsbook.feed.consumer..")
+          .as("layering: controller -> service only")
+          .because("controllers must not bypass guarded state transitions or repositories");
+
+  private static final ArchRule ONLY_DLQ_PACKAGE_USES_KAFKA_PRODUCER =
+      noClasses()
+          .that()
+          .resideInAPackage(SPORTSBOOK_PACKAGE)
+          .and()
+          .resideOutsideOfPackage("..sportsbook.quarantine.dlq..")
           .should()
           .dependOnClassesThat()
-          .resideInAnyPackage("..repository..", "..settlement.worker..", "..reconciliation..")
-          .as("layering: controller -> service only")
-          .because("controllers must not bypass guarded state transitions or repositories")
-          .allowEmptyShould(true);
+          .resideInAPackage("org.apache.kafka.clients.producer..")
+          .orShould()
+          .dependOnClassesThat()
+          .haveFullyQualifiedName("org.springframework.kafka.core.KafkaTemplate")
+          .as("only quarantine.dlq DlqAlertRelay may import Kafka producer APIs")
+          .because("DLQ publishing is the only Sportsbook Kafka producer path");
+
+  private static final ArchRule WALLETCLIENT_HTTP_ONLY_IN_WALLETCLIENT_OR_CONFIG =
+      noClasses()
+          .that()
+          .resideInAPackage(SPORTSBOOK_PACKAGE)
+          .and()
+          .resideOutsideOfPackage("..sportsbook.walletclient..")
+          .and()
+          .resideOutsideOfPackage("..sportsbook.config..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAPackage("..sportsbook.walletclient.http..")
+          .as(
+              "only walletclient (and its config wiring) may build casino URLs or read signing keys")
+          .because("casino URL construction and Service JWT key custody stay in walletclient");
+
+  private static final ArchRule WALLETCLIENT_HAS_NO_PLAYER_JWT_HANDLING =
+      noClasses()
+          .that()
+          .resideInAPackage("..sportsbook.walletclient..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAPackage("..sportsbook.auth..")
+          .as("walletclient must never handle player JWTs")
+          .because("player JWTs are never forwarded to /v1/internal/wallets/**");
+
+  private static final ArchRule DOMAIN_PACKAGES_HAVE_NO_DIRECT_OUTBOUND_HTTP =
+      noClasses()
+          .that()
+          .resideInAnyPackage(
+              "..sportsbook.feed..",
+              "..sportsbook.bet..",
+              "..sportsbook.settlement..",
+              "..sportsbook.quarantine..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAPackage("org.springframework.web.client..")
+          .as("domain transaction/worker packages have no direct outbound HTTP")
+          .because("only walletclient.http, auth.jwks and snapshot recovery adapters use HTTP");
 
   @Test
-  @DisplayName("Rule scopes select real scaffold classes so the suite is non-vacuous")
+  @DisplayName("Rule scopes select real classes so the suite is non-vacuous")
   void ruleScopesSelectRealClasses() {
     assertThat(CLASSES.that(resideInAPackage("..sportsbook.config.."))).isNotEmpty();
+    assertThat(CLASSES.that(resideInAPackage("..sportsbook.feed.."))).isNotEmpty();
+    assertThat(CLASSES.that(resideInAPackage("..sportsbook.web.."))).isNotEmpty();
+    assertThat(CLASSES.that(resideInAPackage("..sportsbook.quarantine.dlq.."))).isNotEmpty();
+    assertThat(CLASSES.that(resideInAPackage("..sportsbook.walletclient.."))).isNotEmpty();
     assertThat(CLASSES.that(resideInAPackage(SPORTSBOOK_PACKAGE))).isNotEmpty();
   }
 
@@ -214,9 +280,41 @@ class ArchitectureRulesTest {
   }
 
   @Test
-  @DisplayName("Controller layering rule covers the sportsbook scaffold")
-  void controllerLayeringRulePasses() {
+  @DisplayName("Controller layering, DLQ producer isolation and wallet boundaries hold")
+  void packageBoundariesHold() {
     CONTROLLERS_DO_NOT_ACCESS_REPOSITORIES_OR_WORKERS.check(CLASSES);
+    ONLY_DLQ_PACKAGE_USES_KAFKA_PRODUCER.check(CLASSES);
+    WALLETCLIENT_HTTP_ONLY_IN_WALLETCLIENT_OR_CONFIG.check(CLASSES);
+    WALLETCLIENT_HAS_NO_PLAYER_JWT_HANDLING.check(CLASSES);
+    DOMAIN_PACKAGES_HAVE_NO_DIRECT_OUTBOUND_HTTP.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("DLQ producer rule rejects a KafkaTemplate dependency outside quarantine.dlq")
+  void dlqProducerRuleRejectsFixture() {
+    JavaClasses fixture =
+        new ClassFileImporter().importClasses(ForbiddenKafkaProducerFixture.class);
+    assertThatThrownBy(() -> ONLY_DLQ_PACKAGE_USES_KAFKA_PRODUCER.check(fixture))
+        .isInstanceOf(AssertionError.class);
+  }
+
+  @Test
+  @DisplayName("No backoffice/replay/control endpoints and only POST /v1/bets placement")
+  void playerApiHasNoBackofficeOrReplayEndpoints() {
+    List<String> mutationMethods = new ArrayList<>();
+    Pattern backofficeName = Pattern.compile(".*(Replay|Backoffice|Admin|Quarantine|KillSwitch).*");
+    for (JavaClass javaClass : CLASSES.that(resideInAPackage("..sportsbook.web.."))) {
+      assertThat(javaClass.getSimpleName()).doesNotMatch(backofficeName);
+      for (JavaMethod method : javaClass.getMethods()) {
+        if (method.isAnnotatedWith(PostMapping.class)
+            || method.isAnnotatedWith(PutMapping.class)
+            || method.isAnnotatedWith(PatchMapping.class)
+            || method.isAnnotatedWith(DeleteMapping.class)) {
+          mutationMethods.add(javaClass.getSimpleName() + "#" + method.getName());
+        }
+      }
+    }
+    assertThat(mutationMethods).containsExactly("BetsController#placeBet");
   }
 
   static class ForbiddenTransactionalHttpFixture {
@@ -256,6 +354,12 @@ class ArchitectureRulesTest {
   static class ForbiddenRandomFixture {
     int draw() {
       return new Random().nextInt(10);
+    }
+  }
+
+  static class ForbiddenKafkaProducerFixture {
+    String describe(org.springframework.kafka.core.KafkaTemplate<String, String> template) {
+      return template.toString();
     }
   }
 
