@@ -3,6 +3,9 @@ package com.gnovoab.virtualsports.football.engine.outbox;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.TraceContext;
 import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.otel.bridge.OtelTraceContext;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceState;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
@@ -28,10 +31,8 @@ public final class TraceHeadersFactory {
   }
 
   public OutboxHeaders currentHeaders() {
-    return new OutboxHeaders(currentTraceparent(), null, currentCorrelationId());
-  }
-
-  private String currentTraceparent() {
+    String traceparent = null;
+    String tracestate = null;
     if (tracer != null) {
       Span span = tracer.currentSpan();
       if (span != null) {
@@ -39,11 +40,36 @@ public final class TraceHeadersFactory {
         String traceId = normalizeHex(context.traceId(), 32, ZERO_TRACE);
         String spanId = normalizeHex(context.spanId(), 16, ZERO_SPAN);
         if (traceId != null && spanId != null) {
-          return "00-" + traceId + "-" + spanId + "-01";
+          String flags = Boolean.TRUE.equals(context.sampled()) ? "01" : "00";
+          traceparent = "00-" + traceId + "-" + spanId + "-" + flags;
+          tracestate = currentTracestate(context);
         }
       }
     }
-    return "00-" + randomHex(32) + "-" + randomHex(16) + "-01";
+    if (traceparent == null) {
+      traceparent = "00-" + randomHex(32) + "-" + randomHex(16) + "-01";
+    }
+    return new OutboxHeaders(traceparent, tracestate, currentCorrelationId());
+  }
+
+  private static @Nullable String currentTracestate(TraceContext context) {
+    SpanContext otelContext = OtelTraceContext.toOtelSpanContext(context);
+    if (otelContext == null) {
+      return null;
+    }
+    TraceState traceState = otelContext.getTraceState();
+    if (traceState.isEmpty()) {
+      return null;
+    }
+    StringBuilder serialized = new StringBuilder();
+    traceState.forEach((key, value) -> {
+      if (serialized.length() > 0) {
+        serialized.append(',');
+      }
+      serialized.append(key).append('=').append(value);
+    });
+    String value = serialized.toString();
+    return value.isBlank() || value.length() > 512 ? null : value;
   }
 
   private String currentCorrelationId() {

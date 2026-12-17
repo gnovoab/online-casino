@@ -8,6 +8,10 @@ import static org.mockito.Mockito.when;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.TraceContext;
 import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.otel.bridge.OtelTraceContext;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -113,11 +117,50 @@ class OutboxHeadersAndTraceTest {
     when(span.context()).thenReturn(context);
     when(context.traceId()).thenReturn("4BF92F3577B34DA6A3CE929D0E0E4736");
     when(context.spanId()).thenReturn("00F067AA0BA902B7");
+    when(context.sampled()).thenReturn(Boolean.TRUE);
 
     OutboxHeaders headers = new TraceHeadersFactory(tracer).currentHeaders();
 
     assertThat(headers.traceparent())
         .isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    assertThat(headers.tracestate()).isNull();
+  }
+
+  @Test
+  @DisplayName(
+      "TraceHeadersFactory propagates tracestate and derives traceparent flags from sampling")
+  void traceHeadersFactoryPropagatesTracestateAndSamplingFlags() {
+    SpanContext sampled =
+        SpanContext.create(
+            "4bf92f3577b34da6a3ce929d0e0e4736",
+            "00f067aa0ba902b7",
+            TraceFlags.getSampled(),
+            TraceState.builder().put("gnovoab", "engine").build());
+    OutboxHeaders withState = headersFor(OtelTraceContext.fromOtel(sampled));
+
+    assertThat(withState.traceparent())
+        .isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    assertThat(withState.tracestate()).isEqualTo("gnovoab=engine");
+
+    SpanContext unsampled =
+        SpanContext.create(
+            "4bf92f3577b34da6a3ce929d0e0e4736",
+            "00f067aa0ba902b7",
+            TraceFlags.getDefault(),
+            TraceState.getDefault());
+    OutboxHeaders unsampledHeaders = headersFor(OtelTraceContext.fromOtel(unsampled));
+
+    assertThat(unsampledHeaders.traceparent())
+        .isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00");
+    assertThat(unsampledHeaders.tracestate()).isNull();
+  }
+
+  private static OutboxHeaders headersFor(TraceContext context) {
+    Tracer tracer = mock(Tracer.class);
+    Span span = mock(Span.class);
+    when(tracer.currentSpan()).thenReturn(span);
+    when(span.context()).thenReturn(context);
+    return new TraceHeadersFactory(tracer).currentHeaders();
   }
 
   @Test
