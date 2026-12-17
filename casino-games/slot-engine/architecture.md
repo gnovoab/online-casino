@@ -150,9 +150,9 @@ slice must publish events to parties other than `casino`.
 | Dependency | Slow | Down | Stale/error |
 | --- | --- | --- | --- |
 | `casino` JWKS (`GET /.well-known/jwks.json`) | Serve from cache within `max-age` | No cached key → fail closed `503`; cached key → keep verifying (§7) | Unknown `kid` → ≤1 refresh/30s, then `401` |
-| `casino` `POST .../wagers` (`wallet-wager`) | Bounded retries (3s read); ambiguous timeout or exhausted `502`/`504` or unverified proxy `503`/`429`, or a sticky `possiblyCommitted` flag from any earlier ambiguous attempt → `WAGER_UNKNOWN`, never blind `FAILED` | Verified casino RFC 7807 pre-commit reject / connect-refused / circuit-open-before-send → `FAILED` + `503` (never spin) **only when every attempt in the retry chain was verified pre-commit or never sent** | `429` → honor `Retry-After`; `4xx` business → no breaker trip (§9) |
+| `casino` `POST .../wagers` (`wallet-wager`) | Bounded retries (3s read); ambiguous timeout or exhausted `502`/`504` or unverified proxy `503`/`429`, or a sticky `possiblyCommitted` flag from any earlier ambiguous attempt → `WAGER_UNKNOWN`, never blind `FAILED` | Verified casino RFC 7807 pre-commit reject / connect-refused / circuit-open-before-send → `FAILED` + terminal non-leaking `503 WAGER_NOT_COMMITTED` (or persisted `403 SELF_EXCLUDED`/`422 INSUFFICIENT_FUNDS`; never spin) **only when every attempt in the retry chain was verified pre-commit or never sent** | `429` → honor `Retry-After`; `4xx` business → no breaker trip (§9) |
 | `casino` `POST .../payouts` (`wallet-payout`) | Keep `PAYOUT_PENDING`, return committed outcome `200`, sweeper settles async | Same degraded-async path; 1h WARN, 20h halt → `RECONCILIATION_REQUIRED` | Non-retryable `422`/`409` → halt retries → `RECONCILIATION_REQUIRED` + ERROR |
-| `casino` `GET .../ledger-entries` (`wallet-lookup`) | Keep `WAGER_UNKNOWN`, backoff-retry | Keep `WAGER_UNKNOWN`, backoff-retry (never re-POST `WAGER`) | `404` → `FAILED` with `WAGER_NOT_COMMITTED`/503 replay (stale-`INITIATED` only after confirmation window); `200` → resolve/settle; also recovers stale `INITIATED` (§9, §10) |
+| `casino` `GET .../ledger-entries` (`wallet-lookup`) | Keep `WAGER_UNKNOWN`, backoff-retry | Keep `WAGER_UNKNOWN`, backoff-retry (never re-POST `WAGER`) | `404` → `FAILED` with terminal non-leaking `503 WAGER_NOT_COMMITTED` replay (stale-`INITIATED` only after confirmation window); `200` → resolve/settle; also recovers stale `INITIATED` (§9, §10) |
 | `slot_engine` PostgreSQL | Pool pressure → fail fast `503` (no HTTP started, no round half-committed beyond `INITIATED` if already persisted) | Service unavailable; no wager/payout calls issued without persisted intent; an abandoned `INITIATED` row is recovered by the sweeper after its in-flight grace expires (§10) | `CHECK`/unique violations are the correctness backstop (§5) |
 
 ## 5. Data Architecture — dedicated `slot_engine` PostgreSQL & `game_rounds`
@@ -196,7 +196,7 @@ fail closed, never rounded).
 | `steps` | `JSONB` | yes | `NULL` until RNG commit; then a JSON array of step objects (§11.4); `CHECK (steps IS NULL OR jsonb_typeof(steps) = 'array')` |
 | `balance_after_wager_minor` | `BIGINT` | yes | Casino `balanceAfter` of the confirmed `WAGER`, minor units; `NULL` until wager confirmed |
 | `balance_after_payout_minor` | `BIGINT` | yes | Casino `balanceAfter` of `PAYOUT`; zero-win `SETTLED` ⇒ equals `balance_after_wager_minor`; else `NULL` while unsettled — never computed locally |
-| `failure_code` / `failure_http_status` | `VARCHAR(64)` / `INTEGER` | yes | Persisted failure replay payload for `FAILED` rounds (§8.2 case 4). Pre-commit wallet rejections store the verified casino `errorCode`/HTTP status; reconciliation-derived `FAILED` (ledger lookup `404`, including the post-confirmation stale-`INITIATED` path) stores the **synthetic payload** `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` (replayed as RFC 7807 `503 SERVICE_UNAVAILABLE`; see §8.2 case 4, §9.1, §10) |
+| `failure_code` / `failure_http_status` | `VARCHAR(64)` / `INTEGER` | yes | Persisted failure replay payload for `FAILED` rounds (§8.2 case 4). Pre-commit wallet rejections store the verified casino `errorCode`/HTTP status; reconciliation-derived `FAILED` (ledger lookup `404`, including the post-confirmation stale-`INITIATED` path) stores the **synthetic payload** `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503`. All persisted `FAILED` rounds replay per §8.2 case 4: `403 SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or — for every other `FAILED` row, including this synthetic payload — the terminal static RFC 7807 `503 WAGER_NOT_COMMITTED` outcome (zero debit); `503 SERVICE_UNAVAILABLE` is reserved for transient/fail-closed unavailability with no terminal round outcome (see §8.2 case 4, §9.1, §10) |
 | `attempt_count` | `INTEGER NOT NULL DEFAULT 0` | no | Sweeper evaluation attempts (observability/backoff input) |
 | `next_retry_at` | `TIMESTAMPTZ` | yes (status-checked) | Sweeper due time (injected `Clock`). **Always initialized atomically on entry into `WAGER_UNKNOWN` (`:now + 30s`) and `PAYOUT_PENDING` (`:now + :leaseGrace`, matching its creator lease); `NOT NULL` for those two statuses and `NULL` for all others** (SQL `NULL <= :now` is false, so the status `CHECK` prevents an unclaimable row — H3, CR-1). Failed sweeps reschedule `:now + backoff(attempt_count)` (starting `30s`); terminal writes clear it to `NULL`; the claim predicate also tolerates `NULL` as defense-in-depth (§10) |
 | `locked_until` | `TIMESTAMPTZ` | yes | Lease / in-flight grace expiry (§10); `NULL` when unleased. All three lease columns are set and cleared together (CHECK below) |
@@ -372,7 +372,7 @@ stale-`INITIATED` lookup `404` therefore first moves to `WAGER_UNKNOWN` with a
   | 1 | exists ∧ `request_hash` mismatch | `409 IDEMPOTENCY_KEY_CONFLICT`; no spin/debit/state change |
   | 2 | exists ∧ hash match ∧ `SETTLED`/`PAYOUT_PENDING` | `200` persisted round verbatim (no re-spin, no `WAGER`) |
   | 3 | exists ∧ hash match ∧ `INITIATED`/`WAGER_UNKNOWN` | in-flight same-key replay with `roundId` + `Retry-After`, no second round — HTTP status **open, TENSION T-1** |
-  | 4 | exists ∧ hash match ∧ `FAILED` | replay persisted `failure_code`/`failure_http_status`; for reconciliation-derived `FAILED` (`failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503`) return the fixed RFC 7807 `503 SERVICE_UNAVAILABLE` replay (no debit occurred, no re-execution/RNG/re-WAGER under the same key). Never silently re-execute under the same key |
+  | 4 | exists ∧ hash match ∧ `FAILED` | replay the persisted client-facing failure (no re-execution/RNG/re-WAGER under the same key): `403 SELF_EXCLUDED` for a persisted `SELF_EXCLUDED` failure, `422 INSUFFICIENT_FUNDS` for a persisted `INSUFFICIENT_FUNDS` failure, and the fixed terminal non-leaking RFC 7807 `503 WAGER_NOT_COMMITTED` for every other persisted `FAILED` row (verified contract/config faults, exhausted casino `429`/`503`, connect-refused/circuit-open before send, and reconciliation-derived synthetic `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503`); never expose raw upstream `errorCode`/status; never silently re-execute under the same key. A fresh request whose `WAGER` saga concludes by persisting `FAILED` returns the same client-facing outcome. `503 SERVICE_UNAVAILABLE` is only transient/fail-closed unavailability with no terminal round outcome |
   | 5 | exists ∧ hash match ∧ `RECONCILIATION_REQUIRED` | return persisted round; no re-debit/re-roll |
   | 6 | not exists ∧ another round in `{INITIATED, WAGER_UNKNOWN, PAYOUT_PENDING}` | `409 ACTIVE_ROUND_IN_PROGRESS`; nothing created |
   | 7 | not exists ∧ none active | insert `INITIATED`, proceed to `WAGER` |
@@ -563,7 +563,8 @@ already resolved, so the handler re-reads and returns persisted state instead of
   `total_bet_minor` and `gameId`; mismatch → `RECONCILIATION_REQUIRED` + ERROR, never RNG — §9);
   `404 LEDGER_ENTRY_NOT_FOUND` on a `WAGER_UNKNOWN` whose sender is already fenced → `FAILED`
   (zero debit ever happened, lock released), persisting the synthetic failure payload
-  `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` (replayed per §8.2 case 4);
+  `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` (replayed as terminal
+  non-leaking RFC 7807 `503 WAGER_NOT_COMMITTED` per §8.2 case 4);
   a transient failure → stay `WAGER_UNKNOWN`, backoff (guarded TX-B sets
   `next_retry_at = :now + backoff(attempt_count)`, starting at `30s` — CR-1). The exact same
   read-only lookup resolves a stale `INITIATED` row claimed after its sync grace expires (§10);
@@ -578,7 +579,7 @@ already resolved, so the handler re-reads and returns persisted state instead of
   attempt 2 receives a verified `429`/`503` or connect-refused → round becomes `WAGER_UNKNOWN`,
   reconciler lookup `200` resolves via single-commit RNG, never `FAILED`; (ii) stale-`INITIATED`
   lookup `404` moves to `WAGER_UNKNOWN`, confirmation `404` after the window transitions to
-  `FAILED` with `WAGER_NOT_COMMITTED`/`503`; (iii) resumed handler after lease loss sends no
+  `FAILED` with terminal non-leaking `503 WAGER_NOT_COMMITTED`; (iii) resumed handler after lease loss sends no
   `WAGER` (§10, §16).
 - **Contrast (deliberate asymmetry):** `PAYOUT` retries *do* re-POST — safe because the prior
   `WAGER` must exist in casino, casino enforces at-most-one `PAYOUT` per
@@ -643,14 +644,26 @@ applies the sticky-rule row explicitly.
 | `200` | proceed to single-commit RNG | per §8.3 |
 | verified `403 SELF_EXCLUDED` | `FAILED` (store failure) — only if `possiblyCommitted == false` | propagate `403 SELF_EXCLUDED` (SPA session teardown) |
 | verified `422 INSUFFICIENT_FUNDS` | `FAILED` — only if `possiblyCommitted == false` | propagate `422 INSUFFICIENT_FUNDS` |
-| verified `400 VALIDATION_ERROR`, `409 IDEMPOTENCY_KEY_CONFLICT`/`EXTERNAL_REFERENCE_CONFLICT`, `413 PAYLOAD_TOO_LARGE` | `FAILED` + ERROR alert (contract/config fault — deterministic keys make this unreachable unless a bug); only if `possiblyCommitted == false` | `503 SERVICE_UNAVAILABLE` (non-leaking) |
-| verified `401 UNAUTHORIZED`, `403 GAME_ACCESS_DENIED`, `404 PLAYER_NOT_FOUND` | `FAILED` + ERROR alert (our Service-JWT/`allowedGameIds` config fault); only if `possiblyCommitted == false` | `503 SERVICE_UNAVAILABLE` (non-leaking) |
-| verified `429 RATE_LIMIT_EXCEEDED` exhausted after honoring `Retry-After` | `FAILED` (pre-DB rate-limit rejection in casino processing order — provably not debited) **only when every attempt was verified pre-commit or never sent**; otherwise sticky row below | `503` + `Retry-After` |
-| verified `503 SERVICE_UNAVAILABLE` exhausted after retries (casino rolled back: `55P03`/`40P01`/bulkhead/DB — zero debit) | `FAILED` **only when every attempt was verified pre-commit or never sent**; otherwise sticky row below | `503 SERVICE_UNAVAILABLE` |
-| connect refused / circuit-open before any request bytes sent | `FAILED` (never sent ⇒ not debited) **only when every earlier attempt was also verified pre-commit or never sent**; otherwise sticky row below | `503 SERVICE_UNAVAILABLE` |
+| verified `400 VALIDATION_ERROR`, `409 IDEMPOTENCY_KEY_CONFLICT`/`EXTERNAL_REFERENCE_CONFLICT`, `413 PAYLOAD_TOO_LARGE` | `FAILED` + ERROR alert (contract/config fault — deterministic keys make this unreachable unless a bug); only if `possiblyCommitted == false` | terminal non-leaking `503 WAGER_NOT_COMMITTED` |
+| verified `401 UNAUTHORIZED`, `403 GAME_ACCESS_DENIED`, `404 PLAYER_NOT_FOUND` | `FAILED` + ERROR alert (our Service-JWT/`allowedGameIds` config fault); only if `possiblyCommitted == false` | terminal non-leaking `503 WAGER_NOT_COMMITTED` |
+| verified `429 RATE_LIMIT_EXCEEDED` exhausted after honoring `Retry-After` | `FAILED` (pre-DB rate-limit rejection in casino processing order — provably not debited) **only when every attempt was verified pre-commit or never sent**; otherwise sticky row below | terminal non-leaking `503 WAGER_NOT_COMMITTED` |
+| verified `503 SERVICE_UNAVAILABLE` exhausted after retries (casino rolled back: `55P03`/`40P01`/bulkhead/DB — zero debit) | `FAILED` **only when every attempt was verified pre-commit or never sent**; otherwise sticky row below | terminal non-leaking `503 WAGER_NOT_COMMITTED` |
+| connect refused / circuit-open before any request bytes sent | `FAILED` (never sent ⇒ not debited) **only when every earlier attempt was also verified pre-commit or never sent**; otherwise sticky row below | terminal non-leaking `503 WAGER_NOT_COMMITTED` |
 | **sticky: `possiblyCommitted == true` at exhaustion, regardless of the final attempt's result (including verified `429`/`503` or connect-refused)** | `WAGER_UNKNOWN` (§ADR-SL-06; `next_retry_at = now+30s`), read-only reconcile via `wallet-lookup` | unresolved response incl. `roundId` (status open — TENSION T-1) |
 | retries-exhausted `502`/`504`; `503`/`429` without recognized casino RFC 7807 `errorCode` (proxy/gateway-generated); unparseable or unknown error body | `WAGER_UNKNOWN` (§ADR-SL-06; `next_retry_at = now+30s`), read-only reconcile via `wallet-lookup` | unresolved response incl. `roundId` (status open — TENSION T-1) |
 | read timeout / mid-response reset after retries | `WAGER_UNKNOWN` (§ADR-SL-06; `next_retry_at = now+30s`) | unresolved response incl. `roundId` (status open — TENSION T-1) |
+
+**Persisted `FAILED` replay and terminal marker:** for a round persisted as `FAILED` (only when
+every attempt was verified pre-commit or never sent), the client-facing outcome is `403
+SELF_EXCLUDED` for verified `SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS` for verified
+`INSUFFICIENT_FUNDS`, and the terminal, non-leaking RFC 7807 `503 WAGER_NOT_COMMITTED` for every
+other row above (contract/config faults, exhausted `429`/`503`, connect-refused/circuit-open before
+send, and reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503) — both on the fresh request
+that persists `FAILED` and on same-key replay; raw upstream `errorCode`/HTTP status is never
+exposed. `503 SERVICE_UNAVAILABLE` is reserved for transient/fail-closed unavailability with no
+terminal round outcome (e.g., JWKS unreachable with no cached key, or slot-engine
+DB/infrastructure unavailable before a round outcome is persisted); the client may safely retry
+the same `Idempotency-Key`.
 
 **Deterministic test required (WI-SE-009):** attempt 1 times out after casino committed `WAGER`
 (response lost), attempt 2 receives a verified `429`/`503` (or connect-refused) → the round
@@ -681,7 +694,7 @@ win outcome).
 | --- | --- |
 | `200` ∧ amount = `total_bet_minor`/100 ∧ gameId matches | single-commit RNG (§ADR-SL-05) → `SETTLED`/`PAYOUT_PENDING` (from `WAGER_UNKNOWN` or stale `INITIATED`) |
 | `200` amount/game mismatch | `RECONCILIATION_REQUIRED` + ERROR (never RNG on mismatched money) |
-| `404 LEDGER_ENTRY_NOT_FOUND` for a `WAGER_UNKNOWN` whose sender is already fenced (normal sync-exhausted `WAGER_UNKNOWN`, or a stale-`INITIATED`-origin `WAGER_UNKNOWN` observed at/after its confirmation window) | guarded `FAILED` with **synthetic failure payload** `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` (zero late debit; §8.2 case 4 replay) |
+| `404 LEDGER_ENTRY_NOT_FOUND` for a `WAGER_UNKNOWN` whose sender is already fenced (normal sync-exhausted `WAGER_UNKNOWN`, or a stale-`INITIATED`-origin `WAGER_UNKNOWN` observed at/after its confirmation window) | guarded `FAILED` with **synthetic failure payload** `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` (zero late debit; replayed as terminal non-leaking RFC 7807 `503 WAGER_NOT_COMMITTED` per §8.2 case 4) |
 | `404 LEDGER_ENTRY_NOT_FOUND` on a stale-`INITIATED` claim (before confirmation) | guarded `WAGER_UNKNOWN` with `next_retry_at = :now + :wagerConfirmationWindow` (sender lease revoked at claim; confirmation `404` after window → guarded `FAILED` + synthetic payload; `200` before confirmation settles normally) |
 | `404 PLAYER_NOT_FOUND`, `401`, `403 GAME_ACCESS_DENIED` | **open mapping — TENSION T-4** (interim safe posture: stay `WAGER_UNKNOWN` / move stale `INITIATED` to `WAGER_UNKNOWN`, ERROR alert, no RNG, no re-POST; resolves at 20h halt) |
 | transient `5xx`/`429`/timeout | stay `WAGER_UNKNOWN`, or stale `INITIATED` → guarded `WAGER_UNKNOWN`, `next_retry_at = :now + backoff(attempt_count)` (starts at `30s`; §10) |
@@ -797,7 +810,8 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
   resuming after grace expiry cannot send a late `WAGER`/debit. A stale-`INITIATED` lookup `404`
   therefore moves to guarded `WAGER_UNKNOWN` with `next_retry_at = :now +
   :wagerConfirmationWindow`; only a confirmation `404` at/after that due time (sender fenced,
-  revocation window elapsed) transitions to `FAILED` (synthetic `WAGER_NOT_COMMITTED`/503). A
+  revocation window elapsed) transitions to `FAILED` (synthetic `WAGER_NOT_COMMITTED`/503,
+  replayed as terminal non-leaking RFC 7807 `503 WAGER_NOT_COMMITTED` per §8.2 case 4). A
   normal `WAGER_UNKNOWN` `404` (sender already exhausted/fenced) transitions directly to `FAILED`
   with the same synthetic payload. Single-commit creating `PAYOUT_PENDING` sets the creator's
   lease (`lease_owner = :handlerId`, `lease_token = :syncToken`, `locked_until = next_retry_at =
@@ -869,7 +883,7 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
   `:wagerConfirmationWindow` a confirmation lookup `404` → guarded `FAILED` with
   `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503`, lock released, no debit);
   (a2) same-key replay of that lookup-404 `FAILED` round returns the persisted fixed RFC 7807
-  `503 SERVICE_UNAVAILABLE` replay without re-WAGER/RNG/debit (§8.2 case 4); (b) crash after the
+  `503 WAGER_NOT_COMMITTED` replay without re-WAGER/RNG/debit (§8.2 case 4); (b) crash after the
   `INITIATED` commit **after** casino committed `WAGER` `200` (stale claim → lookup `200` →
   single-commit RNG once with entry `balanceAfter`, no duplicate `POST wagers`); (c) sync-vs-sweeper
   race on a `PAYOUT_PENDING` row created by single-commit (sweeper skips while sync lease is live;
@@ -1149,7 +1163,9 @@ CONC-RND-1…8. The money/lock invariants every failure path must preserve:
    so the sweeper due-scan (`next_retry_at <= :now`, deterministic `(next_retry_at, id)` order)
    always sees synchronously created rows and failed sweeps reschedule them via backoff; every
    `INITIATED` row is DB-enforced to carry its in-flight marker and Arm-2 claim is NULL-safe (L4);
-   reconciliation-derived `FAILED` carries `WAGER_NOT_COMMITTED`/503 for §8.2 case 4 replay; and
+   every persisted `FAILED` round replays its persisted client-facing outcome (`403 SELF_EXCLUDED`,
+   `422 INSUFFICIENT_FUNDS`, or terminal non-leaking `503 WAGER_NOT_COMMITTED`, including
+   reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503) per §8.2 case 4; and
    every transition/finish write is guarded by expected `status` plus the row's per-acquisition
    `lease_token` fence (M1, CR-2) — `lease_owner` is diagnostics only, so even a same-replica
    re-claim after lease expiry fences the stale worker.
@@ -1223,9 +1239,11 @@ iteration-2 follow-ups — no longer open findings):**
   See §4, §9.1, ADR-SL-06, ADR-SL-07, §14.
 - **Reconciliation-derived `FAILED` replay payload:** lookup `404` (including confirmation path)
   now stores synthetic `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` in the
-  guarded SQL update; §8.2 case 4 defines same-key replay as the fixed RFC 7807
-  `503 SERVICE_UNAVAILABLE` outcome with zero re-execution/debit, and a replay test is required.
-  See §5, §8.2, §9.1, §10, §16.
+  guarded SQL update; §8.2 case 4 defines same-key replay (and every other persisted `FAILED`
+  round) as `403 SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or the fixed terminal non-leaking RFC
+  7807 `503 WAGER_NOT_COMMITTED` outcome with zero re-execution/debit, and a replay test is
+  required. `503 SERVICE_UNAVAILABLE` remains transient/fail-closed unavailability with no
+  terminal round outcome. See §5, §8.2, §9.1, §10, §16.
 - **L4 `INITIATED` in-flight marker DB backstop & NULL-safe Arm-2 claim:** §5 DDL adds
   `CHECK (status <> 'INITIATED' OR (locked_until IS NOT NULL AND lease_owner IS NOT NULL AND
   lease_token IS NOT NULL))`; §10 Arm-2 claim uses `(locked_until IS NULL OR locked_until <= :now)`
@@ -1299,7 +1317,8 @@ choice (no spin, no RNG, no debit/credit, no fabricated balance) pending an owne
 - **T-6 Effective wallet ceilings are configuration, not discovery.** §11.5 gate 5 needs casino's
   effective per-service caps; no endpoint exposes them, so slot-engine config must mirror ADR-006
   globals (10,000.00 / 1,000,000.00) and any tighter per-service values by deployment contract.
-  *Risk:* drift surfaces only as casino `400`s at wager time (§9.1 handles as `FAILED`+`503`+alert).
+  *Risk:* drift surfaces only as casino `400`s at wager time (§9.1 handles as `FAILED` + terminal
+  `503 WAGER_NOT_COMMITTED` + alert).
   *Owner:* deployment checklist in WI-SE-006/009; consider failing startup when mirrors absent.
 - **T-7 Status-blind reads for `SELF_EXCLUDED` players.** Stateless verification (§2 boundary 4)
   means a self-excluded player's unexpired JWT still authorizes `/config` and round reads until

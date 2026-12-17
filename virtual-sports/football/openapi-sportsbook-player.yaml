@@ -1,0 +1,1559 @@
+openapi: 3.1.0
+info:
+  title: Virtual Football Sportsbook — Player API (Slice 1)
+  version: 1.0.0
+  description: |
+    Player-facing REST contract for the `virtual-sports/football` Sportsbook
+    (`REQ-FB-016`–`REQ-FB-020`, `REQ-FB-030`; architecture §6, §11.1). Covers
+    fixtures/pre-match odds browsing with honest availability, single-bet
+    placement with client idempotency, and honest bet status/history views for
+    a logged-in `ACTIVE` player launched from the `casino` Lobby. Strictly
+    play-money `PLAY` credits (`REQ-FB-003`) — no real-money rails or payment
+    endpoints exist.
+
+    ## Authentication & Trust Boundary (`REQ-FB-016`, `REQ-FB-026`)
+    - All endpoints require a `casino` player RS256 JWT in
+      `Authorization: Bearer <player-jwt>` (`aud=casino-api`). The Sportsbook
+      verifies it locally against `casino`'s cached
+      `GET /.well-known/jwks.json` (respecting `max-age=300`/`ETag`/`304`, with
+      bounded unknown-`kid` refresh at most once per 30s per replica). Required
+      `alg=RS256`, non-blank `kid`, single-string `aud=casino-api`, configured
+      valid issuer, `exp`/`nbf` checked via injected `Clock`, valid UUID `sub`,
+      no `crit`, bounded token size; failures are fail-closed `401 UNAUTHORIZED`.
+      When no valid cached key exists and JWKS is unavailable, fail closed
+      `503 SERVICE_UNAVAILABLE`.
+    - `playerId` is taken **only** from the verified JWT `sub`; client-supplied
+      player identifiers are never trusted. Player JWTs are never forwarded to
+      `casino` `/v1/internal/wallets/**` (the Sportsbook uses its own per-service
+      RS256 Service JWT `iss=sub=virtual-football`, `aud=casino-wallet-internal`,
+      `gameId="virtual-football"`).
+    - Guests/unauthenticated callers are blocked (`401 UNAUTHORIZED`) and never
+      reach betslip/wager actions. Self-excluded players are blocked fail-closed
+      at new wagers via `casino`'s authoritative `403 SELF_EXCLUDED` (recorded as
+      `FAILED` bet, no `OPEN` bet ever created).
+    - Player read endpoints are deny-by-default; bet reads are ownership-scoped
+      to JWT `sub`, and non-owned/missing bets collapse to the same leak-free
+      `404 BET_NOT_FOUND`. No PII, passwords, player/Service JWTs, or raw
+      Authorization/Cookie headers are logged, traced, or returned in errors or
+      metrics.
+
+    ## Slice 1 Bet Placement, Idempotency & Honest States
+    - `POST /v1/bets` accepts a **single** bet only (`seriesId`, `marketId`,
+      `selectionCode`, `stake`, `expectedOdds`, `oddsVersion`) with a required
+      client `Idempotency-Key` header (`^[\x21-\x7E]{8,128}$`). Multi-selection
+      accumulators/combos are out of scope for v1 (`REQ-FB-109`) and rejected.
+    - Pre-HTTP local check (short TX, no wallet HTTP) evaluates the fail-closed
+      market-state precedence lattice (`REQ-FB-025`, `A1`): competition control
+      `ACTIVE` (trivial in Slice 1), match not quarantined, selection `OPEN` with
+      no `selection_results` row, `clock.instant() <= validUntil` inclusive, and
+      `expectedOdds`/`oddsVersion` matching the current offered snapshot (exact
+      `BigDecimal.compareTo`). Failures return `4xx` with no `PENDING_WAGER`
+      row and no wallet call.
+    - On success, the bet transitions two-phase: local `PENDING_WAGER` record →
+      `casino` `POST /wagers` outside any DB transaction (`Idempotency-Key:
+      wager:{betId}`) → short finalize barrier re-verifying `OPEN`/no result/
+      fresh `validUntil`. The placement response confirms `OPEN` (`201 Created`)
+      only on a valid finalize. A wallet debit whose market closed/suspended/
+      expired/quarantined mid-flight becomes `REJECTED_REFUND_PENDING`
+      (`202 Accepted` with honest body status — stake returning via ADR-007
+      `POST /refunds`, `reason=REJECTED_WAGER`, never a past-posted `OPEN` bet
+      or a win). An ambiguous wallet outcome becomes `WAGER_UNKNOWN`
+      (`202 Accepted`, reconciled asynchronously only via read-only
+      `GET /ledger-entries`, never by re-POSTing `/wagers`); an unconfirmed
+      balance is never displayed as settled.
+    - `POST /v1/bets` outcome status-code mapping (single `BetResponse` schema
+      for `200`/`201`/`202`; UI must branch on `status`, never assume 2xx means
+      accepted):
+      - `201 Created` — new bet finalized to `OPEN` (only confirmation).
+      - `202 Accepted` — new bet durably persisted but not confirmed `OPEN`:
+        possible statuses `PENDING_WAGER`, `WAGER_UNKNOWN`,
+        `REJECTED_REFUND_PENDING`, `RECONCILIATION_REQUIRED`; body reports the
+        honest state (refund-pending is never shown as accepted/win).
+      - `200 OK` — idempotent replay of an existing non-`FAILED` bet with the
+        same `Idempotency-Key` + canonical payload; returns the current
+        persisted `BetResponse` state with zero second wallet call/row.
+      - `4xx`/`503` `ProblemDetail` — pre-check rejection (no bet created), or
+        `FAILED` terminal wallet outcome (`403 SELF_EXCLUDED`,
+        `422 INSUFFICIENT_FUNDS`, `422 WAGER_REJECTED`, `503
+        SERVICE_UNAVAILABLE`) persisted with `failureCode`/`failureHttpStatus`;
+        same-key replay of a `FAILED` bet returns the persisted failure
+        HTTP status/error code. Same key + different payload always returns
+        `409 IDEMPOTENCY_KEY_CONFLICT`.
+    - Honest `BetStatus` enum covers all architecture states:
+      `PENDING_WAGER`, `WAGER_UNKNOWN`, `OPEN`, `FAILED`,
+      `REJECTED_REFUND_PENDING`, `REJECTED_REFUNDED`,
+      `SETTLED_WIN_PAYOUT_PENDING`, `SETTLED_WON`, `SETTLED_LOST`,
+      `SETTLED_VOID_REFUND_PENDING`, `SETTLED_VOID`,
+      `RECONCILIATION_REQUIRED`. `WON` settles via ADR-006 `PAYOUT`; `LOST`
+      makes zero `casino` calls; `VOID`/rejected-wager settles via ADR-007
+      `REFUND`. Refunds are honestly surfaced as pending until completed.
+
+    ## Scope Boundaries, Rate Limiting & Error Model
+    - **No backoffice API in Slice 1:** backoffice control-plane, quarantine
+      replay HTTP endpoints, operator RBAC/audit, and kill switches are
+      explicitly deferred to Slice 2 (`REQ-FB-103`, `OD-5`, `A4`). Slice 1
+      quarantine replay is the documented ops runbook procedure; this spec
+      defines no backoffice endpoint and no control/replay operation.
+    - Play-money only (`PLAY`); no real-money rails, payment options, currency
+      conversion, or cashout (Slice 3 `REQ-FB-105`) endpoints are defined.
+    - Rate limits: public placement is rate-limited per verified player `sub`
+      before persistence, and player read endpoints are rate-limited per
+      verified `sub`; all rate-limited responses emit `RateLimit-Limit`,
+      `RateLimit-Remaining`, `RateLimit-Reset` and `429 RATE_LIMIT_EXCEEDED`
+      with `Retry-After`. Numeric defaults are configurable and tracked as
+      open tuning `OQ-FB-01` (provisional Slice 1 defaults: placement
+      `30 req/min` per player, reads `120 req/min` per player; finalized in
+      `#128` config — not a hidden requirement AC).
+    - All errors use RFC 7807 `application/problem+json` (`ProblemDetail`) with
+      stable `errorCode` enum, static leak-free messages (never echo values,
+      tokens, SQL, or Java types), and `Cache-Control: no-store`. Responses
+      carry `Cache-Control: no-store`, `X-Correlation-Id` (validated
+      `^[A-Za-z0-9._-]{1,128}$`; invalid/missing replaced with generated UUID),
+      and W3C Trace Context is propagated to `casino`/Engine calls without ever
+      logging baggage/JWT/PII.
+    - Additive-only within `/v1`: optional response fields and additive error
+      codes may be added without breaking clients; removing/renaming fields,
+      changing types/encoding, or changing state semantics requires a new
+      version. Odds are string-encoded `BigDecimal` decimals (never JSON
+      floats) matching the Kafka feed and Engine Snapshot contracts (`#127`
+      decision; `OQ-FB-06`).
+  x-slice-1-scope: Player fixtures/odds read, singles placement, bet status/history with honest states; no backoffice/control/replay/cashout endpoints
+  x-backoffice-api: Deferred to Slice 2 (REQ-FB-103, OD-5) — not defined in this contract
+servers:
+  - url: http://localhost:8082
+    description: Local development Sportsbook Player API server (configurable; Lobby-launched same-site)
+security:
+  - playerBearerAuth: []
+
+tags:
+  - name: Matches
+    description: Authenticated player fixtures and pre-match odds read (honest fresh/suspended/expired/closed availability).
+  - name: Bets
+    description: Authenticated player single-bet placement, idempotent replay, and honest bet status/history.
+
+paths:
+  /v1/matches:
+    get:
+      tags: [Matches]
+      operationId: listMatches
+      summary: List Slice 1 matches with current pre-match markets and honest odds availability
+      description: |
+        Returns the Sportsbook's locally maintained Slice 1 fixtures and
+        pre-match markets for the authenticated player, ordered by `kickoffAt`
+        then `seriesId` (deterministic stable pagination). Reads the local read
+        model only; it never calls `casino` or the Engine per request. Odds
+        freshness is computed from event-time `validUntil` via the injected
+        `Clock` (`clock.instant() <= validUntil` fresh), never receive-time;
+        missing market/selection state is never treated as open by default.
+        Each market/selection exposes an effective player-facing availability
+        status (`OPEN`, `SUSPENDED`, `EXPIRED`, `CLOSED`) derived from the
+        fail-closed precedence lattice (quarantined > RESULT closed > odds
+        suspended > TTL expired > active OPEN fresh odds). Expired markets are
+        shown suspended/unavailable, never as bettable open (`REQ-FB-030`).
+      security:
+        - playerBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Paginated fixture/market/odds list with honest availability (player-authenticated)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchListResponse'
+              examples:
+                fixturesWithFreshAndExpiredMarkets:
+                  summary: One match with fresh OPEN 1X2 market and an expired market
+                  value:
+                    generatedAt: '2026-12-17T12:05:30Z'
+                    page: 0
+                    pageSize: 20
+                    totalItems: 1
+                    totalPages: 1
+                    items:
+                      - seriesId: vf-20261217-001
+                        competitionId: virtual-league-s1
+                        competitionName: Virtual Soccer League — Slice 1
+                        homeTeam: Northbridge FC
+                        awayTeam: Riverside Athletic
+                        kickoffAt: '2026-12-17T13:30:00Z'
+                        markets:
+                          - marketId: 1X2
+                            name: Match Result (1X2)
+                            status: OPEN
+                            selections:
+                              - selectionCode: HOME
+                                status: OPEN
+                                odds: '2.10'
+                                oddsVersion: 1
+                                validUntil: '2026-12-17T12:06:00Z'
+                              - selectionCode: DRAW
+                                status: OPEN
+                                odds: '3.40'
+                                oddsVersion: 1
+                                validUntil: '2026-12-17T12:06:00Z'
+                              - selectionCode: AWAY
+                                status: OPEN
+                                odds: '3.25'
+                                oddsVersion: 1
+                                validUntil: '2026-12-17T12:06:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/bets:
+    post:
+      tags: [Bets]
+      operationId: placeSingleBet
+      summary: Place a play-money single bet with client idempotency and honest final state
+      description: |
+        Validates and submits one play-money single bet for the authenticated
+        player (`sub`). Request body is single-selection only (`seriesId`,
+        `marketId`, `selectionCode`, `stake`, `expectedOdds`, `oddsVersion`) and
+        requires `Idempotency-Key` (`^[\x21-\x7E]{8,128}$`). Accumulators,
+        combos, or array/multi-selection payloads are out of scope for v1
+        (`REQ-FB-109`) and rejected `400 VALIDATION_ERROR`.
+
+        **Placement flow (architecture §6.4):**
+        1. Pre-check fail-closed lattice (`OPEN`, no result, not quarantined,
+           fresh `validUntil`, matching `expectedOdds`/`oddsVersion`, stake
+           bounds) in a short local TX; any failure returns `4xx` with no bet
+           row and no wallet call.
+        2. Insert `PENDING_WAGER` + placement lease; call `casino` `/wagers`
+           outside any DB transaction with `wager:{betId}` idempotency key,
+           per-service Service JWT, `gameId="virtual-football"`.
+        3. Finalize barrier (`matches`/`market_selections FOR SHARE`,
+           `bets FOR UPDATE`) re-verifies fresh `OPEN`/no result. Valid →
+           `OPEN` and this endpoint returns `201 Created` (the **only**
+           accepted confirmation). Suspended/closed/expired/quarantined
+           mid-flight → `REJECTED_REFUND_PENDING` + durable ADR-007
+           `REFUND(reason=REJECTED_WAGER)` outbox row; response is `202
+           Accepted` with honest `status` (stake returning, never shown as
+           accepted/win).
+        4. Ambiguous wallet outcome → `WAGER_UNKNOWN` (`202 Accepted`); a
+           background sweeper reconciles only via the read-only `casino`
+           ledger-entries lookup (never re-POST `/wagers`) and routes a late
+           debit after closure/suspension/expiry/finalize window to
+           `REJECTED_REFUND_PENDING` + ADR-007 refund. Explicit terminal wallet
+           rejection (`403 SELF_EXCLUDED`/`422 INSUFFICIENT_FUNDS`/verified
+           non-retryable `4xx`/terminal `503`) persists a `FAILED` bet and
+           returns the mapped error response.
+
+        **Idempotency:** enforced by unique `(playerId, clientIdempotencyKey)`
+        + canonical request hash. Same key + same payload replays the existing
+        bet state with zero second wallet call/row: a non-`FAILED` bet returns
+        `200 OK` with current `BetResponse`; a `FAILED` bet returns the persisted
+        failure HTTP status/error code. Same key + different payload returns
+        `409 IDEMPOTENCY_KEY_CONFLICT`. Concurrent duplicate races re-read the
+        winner row and never create a second bet. Rate-limited per verified
+        `sub` before persistence.
+      security:
+        - playerBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlayerIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaceBetRequest'
+            examples:
+              singleHomeBet:
+                summary: Play-money single bet on HOME at offered odds/version
+                value:
+                  seriesId: vf-20261217-001
+                  marketId: 1X2
+                  selectionCode: HOME
+                  stake: 2.50
+                  expectedOdds: '2.10'
+                  oddsVersion: 1
+      responses:
+        '201':
+          description: New bet finalized to OPEN — the only accepted confirmation (`status = OPEN`)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetResponse'
+              examples:
+                openBetConfirmed:
+                  summary: Bet confirmed OPEN after wallet debit and finalize barrier
+                  value:
+                    betId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                    status: OPEN
+                    currency: PLAY
+                    seriesId: vf-20261217-001
+                    marketId: 1X2
+                    selectionCode: HOME
+                    stake: 2.50
+                    acceptedOdds: '2.10'
+                    oddsVersion: 1
+                    homeTeam: Northbridge FC
+                    awayTeam: Riverside Athletic
+                    kickoffAt: '2026-12-17T13:30:00Z'
+                    createdAt: '2026-12-17T12:05:31Z'
+                    updatedAt: '2026-12-17T12:05:31Z'
+        '200':
+          description: Idempotent replay of an existing non-FAILED bet (same Idempotency-Key + payload) returning current persisted BetResponse state
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetResponse'
+              examples:
+                replayedOpenBet:
+                  summary: Duplicate submission replayed without second wallet call
+                  value:
+                    betId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                    status: OPEN
+                    currency: PLAY
+                    seriesId: vf-20261217-001
+                    marketId: 1X2
+                    selectionCode: HOME
+                    stake: 2.50
+                    acceptedOdds: '2.10'
+                    oddsVersion: 1
+                    homeTeam: Northbridge FC
+                    awayTeam: Riverside Athletic
+                    kickoffAt: '2026-12-17T13:30:00Z'
+                    createdAt: '2026-12-17T12:05:31Z'
+                    updatedAt: '2026-12-17T12:05:31Z'
+        '202':
+          description: |
+            Bet durably persisted but NOT confirmed OPEN (`status` is honestly
+            one of `PENDING_WAGER`, `WAGER_UNKNOWN`, `REJECTED_REFUND_PENDING`,
+            or `RECONCILIATION_REQUIRED`). Callers must render the returned
+            status and never treat this response as an accepted/winning bet.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetResponse'
+              examples:
+                refundPendingAfterFinalizeBarrier:
+                  summary: Debit confirmed but selection closed mid-flight — stake returning via ADR-007 refund
+                  value:
+                    betId: 0193c9e2-2233-7c40-9b55-6c7d8e9f0a12
+                    status: REJECTED_REFUND_PENDING
+                    currency: PLAY
+                    seriesId: vf-20261217-001
+                    marketId: 1X2
+                    selectionCode: HOME
+                    stake: 2.50
+                    acceptedOdds: '2.10'
+                    oddsVersion: 1
+                    homeTeam: Northbridge FC
+                    awayTeam: Riverside Athletic
+                    kickoffAt: '2026-12-17T13:30:00Z'
+                    createdAt: '2026-12-17T13:29:59Z'
+                    updatedAt: '2026-12-17T13:30:00Z'
+                wagerUnknownAmbiguousTimeout:
+                  summary: Ambiguous wallet timeout — reconciliation pending, never assumed debited or accepted
+                  value:
+                    betId: 0193c9e4-3344-7d50-8c66-7d8e9f0a1b23
+                    status: WAGER_UNKNOWN
+                    currency: PLAY
+                    seriesId: vf-20261217-001
+                    marketId: 1X2
+                    selectionCode: HOME
+                    stake: 2.50
+                    acceptedOdds: '2.10'
+                    oddsVersion: 1
+                    homeTeam: Northbridge FC
+                    awayTeam: Riverside Athletic
+                    kickoffAt: '2026-12-17T13:30:00Z'
+                    createdAt: '2026-12-17T13:29:58Z'
+                    updatedAt: '2026-12-17T13:30:02Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '404':
+          $ref: '#/components/responses/BetTargetNotFound'
+        '409':
+          $ref: '#/components/responses/PlacementConflict'
+        '422':
+          $ref: '#/components/responses/PlacementUnprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+    get:
+      tags: [Bets]
+      operationId: listMyBets
+      summary: List the authenticated player's bet history with honest states
+      description: |
+        Returns the authenticated player's bets newest-first (`createdAt` desc,
+        `betId` tie-breaker) bounded by pagination, optionally filtered by
+        `status`. Every item reports its honest persisted state including
+        `FAILED`, `WAGER_UNKNOWN`, refund-pending views
+        (`REJECTED_REFUND_PENDING`, `SETTLED_VOID_REFUND_PENDING`), completed
+        refunds (`REJECTED_REFUNDED`, `SETTLED_VOID`), `OPEN`, payout-pending
+        (`SETTLED_WIN_PAYOUT_PENDING`), settled (`SETTLED_WON`, `SETTLED_LOST`),
+        and `RECONCILIATION_REQUIRED` (`REQ-FB-030`). Ownership is strictly
+        scoped to JWT `sub`; no other player's bets are visible.
+      security:
+        - playerBearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Optional filter to one honest BetStatus value.
+          schema:
+            $ref: '#/components/schemas/BetStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Paginated player bet history (ownership-scoped to JWT sub)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetPageResponse'
+              examples:
+                honestHistory:
+                  summary: Bet history including an OPEN bet and a settled LOST bet
+                  value:
+                    page: 0
+                    pageSize: 20
+                    totalItems: 2
+                    totalPages: 1
+                    items:
+                      - betId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                        status: OPEN
+                        currency: PLAY
+                        seriesId: vf-20261217-001
+                        marketId: 1X2
+                        selectionCode: HOME
+                        stake: 2.50
+                        acceptedOdds: '2.10'
+                        oddsVersion: 1
+                        homeTeam: Northbridge FC
+                        awayTeam: Riverside Athletic
+                        kickoffAt: '2026-12-17T13:30:00Z'
+                        createdAt: '2026-12-17T12:05:31Z'
+                        updatedAt: '2026-12-17T12:05:31Z'
+                      - betId: 0193c9e6-5566-7f70-9a88-9f0a1b2c3d45
+                        status: SETTLED_LOST
+                        currency: PLAY
+                        seriesId: vf-20261216-001
+                        marketId: 1X2
+                        selectionCode: AWAY
+                        stake: 1.00
+                        acceptedOdds: '3.25'
+                        oddsVersion: 2
+                        homeTeam: Eastport United
+                        awayTeam: Lakeside City
+                        kickoffAt: '2026-12-16T13:30:00Z'
+                        createdAt: '2026-12-16T13:00:00Z'
+                        updatedAt: '2026-12-16T15:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/bets/{betId}:
+    get:
+      tags: [Bets]
+      operationId: getMyBet
+      summary: Get one authenticated player's bet with honest state
+      description: |
+        Returns one bet owned by the authenticated player (JWT `sub`), including
+        honest state fields useful while placement is in flight or reconciliation/
+        refund is pending (`PENDING_WAGER`, `WAGER_UNKNOWN`,
+        `REJECTED_REFUND_PENDING`, `SETTLED_VOID_REFUND_PENDING`, etc.).
+        Missing and non-owned `betId`s both collapse to the same leak-free
+        `404 BET_NOT_FOUND` (no existence oracle). Read-only; never triggers
+        wallet movement.
+      security:
+        - playerBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BetId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Ownership-scoped bet with honest persisted state
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetResponse'
+              examples:
+                settledWinPayoutPending:
+                  summary: Winning bet awaiting ADR-006 payout completion
+                  value:
+                    betId: 0193c9e8-6677-7080-8b99-0a1b2c3d4e56
+                    status: SETTLED_WIN_PAYOUT_PENDING
+                    currency: PLAY
+                    seriesId: vf-20261217-001
+                    marketId: 1X2
+                    selectionCode: HOME
+                    stake: 2.50
+                    acceptedOdds: '2.10'
+                    oddsVersion: 1
+                    payoutAmount: 5.25
+                    homeTeam: Northbridge FC
+                    awayTeam: Riverside Athletic
+                    kickoffAt: '2026-12-17T13:30:00Z'
+                    createdAt: '2026-12-17T12:05:31Z'
+                    updatedAt: '2026-12-17T15:00:00Z'
+                failedSelfExcluded:
+                  summary: Bet recorded FAILED after casino rejected new wager with SELF_EXCLUDED
+                  value:
+                    betId: 0193c9ea-7788-7190-9caa-1b2c3d4e5f67
+                    status: FAILED
+                    failureCode: SELF_EXCLUDED
+                    currency: PLAY
+                    seriesId: vf-20261217-001
+                    marketId: 1X2
+                    selectionCode: HOME
+                    stake: 2.50
+                    acceptedOdds: '2.10'
+                    oddsVersion: 1
+                    homeTeam: Northbridge FC
+                    awayTeam: Riverside Athletic
+                    kickoffAt: '2026-12-17T13:30:00Z'
+                    createdAt: '2026-12-17T13:00:00Z'
+                    updatedAt: '2026-12-17T13:00:01Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/BetNotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    playerBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        `casino` player RS256 (`SHA256withRSA`) access JWT
+        (`Authorization: Bearer <player-jwt>`), verified locally by the
+        Sportsbook against cached `casino` `GET /.well-known/jwks.json`
+        (`aud=casino-api`; `REQ-FB-016`). Guests/unauthenticated requests fail
+        closed `401 UNAUTHORIZED`.
+
+        Strict verification requirements:
+        - Reject oversized tokens, `crit`-bearing tokens, missing/non-`RS256`
+          `alg`, malformed headers, missing/unknown `kid` (bounded refresh at
+          most once per 30s per replica against cached JWKS), wrong `typ`,
+          invalid signature, missing/array `aud`, wrong `aud`/issuer, invalid
+          `exp`/`nbf`, or non-UUID `sub`.
+        - Required claims: `aud = "casino-api"` (single JSON string), configured
+          valid issuer, integer `exp`/`nbf` validated via injected `Clock`, valid
+          UUID `sub` (the sole source of `playerId`), valid `iat`; no `crit`
+          header. JWKS is cached respecting `Cache-Control: max-age=300` +
+          `ETag` (`If-None-Match` → `304`); no per-request JWKS fetch. If no valid
+          cached key exists and JWKS is unavailable, fail closed `503
+          SERVICE_UNAVAILABLE` (never trust unknown keys).
+        - Player JWTs are never forwarded to `casino` `/v1/internal/**` or any
+          other service; outbound wallet calls authenticate with the Sportsbook
+          per-service RS256 Service JWT. JWTs/PII are never logged or traced.
+        - Only logged-in players reach bet placement; compliance/self-exclusion
+          enforcement is `casino`'s authoritative `403 SELF_EXCLUDED` at new
+          `WAGER` (recorded as `FAILED` without creating an `OPEN` bet). No
+          browser cookie auth is accepted on this API.
+      x-expected-audience: casino-api
+      x-jwks-source: casino GET /.well-known/jwks.json (cached max-age=300, ETag/304)
+
+  parameters:
+    BetId:
+      name: betId
+      in: path
+      required: true
+      description: |
+        UUID of the bet owned by the authenticated player (`sub`). Missing and
+        non-owned bets collapse to the same leak-free `404 BET_NOT_FOUND`
+        (existence-oracle isolation).
+      schema:
+        type: string
+        format: uuid
+        example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    PlayerIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Client-generated deterministic idempotency key (`8–128` printable
+        non-whitespace ASCII characters matching `^[\x21-\x7E]{8,128}$`; e.g. a
+        UUID or `bet:{clientRequestId}`). Missing/malformed headers return `400
+        VALIDATION_ERROR`.
+
+        Uniqueness is enforced per authenticated player:
+        `UNIQUE (player_id, client_idempotency_key)` + canonical request hash.
+        Same key + same payload replays the existing bet state with zero second
+        wallet call/row; same key + different payload returns `409
+        IDEMPOTENCY_KEY_CONFLICT`; concurrent duplicate races resolve to one
+        winning row.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        pattern: '^[\x21-\x7E]{8,128}$'
+        example: bet:0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Zero-based page index (bounded pagination).
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+        example: 0
+
+    PageSize:
+      name: pageSize
+      in: query
+      required: false
+      description: Maximum items per page (bounded; sensible default 20, max 100).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+        example: 20
+
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: |
+        Optional request correlation identifier validated against
+        `^[A-Za-z0-9._-]{1,128}$`; invalid/missing values are silently replaced
+        with a generated UUID (never `400`) and echoed on the response. W3C
+        `traceparent`/`tracestate` propagation continues the caller trace into
+        Sportsbook placement/read spans and outbound `casino`/Engine calls;
+        never carries PII/JWT/credentials.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+        example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+  headers:
+    CacheControlNoStore:
+      description: Prevents caching of authenticated player responses (`no-store`).
+      schema:
+        type: string
+        enum: [no-store]
+        example: no-store
+
+    CorrelationId:
+      description: Sanitized request correlation identifier echoed for trace/log correlation.
+      schema:
+        type: string
+        example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    RateLimitLimit:
+      description: Maximum requests allowed for the verified player in the current rate-limit window.
+      schema:
+        type: integer
+        example: 120
+
+    RateLimitRemaining:
+      description: Remaining requests for the verified player in the current rate-limit window.
+      schema:
+        type: integer
+        example: 119
+
+    RateLimitReset:
+      description: Seconds until the current rate-limit window resets.
+      schema:
+        type: integer
+        example: 60
+
+    RetryAfter:
+      description: Seconds to wait before retrying after `429 RATE_LIMIT_EXCEEDED`.
+      schema:
+        type: integer
+        example: 5
+
+  schemas:
+    DecimalOdds:
+      type: string
+      pattern: '^(?:[1-9][0-9]*)(?:\.[0-9]{1,4})?$'
+      description: |
+        String-encoded positive `BigDecimal` decimal odds (scale `<= 4`), exact
+        decimal comparison via `BigDecimal`, never JSON number/binary float.
+        Matches the Kafka feed and Engine Snapshot contract; clients must send
+        back the exact string received from fixtures (`expectedOdds`).
+      example: '2.10'
+
+    PlayerMarketAvailabilityStatus:
+      type: string
+      enum: [OPEN, SUSPENDED, EXPIRED, CLOSED]
+      description: |
+        Effective player-facing availability derived fail-closed from the
+        market-state precedence lattice (quarantined > RESULT closed > odds
+        suspended > TTL expired > active OPEN fresh odds):
+        - `OPEN`: selection/market is bettable now (not quarantined, no result,
+          feed status `OPEN`, fresh `validUntil` including inclusive boundary).
+        - `SUSPENDED`: feed status suspended/closed or match quarantined; not
+          bettable.
+        - `EXPIRED`: event-time `validUntil` has passed (`clock.instant() >
+          validUntil`) or no fresh snapshot is present; shown suspended/
+          unavailable, never bettable.
+        - `CLOSED`: a selection result is recorded (`RESULT` closed,
+          irreversible).
+        Missing read-model state is never presented as `OPEN`.
+
+    SelectionView:
+      type: object
+      additionalProperties: false
+      required: [selectionCode, status, odds, oddsVersion, validUntil]
+      description: Pre-match selection view with honest effective availability.
+      properties:
+        selectionCode:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Stable selection/outcome code within the market (e.g. `HOME`, `DRAW`, `AWAY`); submit verbatim in `POST /v1/bets`.
+          example: HOME
+        status:
+          $ref: '#/components/schemas/PlayerMarketAvailabilityStatus'
+        odds:
+          $ref: '#/components/schemas/DecimalOdds'
+        oddsVersion:
+          type: integer
+          minimum: 1
+          description: Current snapshot odds version; submit verbatim as `oddsVersion` in `POST /v1/bets`.
+          example: 1
+        validUntil:
+          type: string
+          format: date-time
+          description: Event-time odds freshness boundary (ISO-8601 UTC); bettable only while `clock.instant() <= validUntil` inclusive.
+          example: '2026-12-17T12:06:00Z'
+
+    MarketView:
+      type: object
+      additionalProperties: false
+      required: [marketId, name, status, selections]
+      description: Pre-match market view with honest effective availability.
+      properties:
+        marketId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Stable market identifier (e.g. `1X2`); submit verbatim in `POST /v1/bets`.
+          example: 1X2
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Human-readable market display name.
+          example: Match Result (1X2)
+        status:
+          $ref: '#/components/schemas/PlayerMarketAvailabilityStatus'
+        selections:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SelectionView'
+
+    MatchView:
+      type: object
+      additionalProperties: false
+      required: [seriesId, competitionId, competitionName, homeTeam, awayTeam, kickoffAt, markets]
+      description: Slice 1 fixture with local pre-match markets and honest availability.
+      properties:
+        seriesId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Opaque stable match identifier; submit verbatim in `POST /v1/bets`.
+          example: vf-20261217-001
+        competitionId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Competition/league identifier.
+          example: virtual-league-s1
+        competitionName:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Human-readable competition display name.
+          example: Virtual Soccer League — Slice 1
+        homeTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Home team display name.
+          example: Northbridge FC
+        awayTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Away team display name.
+          example: Riverside Athletic
+        kickoffAt:
+          type: string
+          format: date-time
+          description: Scheduled kickoff instant (ISO-8601 UTC).
+          example: '2026-12-17T13:30:00Z'
+        markets:
+          type: array
+          items:
+            $ref: '#/components/schemas/MarketView'
+          description: Current locally maintained markets for the match; empty until the first odds snapshot is applied (never fabricated open markets).
+
+    MatchListResponse:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, items, page, pageSize, totalItems, totalPages]
+      description: Paginated fixture/market/odds response for the authenticated player.
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+          description: Sportsbook response generation instant (injected `Clock`; ISO-8601 UTC).
+          example: '2026-12-17T12:05:30Z'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchView'
+        page:
+          type: integer
+          minimum: 0
+          example: 0
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+          example: 20
+        totalItems:
+          type: integer
+          minimum: 0
+          example: 1
+        totalPages:
+          type: integer
+          minimum: 0
+          example: 1
+
+    PlaceBetRequest:
+      type: object
+      additionalProperties: false
+      required: [seriesId, marketId, selectionCode, stake, expectedOdds, oddsVersion]
+      description: |
+        Single-bet submission body (`REQ-FB-017`). Strictly singles-only
+        (`REQ-FB-109`): no arrays/multi-selection/accumulator fields are
+        accepted (`additionalProperties: false`; combo submissions rejected
+        `400 VALIDATION_ERROR`). `playerId` is never accepted from the client;
+        it comes only from the verified JWT `sub`. Stakes are play-money `PLAY`
+        credits only (`REQ-FB-003`).
+      properties:
+        seriesId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Match identifier from `GET /v1/matches`.
+          example: vf-20261217-001
+        marketId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Market identifier from `GET /v1/matches`.
+          example: 1X2
+        selectionCode:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Selection/outcome code from `GET /v1/matches`.
+          example: HOME
+        stake:
+          type: number
+          format: decimal
+          minimum: 0.01
+          maximum: 10000.00
+          multipleOf: 0.01
+          description: |
+            Stake in play-money `PLAY` credits (scale `<= 2`, `>= 0.01`,
+            `<= 10,000.00` global bound mirrored from ADR-006; a tighter
+            configured per-service wager cap may apply and is finalized in
+            `#128` per `OQ-FB-01`). Must not exceed the available wallet balance
+            (`422 INSUFFICIENT_FUNDS`). No real-money amount/currency field
+            exists (`REQ-FB-003`).
+          example: 2.50
+        expectedOdds:
+          $ref: '#/components/schemas/DecimalOdds'
+        oddsVersion:
+          type: integer
+          minimum: 1
+          description: Odds version of the offered snapshot the player saw (`GET /v1/matches`); must still match the current offered odds version and `expectedOdds` exactly (`BigDecimal.compareTo`) at pre-check and finalize, otherwise `409 ODDS_MISMATCH` fail-closed.
+          example: 1
+
+    BetStatus:
+      type: string
+      enum:
+        - PENDING_WAGER
+        - WAGER_UNKNOWN
+        - OPEN
+        - FAILED
+        - REJECTED_REFUND_PENDING
+        - REJECTED_REFUNDED
+        - SETTLED_WIN_PAYOUT_PENDING
+        - SETTLED_WON
+        - SETTLED_LOST
+        - SETTLED_VOID_REFUND_PENDING
+        - SETTLED_VOID
+        - RECONCILIATION_REQUIRED
+      description: |
+        Honest persisted bet-saga state (architecture §6.2–§6.6). No state is
+        fabricated and no pending/unconfirmed state is ever presented as a
+        settled win or accepted bet:
+        - `PENDING_WAGER`: local intent recorded; wallet debit in progress or
+          placement handler interrupted before finalize (not yet confirmed).
+        - `WAGER_UNKNOWN`: ambiguous wallet outcome; sweeper reconciles only via
+          read-only ledger-entries lookup (never assumed debited or accepted).
+        - `OPEN`: confirmed accepted pre-match bet after successful finalize
+          barrier and wallet debit; only this state is a confirmed placement.
+        - `FAILED`: terminal non-acceptance with no `OPEN` bet (e.g.
+          `SELF_EXCLUDED`, `INSUFFICIENT_FUNDS`, confirmed-absent
+          `WAGER_NOT_COMMITTED`, or verified pre-commit rejection); no refund.
+        - `REJECTED_REFUND_PENDING`: confirmed debit but placement rejected by
+          the finalize barrier (or confirmed late debit) — stake-return ADR-007
+          `REFUND(reason=REJECTED_WAGER)` queued/pending; never an accepted bet
+          or win.
+        - `REJECTED_REFUNDED`: ADR-007 refund completed for rejected-wager
+          path (`200 OK` from `/refunds`).
+        - `SETTLED_WIN_PAYOUT_PENDING`: won selection, ADR-006 `PAYOUT` queued/
+          pending (payout amount computed stake × acceptedOdds HALF_UP scale 2).
+        - `SETTLED_WON`: ADR-006 `PAYOUT` completed (`200 OK`).
+        - `SETTLED_LOST`: losing bet settled locally (`0.00`); zero `casino`
+          wallet calls occurred for settlement.
+        - `SETTLED_VOID_REFUND_PENDING`: voided selection (`RESULT=VOID`),
+          stake-return ADR-007 `REFUND(reason=VOID)` queued/pending; never a
+          payout.
+        - `SETTLED_VOID`: ADR-007 void refund completed (`200 OK`).
+        - `RECONCILIATION_REQUIRED`: terminal operational halt/escalation for
+          unresolved reconciliation/dispatch (`< 20h` bound, `1h` WARN); never
+          silently retried or masked; requires ops action.
+
+    BetResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - betId
+        - status
+        - currency
+        - seriesId
+        - marketId
+        - selectionCode
+        - stake
+        - acceptedOdds
+        - oddsVersion
+        - homeTeam
+        - awayTeam
+        - kickoffAt
+        - createdAt
+        - updatedAt
+      description: |
+        Honest bet resource view returned by placement (200/201/202), single
+        bet read, and bet history. `status` is always the persisted honest state;
+        `payoutAmount` appears only for winning settlement states and
+        `failureCode` only for a `FAILED` bet. Balance is never fabricated here;
+        players read authoritative wallet balance from `casino` `/v1/wallets/me`.
+      properties:
+        betId:
+          type: string
+          format: uuid
+          description: Unique bet identifier (also `casino` `externalReferenceId` for `wager:{betId}`/`payout:{betId}`/`refund:{betId}`).
+          example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+        status:
+          $ref: '#/components/schemas/BetStatus'
+        currency:
+          type: string
+          enum: [PLAY]
+          description: Strictly play-money `PLAY` credits (`REQ-FB-003`).
+          example: PLAY
+        seriesId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          example: vf-20261217-001
+        marketId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          example: 1X2
+        selectionCode:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          example: HOME
+        stake:
+          type: number
+          format: decimal
+          minimum: 0.01
+          maximum: 10000.00
+          multipleOf: 0.01
+          description: Stake debited/held in `PLAY` credits (exact decimal scale `<= 2`).
+          example: 2.50
+        acceptedOdds:
+          $ref: '#/components/schemas/DecimalOdds'
+        oddsVersion:
+          type: integer
+          minimum: 1
+          description: Odds snapshot version captured at placement.
+          example: 1
+        payoutAmount:
+          type: number
+          format: decimal
+          minimum: 0.01
+          multipleOf: 0.01
+          description: |
+            Computed winning payout (`stake × acceptedOdds`, rounded `HALF_UP` to
+            scale `2` `PLAY` credits per ADR-FB-08 decision `OQ-FB-02`). Present
+            only for winning settlement states (`SETTLED_WIN_PAYOUT_PENDING`,
+            `SETTLED_WON`); absent otherwise (never fabricated).
+          example: 5.25
+        failureCode:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Z0-9_]{1,64}$'
+          description: |
+            Static machine failure code when `status = FAILED` (e.g.
+            `SELF_EXCLUDED`, `INSUFFICIENT_FUNDS`, `WAGER_NOT_COMMITTED`,
+            `WAGER_REJECTED`); absent for non-`FAILED` states. Never contains
+            raw exception text, SQL, JWT, or PII.
+          example: SELF_EXCLUDED
+        homeTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          example: Northbridge FC
+        awayTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          example: Riverside Athletic
+        kickoffAt:
+          type: string
+          format: date-time
+          example: '2026-12-17T13:30:00Z'
+        createdAt:
+          type: string
+          format: date-time
+          description: Placement intent creation instant (injected `Clock`; ISO-8601 UTC).
+          example: '2026-12-17T12:05:31Z'
+        updatedAt:
+          type: string
+          format: date-time
+          description: Last persisted state transition instant (injected `Clock`; ISO-8601 UTC).
+          example: '2026-12-17T12:05:31Z'
+
+    BetPageResponse:
+      type: object
+      additionalProperties: false
+      required: [items, page, pageSize, totalItems, totalPages]
+      description: Paginated ownership-scoped player bet history.
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BetResponse'
+        page:
+          type: integer
+          minimum: 0
+          example: 0
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+          example: 20
+        totalItems:
+          type: integer
+          minimum: 0
+          example: 2
+        totalPages:
+          type: integer
+          minimum: 0
+          example: 1
+
+    SportsbookErrorCode:
+      type: string
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHORIZED
+        - SELF_EXCLUDED
+        - MATCH_NOT_FOUND
+        - MARKET_NOT_FOUND
+        - SELECTION_NOT_FOUND
+        - BET_NOT_FOUND
+        - IDEMPOTENCY_KEY_CONFLICT
+        - MATCH_QUARANTINED
+        - RESULT_CLOSED
+        - ODDS_SUSPENDED
+        - ODDS_EXPIRED
+        - ODDS_MISMATCH
+        - INSUFFICIENT_FUNDS
+        - WAGER_REJECTED
+        - RATE_LIMIT_EXCEEDED
+        - SERVICE_UNAVAILABLE
+      description: |
+        Stable machine-readable RFC 7807 `errorCode` values for the Sportsbook
+        Player API. Placement pre-check failure codes follow the fail-closed
+        precedence lattice (`MATCH_QUARANTINED` > `RESULT_CLOSED` >
+        `ODDS_SUSPENDED` > `ODDS_EXPIRED` > `ODDS_MISMATCH`); `SELF_EXCLUDED`,
+        `INSUFFICIENT_FUNDS`, and `WAGER_REJECTED` map terminal wallet
+        rejections with a `FAILED` bet row and no acceptance/finalize.
+
+    ProblemDetail:
+      type: object
+      required: [type, title, status, detail, errorCode]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://sportsbook.gnovoab.com/errors/odds-mismatch
+        title:
+          type: string
+          example: Odds Mismatch
+        status:
+          type: integer
+          example: 409
+        detail:
+          type: string
+          description: Static leak-free message; never echoes rejected values, tokens, JWTs, SQL, or internal implementation details.
+          example: Offered odds or odds version no longer match the current market snapshot.
+        errorCode:
+          $ref: '#/components/schemas/SportsbookErrorCode'
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                example: stake
+              message:
+                type: string
+                example: must be greater than or equal to 0.01
+
+  responses:
+    BadRequest:
+      description: |
+        Request validation error (`VALIDATION_ERROR`) — malformed body/headers,
+        missing/malformed `Idempotency-Key`, invalid UUID `betId`, invalid
+        pagination/query filter, invalid stake scale/bounds, placeholder/unknown
+        fields, or multi-selection/accumulator payload (`REQ-FB-109` rejected).
+        Static leak-free detail; no bet row or wallet call occurs.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            invalidStake:
+              summary: Stake outside PLAY credit bounds or precision
+              value:
+                type: https://sportsbook.gnovoab.com/errors/validation-error
+                title: Validation Error
+                status: 400
+                detail: Request validation failed.
+                errorCode: VALIDATION_ERROR
+                fieldErrors:
+                  - field: stake
+                    message: must be greater than or equal to 0.01
+            malformedIdempotencyKey:
+              summary: Missing or malformed Idempotency-Key header
+              value:
+                type: https://sportsbook.gnovoab.com/errors/validation-error
+                title: Validation Error
+                status: 400
+                detail: Invalid or missing Idempotency-Key header.
+                errorCode: VALIDATION_ERROR
+
+    Unauthorized:
+      description: |
+        Missing, malformed, oversized, `crit`-bearing, expired/not-yet-valid,
+        wrong-`alg`/`aud`/`iss`/`kid`, unknown-`kid`, or invalid-signature player
+        JWT; or guest/unauthenticated request. Fail-closed `401 UNAUTHORIZED`
+        (`REQ-FB-016`); no betslip/wager/read action occurs.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            invalidPlayerJwt:
+              summary: Missing or invalid player JWT
+              value:
+                type: https://sportsbook.gnovoab.com/errors/unauthorized
+                title: Unauthorized
+                status: 401
+                detail: Missing, invalid, or expired player authentication credentials.
+                errorCode: UNAUTHORIZED
+
+    SelfExcluded:
+      description: |
+        `casino` authoritatively rejected the new wager with `403 SELF_EXCLUDED`.
+        The Sportsbook records the bet `FAILED` with `failureCode=SELF_EXCLUDED`
+        and returns this error (no `OPEN` bet, no acceptance/finalize, no
+        browser/wallet cookie mutation). Replaying the same `Idempotency-Key` +
+        payload returns the same persisted failure status/code with no second
+        wallet call.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            selfExcluded:
+              summary: Player is self-excluded and cannot place new wagers
+              value:
+                type: https://sportsbook.gnovoab.com/errors/self-excluded
+                title: Self-Excluded
+                status: 403
+                detail: Player is self-excluded and cannot place new wagers.
+                errorCode: SELF_EXCLUDED
+
+    BetTargetNotFound:
+      description: |
+        Placement target not found in the Sportsbook local read model:
+        `404 MATCH_NOT_FOUND` (unknown `seriesId`), `404 MARKET_NOT_FOUND`
+        (unknown `marketId` for the match), or `404 SELECTION_NOT_FOUND`
+        (unknown `selectionCode` for the market). No bet row or wallet call
+        occurs.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            matchNotFound:
+              summary: Unknown match seriesId
+              value:
+                type: https://sportsbook.gnovoab.com/errors/match-not-found
+                title: Match Not Found
+                status: 404
+                detail: No locally available match exists for the requested seriesId.
+                errorCode: MATCH_NOT_FOUND
+            marketNotFound:
+              summary: Unknown marketId for the match
+              value:
+                type: https://sportsbook.gnovoab.com/errors/market-not-found
+                title: Market Not Found
+                status: 404
+                detail: No local market exists for the requested marketId.
+                errorCode: MARKET_NOT_FOUND
+            selectionNotFound:
+              summary: Unknown selectionCode for the market
+              value:
+                type: https://sportsbook.gnovoab.com/errors/selection-not-found
+                title: Selection Not Found
+                status: 404
+                detail: No local selection exists for the requested selectionCode.
+                errorCode: SELECTION_NOT_FOUND
+
+    PlacementConflict:
+      description: |
+        Fail-closed placement conflict (no bet row and no wallet call):
+        - `MATCH_QUARANTINED`: match is quarantined (`REQ-FB-014`/`REQ-FB-025`).
+        - `RESULT_CLOSED`: selection has a recorded irreversible result / is closed.
+        - `ODDS_SUSPENDED`: market/selection status is suspended or closed.
+        - `ODDS_EXPIRED`: event-time `validUntil` has passed
+          (`clock.instant() > validUntil`; `REQ-FB-013`/`REQ-FB-029`).
+        - `ODDS_MISMATCH`: `expectedOdds` or `oddsVersion` no longer matches the
+          current offered odds snapshot (`REQ-FB-017`).
+        - `IDEMPOTENCY_KEY_CONFLICT`: same client `Idempotency-Key` reused with a
+          different canonical placement payload (`request_hash` differs).
+        Precedence ordering is fail-closed lattice ordering: quarantine >
+        RESULT closed > odds suspended > TTL expired > odds mismatch.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            idempotencyKeyConflict:
+              summary: Idempotency-Key reused with different payload
+              value:
+                type: https://sportsbook.gnovoab.com/errors/idempotency-key-conflict
+                title: Idempotency Key Conflict
+                status: 409
+                detail: Idempotency-Key was already used with a different bet request payload.
+                errorCode: IDEMPOTENCY_KEY_CONFLICT
+            matchQuarantined:
+              summary: Match is quarantined — betting blocked fail-closed
+              value:
+                type: https://sportsbook.gnovoab.com/errors/match-quarantined
+                title: Match Quarantined
+                status: 409
+                detail: Betting on this match is temporarily unavailable.
+                errorCode: MATCH_QUARANTINED
+            resultClosed:
+              summary: Selection result already recorded — irreversible closure
+              value:
+                type: https://sportsbook.gnovoab.com/errors/result-closed
+                title: Selection Closed
+                status: 409
+                detail: The selection is closed and cannot accept new bets.
+                errorCode: RESULT_CLOSED
+            oddsSuspended:
+              summary: Market or selection suspended
+              value:
+                type: https://sportsbook.gnovoab.com/errors/odds-suspended
+                title: Market Suspended
+                status: 409
+                detail: The selection is suspended and cannot accept new bets.
+                errorCode: ODDS_SUSPENDED
+            oddsExpired:
+              summary: Odds snapshot validUntil has passed
+              value:
+                type: https://sportsbook.gnovoab.com/errors/odds-expired
+                title: Odds Expired
+                status: 409
+                detail: The offered odds snapshot has expired.
+                errorCode: ODDS_EXPIRED
+            oddsMismatch:
+              summary: expectedOdds or oddsVersion no longer matches current odds
+              value:
+                type: https://sportsbook.gnovoab.com/errors/odds-mismatch
+                title: Odds Mismatch
+                status: 409
+                detail: Offered odds or odds version no longer match the current market snapshot.
+                errorCode: ODDS_MISMATCH
+
+    PlacementUnprocessable:
+      description: |
+        Terminal wallet/bet outcome after a `PENDING_WAGER` row was created:
+        - `INSUFFICIENT_FUNDS`: `casino` rejected new `WAGER` with `422
+          INSUFFICIENT_FUNDS`; bet persisted `FAILED`, no finalize/acceptance.
+        - `WAGER_REJECTED`: verified non-retryable pre-commit wallet rejection
+          or terminal pre-commit `503` mapped to terminal `FAILED` (definitive
+          non-acceptance, distinct from ambiguous `WAGER_UNKNOWN`); no refund.
+        Same-key replay returns this persisted failure status/code with no
+        second wallet call.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            insufficientFunds:
+              summary: Wallet balance too low for stake
+              value:
+                type: https://sportsbook.gnovoab.com/errors/insufficient-funds
+                title: Insufficient Funds
+                status: 422
+                detail: Requested stake exceeds available play-money balance.
+                errorCode: INSUFFICIENT_FUNDS
+            wagerRejected:
+              summary: Terminal non-retryable wallet rejection
+              value:
+                type: https://sportsbook.gnovoab.com/errors/wager-rejected
+                title: Wager Rejected
+                status: 422
+                detail: The wager was definitively rejected and no bet was accepted.
+                errorCode: WAGER_REJECTED
+
+    BetNotFound:
+      description: |
+        Missing or non-owned bet for the authenticated player (`404
+        BET_NOT_FOUND`, leak-free collapse — never discloses whether another
+        player owns the betId).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            betNotFound:
+              summary: Bet not found or not owned by authenticated player
+              value:
+                type: https://sportsbook.gnovoab.com/errors/bet-not-found
+                title: Bet Not Found
+                status: 404
+                detail: No bet was found for the requested betId.
+                errorCode: BET_NOT_FOUND
+
+    TooManyRequests:
+      description: |
+        Per-player rate limit exceeded (`RATE_LIMIT_EXCEEDED`) on placement or
+        read path (configurable numeric default tracked in `OQ-FB-01`). Retryable
+        after `Retry-After`; on placement no `PENDING_WAGER` row or wallet call
+        occurs for the rate-limited request, so retry with the same
+        `Idempotency-Key` is safe.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            rateLimitExceeded:
+              summary: Player rate limit exceeded
+              value:
+                type: https://sportsbook.gnovoab.com/errors/rate-limit-exceeded
+                title: Too Many Requests
+                status: 429
+                detail: Player rate limit exceeded. Retry after the indicated delay.
+                errorCode: RATE_LIMIT_EXCEEDED
+
+    ServiceUnavailable:
+      description: |
+        Fail-closed transient unavailability (`SERVICE_UNAVAILABLE`): local
+        Sportsbook PostgreSQL unavailable or `55P03`/`40P01` rollback, no valid
+        cached player JWKS key while JWKS refresh is unavailable, or a terminal
+        pre-commit wallet `503` on placement. Safe to retry with bounded backoff
+        and the same `Idempotency-Key` on placement; never assume an accepted bet
+        or fabricated balance. If a bet row already exists, read its honest
+        state via `GET /v1/bets/{betId}`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            serviceUnavailable:
+              summary: Sportsbook or dependency temporarily unavailable
+              value:
+                type: https://sportsbook.gnovoab.com/errors/service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: Service is temporarily unavailable. Please retry with the same Idempotency-Key.
+                errorCode: SERVICE_UNAVAILABLE

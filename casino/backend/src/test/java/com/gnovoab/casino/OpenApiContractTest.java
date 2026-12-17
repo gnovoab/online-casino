@@ -78,7 +78,7 @@ class OpenApiContractTest {
     assertThat(publicYaml)
         .doesNotContain("/v1/internal/")
         .doesNotContain("/.well-known/jwks.json")
-        .contains("enum: [DEPOSIT, WITHDRAWAL, WAGER, PAYOUT]")
+        .contains("enum: [DEPOSIT, WITHDRAWAL, WAGER, PAYOUT, REFUND]")
         .contains("externalReferenceId:");
   }
 }

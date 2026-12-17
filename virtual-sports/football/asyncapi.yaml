@@ -1,0 +1,989 @@
+asyncapi: 3.0.0
+id: urn:gnovoab:online-casino:virtual-football:slice1-asyncapi
+info:
+  title: Virtual Football Slice 1 Feed & Consumer Alert Contracts
+  version: 1.0.0
+  description: |
+    AsyncAPI 3.0 / JSON Schema contract for the `virtual-sports/football` Slice 1
+    Kafka feed (`vs.soccer.match-events.v1`), the consumer-owned DLQ alert copy
+    (`vs.soccer.sportsbook.dlq.v1`), and the compacted Slice 2 control channel
+    (`vs.soccer.control.v1`, documented and reserved — no Slice 1 producer or
+    consumer).
+
+    ## Slice 1 scope (`REQ-FB-005`, `REQ-FB-007`–`REQ-FB-010`, `REQ-FB-014`, `REQ-FB-031`)
+    - Topic: `vs.soccer.match-events.v1`, record key = `seriesId`, `delete`
+      retention `7d`, broker-level per-`seriesId` causal ordering.
+    - Slice 1 messages: `FIXTURE`, pre-match `ODDS` (`snapshotType=PRE_MATCH`),
+      and `RESULT`. `MATCH_STATUS`, `MATCH_NOTIFICATIONS`, live in-play `ODDS`,
+      and event-driven suspensions are explicitly Slice 2 (`REQ-FB-101`/`102`)
+      and are not produced or consumed by this contract.
+    - Every match event carries `schemaVersion`, a unique UUID `messageId`
+      (consumer dedup key), `seriesId`, a strictly increasing per-`seriesId`
+      `sequenceNumber` (`FIXTURE = 1`), `occurredAt`, and a typed `eventType`
+      discriminator. `ODDS` additionally carries required `snapshotType`,
+      `validUntil`, `oddsVersion`, and contextual `info` (`sc`, `co`, `pl`,
+      `plsc`) per `REQ-FB-008`.
+    - Typed enums only: results `WON`/`LOST`/`VOID`; market/selection statuses
+      `OPEN`/`SUSPENDED`/`CLOSED`; `snapshotType` `PRE_MATCH` in Slice 1. Legacy
+      numeric sentinels (`1`/`0`/`2`, `val=0`/omission = suspended) are never
+      produced; consumers treat omission/sentinel shapes only as a fail-closed
+      defensive guard plus anomaly alert (`REQ-FB-009`).
+    - Odds are **string-encoded `BigDecimal` decimals** (never JSON numbers / binary
+      floating point), parsed with exact `BigDecimal` comparison. Money/stakes are
+      not part of Engine feed payloads.
+    - Engine events/schemas contain **no** player, bet, wallet, self-exclusion,
+      `casino` JWT, or currency-specific concepts (`REQ-FB-004`, operator-agnostic
+      boundary).
+    - W3C Trace Context (`traceparent`, optional `tracestate`) and optional
+      validated `x-correlation-id` Kafka record headers propagate causal trace
+      context from the Engine outbox relay to the Sportsbook consumer
+      (`REQ-FB-031`); no PII/JWT/credentials appear in headers or payloads.
+
+    ## Consumer DLQ alert (`REQ-FB-014`, `REQ-FB-026`)
+    - `vs.soccer.sportsbook.dlq.v1` is consumer-owned (Sportsbook `DlqAlertRelay`
+      producer only; ops tooling/alerting consumer, not a Sportsbook application
+      consumer). Its alert envelope contains original record metadata, a static
+      closed-enum `errorCode`, `traceId`/optional `correlationId`, `quarantinedAt`,
+      and a bounded raw original feed payload. It never contains Sportsbook
+      credentials, player/Service JWTs, PII, stack traces, or raw SQL.
+
+    ## Slice 2 reserved control channel (`REQ-FB-103`, `OD-5`)
+    - `vs.soccer.control.v1` is a compacted topic keyed by `competitionId` for
+      Slice 2 competition control states (`ACTIVE`, `ODDS_DISABLE`, `ALL_DISABLE`,
+      `forceOddsZero`). No Slice 1 producer or consumer exists; the schema is
+      documented only as a forward-compatible hook. Slice 1
+      `CompetitionControlPort` trivially returns `ACTIVE` (`A1`).
+
+    ## Schema compatibility (`BACKWARD_TRANSITIVE`)
+    - All `.v1` message payload schemas use `schemaVersion = 1` and are governed
+      by `BACKWARD_TRANSITIVE` JSON Schema compatibility validation in CI
+      (`#128` scaffold wires the compatibility check). An incompatible evolution
+      fails the build rather than deploying a breaking schema.
+    - Allowed within `v1` under `BACKWARD_TRANSITIVE`: adding optional fields;
+      widening non-semantic descriptions/documentation; adding new optional
+      message types/channels in a backward-compatible way. Breaking changes
+      require a new `.v2` topic/schema and migration plan: removing/renaming
+      required fields, changing field types or decimal-string encoding,
+      changing enum semantics, loosening/altering sequence ordering rules, or
+      changing key/partition topology. Consumers validate exact supported
+      `schemaVersion` and deterministic poison-quarantine unknown/incompatible
+      versions per `seriesId` (`REQ-FB-012`/`REQ-FB-014`).
+  x-schema-compatibility: BACKWARD_TRANSITIVE
+  x-slice-1-scope: FIXTURE, pre-match ODDS, RESULT on vs.soccer.match-events.v1; consumer DLQ alert on vs.soccer.sportsbook.dlq.v1; control topic reserved (no Slice 1 producer/consumer)
+
+defaultContentType: application/json
+
+servers:
+  localKafka:
+    host: localhost:9092
+    protocol: kafka
+    description: |
+      Local Docker Compose / Testcontainers Kafka broker. Internal-only: no
+      browser, player JWT, external B2B integrator, or `casino` service produces
+      or consumes these topics (`REQ-FB-004`, `REQ-FB-107`).
+    bindings:
+      kafka:
+        bindingVersion: '0.5.0'
+
+channels:
+  matchEvents:
+    address: vs.soccer.match-events.v1
+    title: Slice 1 match events (Engine -> Sportsbook)
+    description: |
+      Single `seriesId`-partitioned topic carrying strictly ordered `FIXTURE`,
+      pre-match `ODDS`, and `RESULT` events. Record key is `seriesId`; every
+      event for one match stays on one partition for the retention window so
+      broker ordering preserves per-match causal order. Cleanup `delete`,
+      retention `7d` (`604800000 ms`), default `6` partitions (configurable).
+      Producer: Engine outbox relay (`..infrastructure.outbox..` only).
+      Consumer: Sportsbook (`virtual-football-sportsbook-v1` group).
+    messages:
+      fixture:
+        $ref: '#/components/messages/FixtureEvent'
+      odds:
+        $ref: '#/components/messages/OddsEvent'
+      result:
+        $ref: '#/components/messages/ResultEvent'
+    bindings:
+      kafka:
+        topic: vs.soccer.match-events.v1
+        partitions: 6
+        replicas: 1
+        topicConfiguration:
+          cleanup.policy:
+            - delete
+          retention.ms: 604800000
+        bindingVersion: '0.5.0'
+    x-topic-owner: Engine
+    x-key: seriesId
+    x-slice-1-operations: sendMatchEvents, receiveMatchEvents
+
+  sportsbookDlq:
+    address: vs.soccer.sportsbook.dlq.v1
+    title: Sportsbook consumer-owned DLQ alert copies
+    description: |
+      Consumer-owned alert topic for deterministic poison events that quarantine
+      a `seriesId`. Record key is the original `seriesId` when valid (else the
+      unattributed sentinel key), cleanup `delete`, retention `7d` default
+      (configurable). Producer: Sportsbook `DlqAlertRelay` only (outside the
+      Kafka `poll()` / ingestion transaction). Consumer: ops tooling/alerting
+      (not a Sportsbook application consumer in Slice 1). Contains no player,
+      wallet, credential, JWT, PII, or raw exception/SQL data.
+    messages:
+      dlqAlert:
+        $ref: '#/components/messages/DlqAlertEvent'
+    bindings:
+      kafka:
+        topic: vs.soccer.sportsbook.dlq.v1
+        partitions: 6
+        replicas: 1
+        topicConfiguration:
+          cleanup.policy:
+            - delete
+          retention.ms: 604800000
+        bindingVersion: '0.5.0'
+    x-topic-owner: Sportsbook (consumer-owned)
+    x-key: seriesId (original key when valid; otherwise quarantine series key)
+    x-slice-1-operations: sendDlqAlertCopy
+
+  competitionControl:
+    address: vs.soccer.control.v1
+    title: Slice 2 reserved compacted competition control channel
+    description: |
+      **Reserved for Slice 2 (`REQ-FB-103`, `OD-5`) — no Slice 1 producer or
+      consumer exists.** Compacted topic keyed by `competitionId` (latest compacted
+      state per competition wins) so future operator kill switches (`ACTIVE`,
+      `ODDS_DISABLE`, `ALL_DISABLE`, `forceOddsZero`) never queue behind
+      match-event lag. Slice 1 `CompetitionControlPort` trivially returns
+      `ACTIVE` (`A1`); no hidden Slice 1 handler/consumer is expected
+      (`OQ-FB-07`).
+    messages:
+      competitionControl:
+        $ref: '#/components/messages/CompetitionControlEvent'
+    bindings:
+      kafka:
+        topic: vs.soccer.control.v1
+        partitions: 3
+        replicas: 1
+        topicConfiguration:
+          cleanup.policy:
+            - compact
+        bindingVersion: '0.5.0'
+    x-topic-owner: Reserved for Slice 2 backoffice control plane
+    x-key: competitionId
+    x-slice-1-operations: none (reserved; no producer or consumer in Slice 1)
+
+operations:
+  sendMatchEvents:
+    action: send
+    title: Engine outbox relay publishes match events
+    summary: Publish ordered FIXTURE, pre-match ODDS, and RESULT records keyed by seriesId
+    description: |
+      Slice 1 Engine producer operation. The single-threaded ordered outbox
+      relay publishes records in `outbox_events.id` commit order, keyed by
+      `seriesId`, waiting for broker acknowledgement before marking the outbox
+      row published (`REQ-FB-006`). No event is produced outside the outbox
+      relay, and no player/bet/wallet/casino concept is present.
+    channel:
+      $ref: '#/channels/matchEvents'
+    messages:
+      - $ref: '#/channels/matchEvents/messages/fixture'
+      - $ref: '#/channels/matchEvents/messages/odds'
+      - $ref: '#/channels/matchEvents/messages/result'
+
+  receiveMatchEvents:
+    action: receive
+    title: Sportsbook consumes match events
+    summary: Apply ordered events idempotently by messageId with monotonic sequence fencing
+    description: |
+      Slice 1 Sportsbook consumer operation (consumer group e.g.
+      `virtual-football-sportsbook-v1`). Validates contract shape and exact
+      supported `schemaVersion`, deduplicates `messageId` in
+      `processed_feed_messages`, verifies strictly increasing `sequenceNumber`
+      per `seriesId`, and applies in a fast local PostgreSQL transaction with
+      zero outbound HTTP and zero Kafka producer calls inside `poll()`; commits
+      the Kafka offset only after the DB commit (`REQ-FB-012`). Deterministic
+      poison events quarantine only their `seriesId`, buffer subsequent events
+      in `(partition, offset)` order, emit a DLQ alert copy, and commit the
+      offset; transient DB/infra failures pause the partition with backoff and
+      never skip offsets (`REQ-FB-014`/`REQ-FB-015`).
+    channel:
+      $ref: '#/channels/matchEvents'
+    messages:
+      - $ref: '#/channels/matchEvents/messages/fixture'
+      - $ref: '#/channels/matchEvents/messages/odds'
+      - $ref: '#/channels/matchEvents/messages/result'
+
+  sendDlqAlertCopy:
+    action: send
+    title: Sportsbook DLQ relay publishes poison-event alert copies
+    summary: Publish a bounded metadata + raw payload alert copy for a quarantined seriesId
+    description: |
+      Slice 1 Sportsbook producer operation executed by `DlqAlertRelay` outside
+      the consumer `poll()` / ingestion transaction from durable
+      `quarantine_buffer` trigger rows. Keyed by `seriesId` when valid; duplicates
+      are acceptable and idempotent via original topic/partition/offset/messageId
+      metadata. Payload contains no credentials, JWT, PII, stack traces, or SQL
+      (`REQ-FB-014`, `REQ-FB-026`).
+    channel:
+      $ref: '#/channels/sportsbookDlq'
+    messages:
+      - $ref: '#/channels/sportsbookDlq/messages/dlqAlert'
+
+components:
+  messages:
+    FixtureEvent:
+      name: FIXTURE
+      title: FIXTURE — match/fixture created
+      summary: Inaugural per-series event (sequenceNumber = 1) emitted when the Engine creates a fixture.
+      description: |
+        Published exactly once per `seriesId` as the first event on
+        `vs.soccer.match-events.v1` (`REQ-FB-007`), committed atomically with the
+        Engine match state + outbox row (`sequenceNumber = 1`). Fixtures are
+        operator- and currency-agnostic; no player, bet, wallet, or `casino`
+        concept appears. Consumers initialize the local match record and apply
+        monotonic sequence fencing.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/KafkaTraceHeaders'
+      payload:
+        $ref: '#/components/schemas/FixtureEventPayload'
+      bindings:
+        kafka:
+          key:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+            description: Kafka record key is the match `seriesId`.
+          bindingVersion: '0.5.0'
+      examples:
+        - name: fixtureCreated
+          summary: Fixture created ~90 minutes before kickoff
+          payload:
+            schemaVersion: 1
+            messageId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+            seriesId: vf-20261217-001
+            sequenceNumber: 1
+            eventType: FIXTURE
+            occurredAt: '2026-12-17T12:00:00Z'
+            competitionId: virtual-league-s1
+            competitionName: Virtual Soccer League — Slice 1
+            homeTeam: Northbridge FC
+            awayTeam: Riverside Athletic
+            kickoffAt: '2026-12-17T13:30:00Z'
+
+    OddsEvent:
+      name: ODDS
+      title: ODDS — pre-match full active-market odds snapshot
+      summary: Complete pre-match odds snapshot with explicit validUntil, oddsVersion, typed statuses, string decimal odds, and contextual info.
+      description: |
+        Slice 1 publishes pre-match full active-market odds snapshots
+        (`snapshotType = PRE_MATCH`, `REQ-FB-008`/`REQ-FB-009`). Every snapshot
+        carries all `validUntil`, `oddsVersion`, `sequenceNumber`, and `info`
+        (`sc`, `co`, `pl`, `plsc`); no snapshot may omit `validUntil`.
+        Consecutive snapshots for one `seriesId` have strictly increasing
+        `sequenceNumber`; `oddsVersion` changes exactly when odds values change
+        (unchanged values keep the same version across a republished snapshot).
+        `validUntil` is event-time freshness enforced inclusively
+        (`clock.instant() <= validUntil`); receive-time freshness is never used
+        (`REQ-FB-029`). Odds are string-encoded `BigDecimal` decimals — never
+        JSON numbers/binary floats; numeric sentinels are rejected. Live in-play
+        `ODDS`, event-driven suspensions, and skew guards are Slice 2
+        (`REQ-FB-101`) and are not part of this Slice 1 schema.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/KafkaTraceHeaders'
+      payload:
+        $ref: '#/components/schemas/OddsEventPayload'
+      bindings:
+        kafka:
+          key:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+            description: Kafka record key is the match `seriesId`.
+          bindingVersion: '0.5.0'
+      examples:
+        - name: preMatchOddsSnapshot
+          summary: Pre-match full active-market odds snapshot
+          payload:
+            schemaVersion: 1
+            messageId: 4a6f8c2e-9b1d-4e3f-8a7c-5d6e7f8a9b0c
+            seriesId: vf-20261217-001
+            sequenceNumber: 2
+            eventType: ODDS
+            occurredAt: '2026-12-17T12:05:00Z'
+            snapshotType: PRE_MATCH
+            validUntil: '2026-12-17T12:06:00Z'
+            oddsVersion: 1
+            info:
+              sc: pre-match
+              co: virtual-league-s1
+              pl: round-1
+              plsc: seed-smoke
+            markets:
+              - marketId: 1X2
+                name: Match Result (1X2)
+                status: OPEN
+                selections:
+                  - selectionCode: HOME
+                    status: OPEN
+                    odds: '2.10'
+                  - selectionCode: DRAW
+                    status: OPEN
+                    odds: '3.40'
+                  - selectionCode: AWAY
+                    status: OPEN
+                    odds: '3.25'
+
+    ResultEvent:
+      name: RESULT
+      title: RESULT — irreversible selection results
+      summary: Real-time selection closure carrying typed WON/LOST/VOID results and explicit partial flag.
+      description: |
+        Published as selections close (`REQ-FB-010`, `REQ-FB-021`). Each result
+        carries the typed `WON`/`LOST`/`VOID` enum (never numeric sentinels) and
+        an explicit boolean `partial` flag. Closed selections are strictly
+        irreversible and never reopen in v1; result corrections/clawbacks are
+        out of scope (`REQ-FB-111`). Slice 1 settlement treats a `VOID` selection
+        as a full-stake ADR-007 `REFUND` and retains `partial` on
+        `selection_results` for audit/future use (`OQ-FB-11`).
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/KafkaTraceHeaders'
+      payload:
+        $ref: '#/components/schemas/ResultEventPayload'
+      bindings:
+        kafka:
+          key:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+            description: Kafka record key is the match `seriesId`.
+          bindingVersion: '0.5.0'
+      examples:
+        - name: resultClosed
+          summary: Full-time selection results closing a 1X2 market
+          payload:
+            schemaVersion: 1
+            messageId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+            seriesId: vf-20261217-001
+            sequenceNumber: 3
+            eventType: RESULT
+            occurredAt: '2026-12-17T15:00:00Z'
+            results:
+              - marketId: 1X2
+                selectionCode: HOME
+                result: WON
+                partial: false
+              - marketId: 1X2
+                selectionCode: DRAW
+                result: LOST
+                partial: false
+              - marketId: 1X2
+                selectionCode: AWAY
+                result: LOST
+                partial: false
+
+    DlqAlertEvent:
+      name: DLQ_ALERT
+      title: DLQ alert copy for a deterministic poison event
+      summary: Consumer-owned Sportsbook alert envelope with original record metadata, static errorCode, trace metadata, and bounded raw payload.
+      description: |
+        Consumer-owned alert copy published by Sportsbook `DlqAlertRelay` when a
+        deterministic poison event quarantines a `seriesId` (`REQ-FB-014`,
+        `OQ-FB-05`). Contains metadata + bounded original feed payload only —
+        never Sportsbook credentials, player/Service JWTs, PII, raw exception
+        stack traces, or SQL (`REQ-FB-026`). Malformed key with no attributable
+        `seriesId` uses the unattributed sentinel path with `errorCode =
+        UNATTRIBUTED_KEY`. Duplicate alert copies are acceptable.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/KafkaTraceHeaders'
+      payload:
+        $ref: '#/components/schemas/DlqAlertEventPayload'
+      bindings:
+        kafka:
+          key:
+            type: string
+            pattern: '^(?:__UNATTRIBUTED__|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$'
+            description: Kafka record key is the original `seriesId` when valid; otherwise the unattributed sentinel key.
+          bindingVersion: '0.5.0'
+
+    CompetitionControlEvent:
+      name: COMPETITION_CONTROL
+      title: Competition control state (Slice 2 reserved)
+      summary: Compacted latest-state control message keyed by competitionId — reserved for Slice 2 backoffice control plane.
+      description: |
+        **Reserved for Slice 2 (`REQ-FB-103`, `OD-5`); no Slice 1 producer or
+        consumer exists.** Documented as a forward-compatible hook on the
+        compacted `vs.soccer.control.v1` topic so competition kill switches
+        (`ACTIVE`, `ODDS_DISABLE`, `ALL_DISABLE`, `forceOddsZero`) can publish
+        immediately without queuing behind match-event lag. Slice 1
+        `CompetitionControlPort` trivially returns `ACTIVE` (`A1`); backoffice
+        authentication/RBAC/audit remains `OD-5`.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/KafkaTraceHeaders'
+      payload:
+        $ref: '#/components/schemas/CompetitionControlEventPayload'
+      bindings:
+        kafka:
+          key:
+            type: string
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+            description: Kafka record key is `competitionId` (compacted latest state per competition).
+          bindingVersion: '0.5.0'
+
+  schemas:
+    UtcTimestamp:
+      type: string
+      format: date-time
+      description: ISO-8601 UTC timestamp (e.g. `2026-12-17T12:00:00Z`); business ordering/expiry uses the event's explicit event-time fields, never receive-time.
+      example: '2026-12-17T12:00:00Z'
+
+    SeriesId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+      description: |
+        Opaque, stable, URL-safe match identifier assigned by the Engine. Also
+        the Kafka record key and the path parameter of the Snapshot REST API
+        (`GET /v1/matches/{seriesId}/snapshot`). Strictly operator-agnostic; no
+        player/bet/wallet data.
+      example: vf-20261217-001
+
+    CompetitionId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+      description: Opaque competition/league identifier; future Slice 2 compaction key for `vs.soccer.control.v1`.
+      example: virtual-league-s1
+
+    MarketId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+      description: Stable market identifier within a match (e.g. `1X2`). Unique per `(seriesId, marketId)`.
+      example: 1X2
+
+    SelectionCode:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+      description: Stable selection/outcome code within a market (e.g. `HOME`, `DRAW`, `AWAY`). Unique per `(seriesId, marketId, selectionCode)`.
+      example: HOME
+
+    DecimalOdds:
+      type: string
+      pattern: '^(?:[1-9][0-9]*)(?:\.[0-9]{1,4})?$'
+      description: |
+        String-encoded positive `BigDecimal` decimal odds (scale `<= 4`, exact
+        decimal comparison via `BigDecimal`, never JSON number/binary float).
+        No numeric sentinel values (e.g. `0`, `1`/`2` result codes, omission =
+        suspended) are valid; suspension/closure is expressed only through the
+        typed status enums. Scale/precision is fixed by this Slice 1 contract
+        (`OQ-FB-06` resolution; confirm alignment with `#129` persistence).
+      example: '2.10'
+
+    TypedMarketStatus:
+      type: string
+      enum: [OPEN, SUSPENDED, CLOSED]
+      description: |
+        Typed market/selection status. No legacy numeric sentinels are produced;
+        consumers treat omission/sentinel shapes only as a fail-closed defensive
+        guard plus anomaly alert (never as OPEN).
+
+    SelectionResultValue:
+      type: string
+      enum: [WON, LOST, VOID]
+      description: Typed irreversible selection result (`REQ-FB-009`/`REQ-FB-010`); never numeric sentinels (`1`/`0`/`2`).
+
+    OddsContextInfo:
+      type: object
+      additionalProperties: false
+      required: [sc, co, pl, plsc]
+      description: |
+        Required contextual `info` object on every Slice 1 `ODDS` snapshot
+        (`REQ-FB-008`). Operator-agnostic contextual attributes carried from the
+        Engine simulation/pricing context; each is a non-empty bounded string so
+        no binary-float/decimal ambiguity is introduced. All four keys are
+        mandatory. No player, bet, wallet, self-exclusion, or `casino` concept
+        may appear here. Exact engine-internal meaning of the four tokens is an
+        Engine implementation detail (recorded as a contract decision/open
+        question for `#129` confirmation); the wire shape is required verbatim.
+      properties:
+        sc:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Required Engine contextual attribute `sc` (non-empty bounded string).
+          example: pre-match
+        co:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Required Engine contextual attribute `co` (non-empty bounded string).
+          example: virtual-league-s1
+        pl:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Required Engine contextual attribute `pl` (non-empty bounded string).
+          example: round-1
+        plsc:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Required Engine contextual attribute `plsc` (non-empty bounded string).
+          example: seed-smoke
+
+    KafkaTraceHeaders:
+      type: object
+      additionalProperties: true
+      required: [traceparent]
+      description: |
+        W3C Trace Context + correlation Kafka record headers propagated from the
+        Engine outbox row (`REQ-FB-031`). `traceparent` is required and valid
+        W3C format; `tracestate` is optional; `x-correlation-id` is optional and
+        validated against the shared pattern when present. These headers bridge
+        the durable outbox relay hop so Engine publication, Sportsbook
+        consumption, and downstream settlement/wallet spans share causal trace
+        context. No `baggage`, JWT, credential, or PII is propagated
+        (`REQ-FB-026`).
+      properties:
+        traceparent:
+          type: string
+          pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+          description: W3C `traceparent` header value (`version-traceid-parentid-flags`); version `00` is standard, pattern allows future W3C versions without changing envelope shape.
+          example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+        tracestate:
+          type: string
+          maxLength: 512
+          description: Optional W3C `tracestate` header value (bounded list of vendor key/value pairs).
+          example: gnovoab=engine
+        x-correlation-id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._-]{1,128}$'
+          description: Optional validated correlation id propagated from the persisted outbox/request context.
+          example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    FixtureEventPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - schemaVersion
+        - messageId
+        - seriesId
+        - sequenceNumber
+        - eventType
+        - occurredAt
+        - competitionId
+        - competitionName
+        - homeTeam
+        - awayTeam
+        - kickoffAt
+      description: |
+        `FIXTURE` event payload. `sequenceNumber` is `1` for the first event of a
+        `seriesId` (`REQ-FB-007`). `eventType` is the typed discriminator.
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+          description: Exact feed schema version supported by Slice 1 consumers; unknown/incompatible versions fail closed via deterministic poison quarantine.
+          example: 1
+        messageId:
+          type: string
+          format: uuid
+          description: Globally unique UUID message identifier; Sportsbook dedup key in `processed_feed_messages` (redelivery with same id is a no-op).
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        seriesId:
+          $ref: '#/components/schemas/SeriesId'
+        sequenceNumber:
+          type: integer
+          minimum: 1
+          description: Strictly increasing per-`seriesId` event sequence allocated under the single-writer match lease; `FIXTURE` is always `1`, and each subsequent event increments by one.
+          example: 1
+        eventType:
+          type: string
+          enum: [FIXTURE]
+          description: Typed event discriminator; always `FIXTURE`.
+          example: FIXTURE
+        occurredAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+        competitionId:
+          $ref: '#/components/schemas/CompetitionId'
+        competitionName:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Human-readable competition/league display name (operator-agnostic; no casino-specific copy).
+          example: Virtual Soccer League — Slice 1
+        homeTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Home team display name.
+          example: Northbridge FC
+        awayTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Away team display name.
+          example: Riverside Athletic
+        kickoffAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+
+    OddsSelection:
+      type: object
+      additionalProperties: false
+      required: [selectionCode, status, odds]
+      description: Selection entry in a full active-market pre-match odds snapshot; typed status + string decimal odds.
+      properties:
+        selectionCode:
+          $ref: '#/components/schemas/SelectionCode'
+        status:
+          $ref: '#/components/schemas/TypedMarketStatus'
+        odds:
+          $ref: '#/components/schemas/DecimalOdds'
+
+    OddsMarket:
+      type: object
+      additionalProperties: false
+      required: [marketId, name, status, selections]
+      description: Market entry in a full active-market pre-match odds snapshot (`ODDS` carries all active markets).
+      properties:
+        marketId:
+          $ref: '#/components/schemas/MarketId'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Human-readable market display name (operator-agnostic).
+          example: Match Result (1X2)
+        status:
+          $ref: '#/components/schemas/TypedMarketStatus'
+        selections:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OddsSelection'
+          description: Full active selection list for the market; omitted selections are fail-closed suspended/anomaly on consumption, never treated as open.
+
+    OddsEventPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - schemaVersion
+        - messageId
+        - seriesId
+        - sequenceNumber
+        - eventType
+        - occurredAt
+        - snapshotType
+        - validUntil
+        - oddsVersion
+        - info
+        - markets
+      description: |
+        `ODDS` event payload — full active-market pre-match odds snapshot for a
+        `seriesId` (`REQ-FB-008`). Carries explicit `snapshotType`, event-time
+        `validUntil`, `oddsVersion`, contextual `info`, and typed market/selection
+        states. Live in-play odds are Slice 2 (`REQ-FB-101`) and excluded.
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+          description: Exact feed schema version supported by Slice 1 consumers.
+          example: 1
+        messageId:
+          type: string
+          format: uuid
+          description: Globally unique UUID message identifier (dedup key).
+          example: 4a6f8c2e-9b1d-4e3f-8a7c-5d6e7f8a9b0c
+        seriesId:
+          $ref: '#/components/schemas/SeriesId'
+        sequenceNumber:
+          type: integer
+          minimum: 2
+          description: Strictly increasing per-`seriesId` event sequence (greater than the prior event's sequenceNumber; FIXTURE is 1).
+          example: 2
+        eventType:
+          type: string
+          enum: [ODDS]
+          description: Typed event discriminator; always `ODDS`.
+          example: ODDS
+        occurredAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+        snapshotType:
+          type: string
+          enum: [PRE_MATCH]
+          description: |
+            Explicit odds snapshot type. Slice 1 produces only `PRE_MATCH`
+            full active-market pre-match snapshots; no live/in-play snapshot
+            semantics are part of this Slice 1 contract. Future Slice 2 snapshot
+            types are additive contract evolution (`REQ-FB-101`, `BACKWARD_TRANSITIVE`
+            validation in CI).
+          example: PRE_MATCH
+        validUntil:
+          type: string
+          format: date-time
+          description: |
+            Required event-time expiry instant for the odds snapshot (ISO-8601
+            UTC). Betting placement/finalize accepts only while
+            `clock.instant() <= validUntil` (inclusive) using the injected
+            `Clock`; receive-time is never used (`REQ-FB-029`, `A5`). No
+            snapshot may omit `validUntil`.
+          example: '2026-12-17T12:06:00Z'
+        oddsVersion:
+          type: integer
+          minimum: 1
+          description: |
+            Snapshot odds version. Changes exactly when any odds value in the
+            snapshot changes; unchanged odds values keep the same version across
+            a republished snapshot (`REQ-FB-008`).
+          example: 1
+        info:
+          $ref: '#/components/schemas/OddsContextInfo'
+        markets:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OddsMarket'
+          description: Full active-market list for the match. Replaces the local read model's markets/selections for this match on apply; omitted previously known selections must be fail-closed suspended with anomaly handling, never kept open.
+
+    SelectionResultOutcome:
+      type: object
+      additionalProperties: false
+      required: [marketId, selectionCode, result, partial]
+      description: One irreversible selection result inside a `RESULT` event; closed selections never reopen in v1.
+      properties:
+        marketId:
+          $ref: '#/components/schemas/MarketId'
+        selectionCode:
+          $ref: '#/components/schemas/SelectionCode'
+        result:
+          $ref: '#/components/schemas/SelectionResultValue'
+        partial:
+          type: boolean
+          description: Explicit partial-result/void flag (`false` for a normal full result; preserved for audit/future use per `OQ-FB-11`; Slice 1 settlement of `VOID` is a full-stake ADR-007 refund).
+          example: false
+
+    ResultEventPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - schemaVersion
+        - messageId
+        - seriesId
+        - sequenceNumber
+        - eventType
+        - occurredAt
+        - results
+      description: |
+        `RESULT` event payload published as selections close (`REQ-FB-010`).
+        Carries typed `WON`/`LOST`/`VOID` results with explicit `partial` flags.
+        Closed selections are strictly irreversible in v1; duplicate/second
+        `RESULT` for an already-recorded selection is a no-op on consumption.
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+          description: Exact feed schema version supported by Slice 1 consumers.
+          example: 1
+        messageId:
+          type: string
+          format: uuid
+          description: Globally unique UUID message identifier (dedup key).
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        seriesId:
+          $ref: '#/components/schemas/SeriesId'
+        sequenceNumber:
+          type: integer
+          minimum: 2
+          description: Strictly increasing per-`seriesId` event sequence (greater than the prior event's sequenceNumber; FIXTURE is 1).
+          example: 3
+        eventType:
+          type: string
+          enum: [RESULT]
+          description: Typed event discriminator; always `RESULT`.
+          example: RESULT
+        occurredAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+        results:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SelectionResultOutcome'
+          description: Selection outcomes closing selections for this match; each referenced `(marketId, selectionCode)` must resolve in the local read model or consumer deterministically quarantines the `seriesId` as poison.
+
+    DlqErrorCode:
+      type: string
+      enum:
+        - INVALID_JSON
+        - UNSUPPORTED_SCHEMA_VERSION
+        - MISSING_REQUIRED_FIELD
+        - INVALID_EVENT_SCHEMA
+        - UNKNOWN_SELECTION
+        - SEMANTIC_VALIDATION_ERROR
+        - UNATTRIBUTED_KEY
+      description: |
+        Closed static deterministic-poison classification enum (never raw
+        exception text, stack trace, SQL, or rejected field values). Maps to
+        fail-closed per-`seriesId` quarantine + DLQ alert + bounded
+        `vs.quarantine.total{reason}` metric; transient infrastructure failures
+        are never classified here (`REQ-FB-014`/`REQ-FB-015`, `OQ-FB-05`).
+      example: UNKNOWN_SELECTION
+
+    DlqAlertEventPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - alertSchemaVersion
+        - originalTopic
+        - partition
+        - offset
+        - seriesId
+        - messageId
+        - sequenceNumber
+        - schemaVersion
+        - errorCode
+        - traceId
+        - quarantinedAt
+        - originalPayload
+      description: |
+        Consumer-owned DLQ alert copy published by Sportsbook `DlqAlertRelay`
+        when a deterministic poison event quarantines a `seriesId`. Contains
+        only original record metadata, static error classification, trace
+        correlation metadata, and a bounded raw original feed payload; never
+        contains Sportsbook credentials, player/Service JWTs, PII, stack traces,
+        or SQL (`REQ-FB-026`). For a malformed Kafka key with no attributable
+        `seriesId`, `seriesId` uses the `__UNATTRIBUTED__` sentinel and
+        `errorCode = UNATTRIBUTED_KEY` (decision `OQ-FB-05`).
+      properties:
+        alertSchemaVersion:
+          type: integer
+          enum: [1]
+          description: Version of the DLQ alert envelope schema itself (independent of the original feed event's `schemaVersion`).
+          example: 1
+        originalTopic:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._-]{1,128}$'
+          description: Topic name of the original quarantined record (Slice 1 `vs.soccer.match-events.v1`).
+          example: vs.soccer.match-events.v1
+        partition:
+          type: integer
+          minimum: 0
+          description: Original Kafka partition of the quarantined record.
+          example: 2
+        offset:
+          type: integer
+          minimum: 0
+          description: Original Kafka offset of the quarantined record.
+          example: 1042
+        seriesId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^(?:__UNATTRIBUTED__|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$'
+          description: Original record key / match `seriesId` when attributable; otherwise the `__UNATTRIBUTED__` sentinel for the malformed-key fail-fast critical alert path.
+          example: vf-20261217-001
+        originalKey:
+          type: [string, 'null']
+          maxLength: 128
+          description: Optional original Kafka record key text when parseable (omitted/null when the key could not be decoded safely).
+        messageId:
+          type: [string, 'null']
+          format: uuid
+          description: Original feed event `messageId` when parseable; `null` when the poison record could not be parsed.
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        sequenceNumber:
+          type: [integer, 'null']
+          minimum: 1
+          description: Original feed event `sequenceNumber` when parseable; `null` otherwise.
+          example: 3
+        schemaVersion:
+          type: [integer, 'null']
+          minimum: 1
+          description: Original feed event `schemaVersion` when parseable; `null` otherwise.
+          example: 1
+        errorCode:
+          $ref: '#/components/schemas/DlqErrorCode'
+        traceId:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+          description: W3C trace id (32 lowercase hex chars) from the quarantined record/consumer trace for ops correlation; never a JWT or PII.
+          example: 4bf92f3577b34da6a3ce929d0e0e4736
+        correlationId:
+          type: [string, 'null']
+          maxLength: 128
+          description: Optional validated correlation id echoed/carried from headers or generated by the consumer; scalar metadata only.
+          example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+        quarantinedAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+        originalPayload:
+          type: string
+          maxLength: 16384
+          description: |
+            Bounded original feed record payload preserved verbatim as UTF-8
+            text for ops diagnosis/replay (may be schema-invalid or non-JSON;
+            safely truncated with `originalPayloadTruncated=true` when over the
+            bound). Engine feed payloads contain no player/bet/wallet/PII data
+            by boundary design, and Sportsbook never attaches credentials/JWTs.
+          example: '{"schemaVersion":1,"messageId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","seriesId":"vf-20261217-001","sequenceNumber":3,"eventType":"RESULT","occurredAt":"2026-12-17T15:00:00Z","results":[{"marketId":"1X2","selectionCode":"HOME","result":1,"partial":false}]}'
+        originalPayloadTruncated:
+          type: boolean
+          description: True when the raw original payload exceeded the bounded storage limit and was truncated for the alert copy.
+          example: false
+
+    CompetitionControlState:
+      type: string
+      enum: [ACTIVE, ODDS_DISABLE, ALL_DISABLE]
+      description: |
+        Reserved Slice 2 competition control state enum (`REQ-FB-103`):
+        `ACTIVE`, `ODDS_DISABLE`, `ALL_DISABLE`. Slice 1 has no producer or
+        consumer and `CompetitionControlPort` trivially returns `ACTIVE` (`A1`).
+
+    CompetitionControlEventPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - schemaVersion
+        - messageId
+        - competitionId
+        - controlState
+        - forceOddsZero
+        - occurredAt
+      description: |
+        **Slice 2 reserved contract hook (`REQ-FB-103`, `OD-5`) — not produced
+        or consumed in Slice 1.** Compacted latest-state message keyed by
+        `competitionId`; no Slice 1 implementation should create a hidden
+        producer/consumer (`OQ-FB-07`). Operator authentication/RBAC/audit and
+        audit payload fields are owned by Slice 2 `OD-5` and are intentionally
+        not invented here.
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+          description: Reserved control schema version (Slice 2 evolution governed by `BACKWARD_TRANSITIVE`).
+          example: 1
+        messageId:
+          type: string
+          format: uuid
+          description: Unique control message identifier for trace/dedup correlation.
+          example: 8d7c6b5a-4e3f-4d2c-9b1a-0f1e2d3c4b5a
+        competitionId:
+          $ref: '#/components/schemas/CompetitionId'
+        controlState:
+          $ref: '#/components/schemas/CompetitionControlState'
+        forceOddsZero:
+          type: boolean
+          description: Reserved Slice 2 operator control flag for forcing odds to zero in addition to the control state; explicit boolean (no numeric sentinel).
+          example: false
+        occurredAt:
+          $ref: '#/components/schemas/UtcTimestamp'
