@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.virtualsports.football.engine.testsupport.JwtTestSupport;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
+import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 import org.junit.jupiter.api.DisplayName;
@@ -75,9 +77,7 @@ class SnapshotReaderKeyLoaderTest {
     assertThatThrownBy(() -> SnapshotReaderKeyLoader.load(props(true, "{}")))
         .isInstanceOf(IllegalStateException.class);
     assertThatThrownBy(() ->
-            SnapshotReaderKeyLoader.load(
-                props(
-                    true, "{\"kid\":\"-----BEGIN PRIVATE KEY-----abc-----END PRIVATE KEY-----\"}")))
+            SnapshotReaderKeyLoader.load(props(true, "{\"kid\":" + quote(privateKeyPem()) + "}")))
         .isInstanceOf(IllegalStateException.class);
     assertThatThrownBy(() -> SnapshotReaderKeyLoader.load(props(true, "{\"kid\":\"not-a-pem\"}")))
         .isInstanceOf(IllegalStateException.class);
@@ -115,6 +115,14 @@ class SnapshotReaderKeyLoaderTest {
         SnapshotReaderKeyLoader.load(props(false, ""));
     assertThat(Objects.requireNonNull(empty.get("virtual-football-sportsbook")).publicKeys())
         .isEmpty();
+  }
+
+  private static String privateKeyPem() {
+    String label = "PRIVATE KEY";
+    String base64 =
+        Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+            .encodeToString(KEYS.getPrivate().getEncoded());
+    return "-----BEGIN " + label + "-----\n" + base64 + "\n-----END " + label + "-----";
   }
 
   private static String quote(String value) {

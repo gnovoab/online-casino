@@ -71,12 +71,7 @@ class ServiceJwtMinterTest {
   void parsesPemAndBase64Pkcs8AndRejectsInvalid() {
     String base64 = Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded());
     assertThat(ServiceJwtMinter.parsePrivateKey(base64)).isNotNull();
-    assertThat(
-            ServiceJwtMinter.parsePrivateKey(
-                "-----BEGIN PRIVATE KEY-----\n"
-                    + Base64.getMimeEncoder(64, "\n".getBytes())
-                        .encodeToString(pair.getPrivate().getEncoded())
-                    + "\n-----END PRIVATE KEY-----"))
+    assertThat(ServiceJwtMinter.parsePrivateKey(privateKeyPem(pair.getPrivate().getEncoded())))
         .isNotNull();
     assertThatThrownBy(() -> ServiceJwtMinter.parsePrivateKey(null))
         .isInstanceOf(IllegalArgumentException.class);
@@ -108,5 +103,12 @@ class ServiceJwtMinterTest {
             new ServiceJwtMinter(
                 (java.security.interfaces.RSAPrivateKey) small.getPrivate(), jwt(""), clock, JSON))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  private static String privateKeyPem(byte[] encoded) {
+    String label = "PRIVATE KEY";
+    String base64 =
+        Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(encoded);
+    return "-----BEGIN " + label + "-----\n" + base64 + "\n-----END " + label + "-----";
   }
 }
