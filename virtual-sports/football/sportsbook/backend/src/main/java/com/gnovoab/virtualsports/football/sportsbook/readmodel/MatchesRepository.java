@@ -157,9 +157,12 @@ public class MatchesRepository {
     List<String> seriesIds =
         jdbc.sql(
                 "SELECT series_id FROM matches WHERE quarantined = true"
-                    + " AND replay_state = 'REQUESTED' ORDER BY series_id"
-                    + " LIMIT :batchSize FOR UPDATE SKIP LOCKED")
+                    + " AND (replay_state = 'REQUESTED'"
+                    + " OR (replay_state = 'IN_PROGRESS'"
+                    + " AND (replay_lease_expires_at IS NULL OR replay_lease_expires_at <= :now)))"
+                    + " ORDER BY series_id LIMIT :batchSize FOR UPDATE SKIP LOCKED")
             .param("batchSize", batchSize)
+            .param("now", Timestamp.from(now))
             .query(String.class)
             .list();
     return seriesIds.stream()

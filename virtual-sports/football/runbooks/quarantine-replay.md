@@ -58,12 +58,16 @@ WHERE series_id = :seriesId
   AND replay_state = 'NONE'
 RETURNING series_id, quarantined_at, replay_requested_at;
 -- Expect exactly 1 row; if 0 rows, wait/observe (IN_PROGRESS) or escalate.
+-- An IN_PROGRESS row whose replay_lease_expires_at is NULL or <= :now is
+-- automatically reclaimed by QuarantineReplayWorker with a fresh fencing token
+-- (old workers are fenced by token), so operator SQL must not clear it manually.
 COMMIT;
 ```
 
 ## 4. Observe replay
 
-`QuarantineReplayWorker` claims `REQUESTED` rows with fresh fenced lease tokens, sets
+`QuarantineReplayWorker` claims `REQUESTED` rows and expired `IN_PROGRESS` replay leases
+(`replay_lease_expires_at IS NULL OR <= :now`) with fresh fenced lease tokens, sets
 `IN_PROGRESS`, applies buffered rows strictly `ORDER BY partition, kafka_offset` through the
 same validation/apply pipeline as the consumer (each row its own short transaction; no HTTP),
 records `applied_at`/`replayed_at`/`replay_outcome` (`APPLIED`/`FENCED`/`FAILED`), and clears
