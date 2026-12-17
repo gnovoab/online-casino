@@ -152,6 +152,7 @@ class RateLimitFilterTest {
       MockHttpServletResponse res21 = new MockHttpServletResponse();
       filter.doFilter(req21, res21, passThrough);
       assertThat(res21.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+      assertThat(res21.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
       assertThat(res21.getHeader(HttpHeaders.RETRY_AFTER)).isNotNull();
       assertThat(res21.getHeader(RateLimitFilter.HEADER_REMAINING)).isEqualTo("0");
       assertThat(res21.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
@@ -183,6 +184,7 @@ class RateLimitFilterTest {
     filter.doFilter(req, res, (r, s) -> {});
 
     assertThat(res.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+    assertThat(res.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
     assertThat(res.getContentAsString()).contains("MALFORMED_REQUEST_PATH");
   }
 
@@ -311,6 +313,7 @@ class RateLimitFilterTest {
     assertThat(res.getHeader(HttpHeaders.VARY)).contains(HttpHeaders.ORIGIN);
     assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
     assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
     assertThat(res.getContentAsString())
         .contains("\"status\":503")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")

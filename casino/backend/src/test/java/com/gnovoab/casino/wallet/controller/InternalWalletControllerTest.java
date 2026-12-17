@@ -38,7 +38,11 @@ class InternalWalletControllerTest {
     controller =
         new InternalWalletController(
             walletService,
-            new WalletProperties(new BigDecimal("10000.00"), new BigDecimal("1000000.00"), 48L));
+            new WalletProperties(
+                new BigDecimal("10000.00"),
+                new BigDecimal("1000000.00"),
+                48L,
+                new BigDecimal("1000")));
   }
 
   @Test
@@ -302,7 +306,7 @@ class InternalWalletControllerTest {
             "round-001",
             Instant.parse("2026-12-16T10:00:00Z"));
     when(walletService.getLedgerEntry(
-            playerId, "round-001", TransactionType.WAGER, "classic-3reel"))
+            playerId, "round-001", TransactionType.WAGER, "classic-3reel", Set.of("classic-3reel")))
         .thenReturn(response);
 
     var result =

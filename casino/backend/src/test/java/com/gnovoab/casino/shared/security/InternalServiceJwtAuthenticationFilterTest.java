@@ -40,7 +40,8 @@ class InternalServiceJwtAuthenticationFilterTest {
   private static final KeyPair KEY_2 = ServiceJwtTestSupport.generateKeyPair();
   private static final KeyPair UNKNOWN_KEY = ServiceJwtTestSupport.generateKeyPair();
   private static final WalletProperties WALLET_PROPERTIES =
-      new WalletProperties(new BigDecimal("10000.00"), new BigDecimal("1000000.00"), 48);
+      new WalletProperties(
+          new BigDecimal("10000.00"), new BigDecimal("1000000.00"), 48, new BigDecimal("1000"));
 
   private InternalServiceJwtAuthenticationFilter filter;
 

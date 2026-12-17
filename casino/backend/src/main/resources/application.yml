@@ -106,6 +106,7 @@ casino:
     max-wager-amount: 10000.00
     max-payout-amount: 1000000.00
     self-excluded-payout-window-hours: 48
+    high-multiplier-threshold: 1000
 
 resilience4j:
   retry:

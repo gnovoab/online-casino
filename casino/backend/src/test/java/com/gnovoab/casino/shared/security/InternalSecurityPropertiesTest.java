@@ -69,6 +69,31 @@ class InternalSecurityPropertiesTest {
   }
 
   @Test
+  @DisplayName("audience must be non-blank, trimmed, and distinct from player audience casino-api")
+  void audienceValidated() {
+    for (String badAudience : new String[] {"", "   ", " casino-wallet-internal ", "casino-api"}) {
+      InternalSecurityProperties props =
+          new InternalSecurityProperties(
+              true,
+              badAudience,
+              300,
+              30,
+              true,
+              600,
+              600,
+              600,
+              8192,
+              0.60,
+              Map.of(
+                  "slot-engine",
+                  client(Map.of("kid-1", PEM), Set.of("classic-3reel"), null, null)));
+      assertThatThrownBy(() -> props.validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("audience");
+    }
+  }
+
+  @Test
   @DisplayName("max-token-ttl-seconds and clock-skew-seconds bounds are enforced")
   void ttlAndSkewBoundsEnforced() {
     assertThatThrownBy(() ->

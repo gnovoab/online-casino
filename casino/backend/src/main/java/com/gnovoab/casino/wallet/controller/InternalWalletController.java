@@ -112,7 +112,6 @@ public class InternalWalletController {
           @Nullable String idempotencyKey,
       @Parameter(description = "Optional correlation ID for distributed tracing", required = false)
           @RequestHeader(name = "X-Correlation-Id", required = false)
-          @Pattern(regexp = "^[A-Za-z0-9._-]{1,128}$")
           @Nullable String correlationId,
       @Valid @RequestBody InternalWalletMutationRequest request,
       Authentication authentication) {
@@ -204,7 +203,6 @@ public class InternalWalletController {
           @Nullable String idempotencyKey,
       @Parameter(description = "Optional correlation ID for distributed tracing", required = false)
           @RequestHeader(name = "X-Correlation-Id", required = false)
-          @Pattern(regexp = "^[A-Za-z0-9._-]{1,128}$")
           @Nullable String correlationId,
       @Valid @RequestBody InternalWalletMutationRequest request,
       Authentication authentication) {
@@ -297,7 +295,6 @@ public class InternalWalletController {
           String gameId,
       @Parameter(description = "Optional correlation ID for distributed tracing", required = false)
           @RequestHeader(name = "X-Correlation-Id", required = false)
-          @Pattern(regexp = "^[A-Za-z0-9._-]{1,128}$")
           @Nullable String correlationId,
       Authentication authentication) {
 
@@ -319,7 +316,8 @@ public class InternalWalletController {
     requireAllowedGame(principal, gameId);
 
     WalletTransactionResponse response =
-        walletService.getLedgerEntry(playerId, externalReferenceId, type, gameId);
+        walletService.getLedgerEntry(
+            playerId, externalReferenceId, type, gameId, principal.allowedGameIds());
 
     return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(response);
   }

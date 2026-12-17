@@ -1,6 +1,5 @@
 package com.gnovoab.casino.shared.security;
 
-import jakarta.servlet.http.HttpServletResponse;
 import java.util.Arrays;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
@@ -30,15 +29,14 @@ public class JwksController {
   @GetMapping(value = "/.well-known/jwks.json", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<JwksResponse> getJwks(
       @RequestHeader(name = HttpHeaders.IF_NONE_MATCH, required = false)
-          @Nullable String ifNoneMatch,
-      HttpServletResponse response) {
+          @Nullable String ifNoneMatch) {
 
     String etag = jwtService.getJwksETag();
-    response.setHeader(HttpHeaders.ETAG, etag);
-    response.setHeader(HttpHeaders.CACHE_CONTROL, JWKS_CACHE_CONTROL);
-
     if (matchesIfNoneMatch(ifNoneMatch, etag)) {
-      return ResponseEntity.status(HttpStatus.NOT_MODIFIED).build();
+      return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+          .header(HttpHeaders.ETAG, etag)
+          .header(HttpHeaders.CACHE_CONTROL, JWKS_CACHE_CONTROL)
+          .build();
     }
     return ResponseEntity.ok()
         .header(HttpHeaders.ETAG, etag)

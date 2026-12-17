@@ -93,7 +93,11 @@ class WalletTransactionServiceGameTest {
             walletRepository,
             ledgerEntryRepository,
             idempotencyRecordRepository,
-            new WalletProperties(new BigDecimal("10000.00"), new BigDecimal("1000000.00"), 48L),
+            new WalletProperties(
+                new BigDecimal("10000.00"),
+                new BigDecimal("1000000.00"),
+                48L,
+                new BigDecimal("1000")),
             Clock.fixed(NOW, ZoneOffset.UTC),
             meterRegistry);
     playerId = UUID.randomUUID();

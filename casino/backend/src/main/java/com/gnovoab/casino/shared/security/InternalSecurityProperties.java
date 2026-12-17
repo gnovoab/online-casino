@@ -64,6 +64,13 @@ public record InternalSecurityProperties(
       throw new IllegalStateException(
           "casino.security.internal-services.max-token-ttl-seconds must be in [1, 300]");
     }
+    if (audience == null
+        || audience.isBlank()
+        || !audience.equals(audience.trim())
+        || "casino-api".equals(audience)) {
+      throw new IllegalStateException(
+          "casino.security.internal-services.audience must be non-blank and distinct from player audience 'casino-api'");
+    }
     if (clockSkewSeconds < 0 || clockSkewSeconds > 60) {
       throw new IllegalStateException(
           "casino.security.internal-services.clock-skew-seconds must be in [0, 60]");

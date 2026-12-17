@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -48,6 +49,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     } catch (RuntimeException ex) {
       LOG.warn("Correlation ID resolution failed: {}", ex.getClass().getName());
       MDC.remove(MDC_KEY);
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
       response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
       response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);

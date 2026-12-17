@@ -22,6 +22,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -50,7 +51,11 @@ class WalletServiceTest {
             walletRepository,
             playerAccessStatusPort,
             walletTransactionService,
-            new WalletProperties(new BigDecimal("10000.00"), new BigDecimal("1000000.00"), 48L));
+            new WalletProperties(
+                new BigDecimal("10000.00"),
+                new BigDecimal("1000000.00"),
+                48L,
+                new BigDecimal("1000")));
   }
 
   @Test
@@ -386,16 +391,63 @@ class WalletServiceTest {
         .thenReturn(expected);
 
     assertThat(
-            service.getLedgerEntry(playerId, "round-001", TransactionType.WAGER, "classic-3reel"))
+            service.getLedgerEntry(
+                playerId,
+                "round-001",
+                TransactionType.WAGER,
+                "classic-3reel",
+                Set.of("classic-3reel")))
         .isEqualTo(expected);
-    assertValidationError(
-        () -> service.getLedgerEntry(null, "round-001", TransactionType.WAGER, "classic-3reel"));
     assertValidationError(() ->
-        service.getLedgerEntry(playerId, "round-001", TransactionType.DEPOSIT, "classic-3reel"));
+        service.getLedgerEntry(
+            null, "round-001", TransactionType.WAGER, "classic-3reel", Set.of("classic-3reel")));
     assertValidationError(() ->
-        service.getLedgerEntry(playerId, "bad space", TransactionType.WAGER, "classic-3reel"));
+        service.getLedgerEntry(
+            playerId,
+            "round-001",
+            TransactionType.DEPOSIT,
+            "classic-3reel",
+            Set.of("classic-3reel")));
     assertValidationError(() ->
-        service.getLedgerEntry(playerId, "round-001", TransactionType.WAGER, "Classic-3Reel"));
+        service.getLedgerEntry(
+            playerId,
+            "bad space",
+            TransactionType.WAGER,
+            "classic-3reel",
+            Set.of("classic-3reel")));
+    assertValidationError(() ->
+        service.getLedgerEntry(
+            playerId,
+            "round-001",
+            TransactionType.WAGER,
+            "Classic-3Reel",
+            Set.of("classic-3reel")));
+  }
+
+  @Test
+  @DisplayName("Lookup service-layer defense denies disallowed or missing allowedGameIds 403")
+  void lookupRejectsDisallowedGameAtServiceLayer() {
+    UUID playerId = UUID.randomUUID();
+    assertThatThrownBy(() ->
+            service.getLedgerEntry(
+                playerId,
+                "round-001",
+                TransactionType.WAGER,
+                "classic-3reel",
+                Set.of("other-game")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("GAME_ACCESS_DENIED");
+        });
+    assertThatThrownBy(() ->
+            service.getLedgerEntry(
+                playerId, "round-001", TransactionType.WAGER, "classic-3reel", null))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex ->
+            assertThat(((CasinoException) ex).getErrorCode()).isEqualTo("GAME_ACCESS_DENIED"));
+    verifyNoInteractions(walletTransactionService);
   }
 
   @Test

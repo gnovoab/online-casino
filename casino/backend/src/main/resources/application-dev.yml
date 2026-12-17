@@ -40,6 +40,8 @@ casino:
       clients:
         slot-engine:
           keys:
+            # DEV/TEST-ONLY static RSA public key fixture (no private key is committed; never
+            # reuse this key in production). Production supplies SLOT_ENGINE_PUBLIC_KEY_PEM.
             slot-engine-2026-01: |
               -----BEGIN PUBLIC KEY-----
               MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxMrT60jqYaq8M/2qBWZS

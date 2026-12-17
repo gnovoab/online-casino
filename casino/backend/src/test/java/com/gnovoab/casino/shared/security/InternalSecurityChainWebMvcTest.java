@@ -168,6 +168,28 @@ class InternalSecurityChainWebMvcTest {
   }
 
   @Test
+  @DisplayName("Malformed X-Correlation-Id is replaced with a fresh UUID, never 400")
+  void malformedCorrelationIdIsReplacedAndNeverRejected() throws Exception {
+    String token = InternalSecurityTestTokens.validServiceToken();
+    MvcResult result =
+        mockMvc
+            .perform(
+                post("/v1/internal/wallets/" + UUID.randomUUID() + "/wagers")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                    .header("Idempotency-Key", "wager:round-001")
+                    .header("X-Correlation-Id", "bad correlation value")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        "{\"amount\":2.50,\"gameId\":\"blackjack\",\"externalReferenceId\":\"round-001\"}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.errorCode").value("GAME_ACCESS_DENIED"))
+            .andReturn();
+    String correlationId = result.getResponse().getHeader("X-Correlation-Id");
+    assertThat(correlationId).isNotNull().isNotEqualTo("bad correlation value");
+    assertThat(UUID.fromString(correlationId)).isNotNull();
+  }
+
+  @Test
   @DisplayName("Request body above 8 KB returns 413 PAYLOAD_TOO_LARGE with no-store before binding")
   void oversizedBodyReturns413() throws Exception {
     MockHttpServletRequestBuilder request =

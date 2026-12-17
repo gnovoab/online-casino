@@ -36,6 +36,23 @@ class InternalSecurityDisabledIntegrationTest {
   @Autowired private JwtService jwtService;
 
   @Test
+  @DisplayName("enabled=false with completely missing Authorization header returns 403 FORBIDDEN")
+  void disabledChainMissingAuthorizationFailsClosedWith403() throws Exception {
+    mockMvc
+        .perform(
+            get("/v1/internal/wallets/" + UUID.randomUUID() + "/ledger-entries")
+                .queryParam("externalReferenceId", "round-001")
+                .queryParam("type", "WAGER")
+                .queryParam("gameId", "classic-3reel")
+                .header(HttpHeaders.ORIGIN, "http://localhost:5173"))
+        .andExpect(status().isForbidden())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+        .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
+  }
+
+  @Test
   @DisplayName("enabled=false denies all /v1/internal/** with 403 FORBIDDEN, never falling through")
   void disabledChainDeniesAllInternalRequests() throws Exception {
     String playerToken = jwtService.issueAccessToken(UUID.randomUUID(), "disabled_user");

@@ -84,6 +84,8 @@ class CorrelationIdFilterTest {
 
     assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
     assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getHeader(org.springframework.http.HttpHeaders.CACHE_CONTROL))
+        .isEqualTo("no-store");
     assertThat(res.getContentAsString())
         .contains("\"status\":503")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")

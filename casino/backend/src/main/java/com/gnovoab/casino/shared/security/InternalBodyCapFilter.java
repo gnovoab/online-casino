@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.Charset;
@@ -20,11 +21,14 @@ import org.springframework.http.MediaType;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Pre-deserialization request body cap for internal wallet write endpoints (ADR-006 D6, TM-M1).
- * Rejects payloads above the configured byte limit with {@code 413 PAYLOAD_TOO_LARGE} before JSON
- * binding occurs. Not annotated with @Component; instantiated directly in SecurityConfig.
+ * Pre-deserialization request body cap for internal wallet endpoints (ADR-006 D6, TM-M1). Reads at
+ * most {@code maxBodyBytes + 1} bytes via a bounded loop (never {@code readAllBytes()} on the raw
+ * request stream) and rejects with {@code 413 PAYLOAD_TOO_LARGE} as soon as the cap is exceeded.
+ * Not annotated with @Component; instantiated directly in SecurityConfig.
  */
 public class InternalBodyCapFilter extends OncePerRequestFilter {
+
+  private static final int READ_BUFFER_SIZE = 4096;
 
   private final int maxBodyBytes;
 
@@ -41,12 +45,28 @@ public class InternalBodyCapFilter extends OncePerRequestFilter {
       writePayloadTooLarge(response);
       return;
     }
-    byte[] body = request.getInputStream().readAllBytes();
-    if (body.length > maxBodyBytes) {
-      writePayloadTooLarge(response);
-      return;
+
+    // Bounded read: buffer at most maxBodyBytes + 1 bytes so a chunked request with missing or
+    // spoofed Content-Length cannot force unbounded memory allocation before the cap is enforced.
+    int hardLimit = maxBodyBytes + 1;
+    ByteArrayOutputStream buffered = new ByteArrayOutputStream(Math.min(maxBodyBytes, 8192));
+    byte[] chunk = new byte[Math.min(READ_BUFFER_SIZE, hardLimit)];
+    ServletInputStream input = request.getInputStream();
+    int total = 0;
+    while (total < hardLimit) {
+      int remaining = hardLimit - total;
+      int read = input.read(chunk, 0, Math.min(chunk.length, remaining));
+      if (read == -1) {
+        break;
+      }
+      total += read;
+      if (total > maxBodyBytes) {
+        writePayloadTooLarge(response);
+        return;
+      }
+      buffered.write(chunk, 0, read);
     }
-    filterChain.doFilter(new CachedBodyRequest(request, body), response);
+    filterChain.doFilter(new CachedBodyRequest(request, buffered.toByteArray()), response);
   }
 
   private void writePayloadTooLarge(HttpServletResponse response) throws IOException {

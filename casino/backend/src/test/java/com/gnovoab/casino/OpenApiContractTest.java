@@ -64,19 +64,21 @@ class OpenApiContractTest {
   void openApiSpecFilesMatchSplitContract() throws Exception {
     Path internal = Path.of("../openapi-internal-wallet.yaml");
     Path publicSpec = Path.of("../openapi-phase-1.yaml");
-    if (Files.exists(internal) && Files.exists(publicSpec)) {
-      String internalYaml = Files.readString(internal);
-      String publicYaml = Files.readString(publicSpec);
-      assertThat(internalYaml)
-          .contains("/v1/internal/wallets/{playerId}/wagers")
-          .contains("/v1/internal/wallets/{playerId}/payouts")
-          .contains("/v1/internal/wallets/{playerId}/ledger-entries")
-          .contains("/.well-known/jwks.json");
-      assertThat(publicYaml)
-          .doesNotContain("/v1/internal/")
-          .doesNotContain("/.well-known/jwks.json")
-          .contains("enum: [DEPOSIT, WITHDRAWAL, WAGER, PAYOUT]")
-          .contains("externalReferenceId:");
-    }
+    assertThat(Files.exists(internal)).as("internal OpenAPI spec %s must exist", internal).isTrue();
+    assertThat(Files.exists(publicSpec))
+        .as("public OpenAPI spec %s must exist", publicSpec)
+        .isTrue();
+    String internalYaml = Files.readString(internal);
+    String publicYaml = Files.readString(publicSpec);
+    assertThat(internalYaml)
+        .contains("/v1/internal/wallets/{playerId}/wagers")
+        .contains("/v1/internal/wallets/{playerId}/payouts")
+        .contains("/v1/internal/wallets/{playerId}/ledger-entries")
+        .contains("/.well-known/jwks.json");
+    assertThat(publicYaml)
+        .doesNotContain("/v1/internal/")
+        .doesNotContain("/.well-known/jwks.json")
+        .contains("enum: [DEPOSIT, WITHDRAWAL, WAGER, PAYOUT]")
+        .contains("externalReferenceId:");
   }
 }

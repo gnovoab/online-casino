@@ -11,6 +11,7 @@ import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
@@ -131,12 +132,23 @@ public class WalletService {
    */
   @Transactional(readOnly = true)
   public WalletTransactionResponse getLedgerEntry(
-      @Nullable UUID playerId, String externalReferenceId, TransactionType type, String gameId) {
+      @Nullable UUID playerId,
+      String externalReferenceId,
+      TransactionType type,
+      String gameId,
+      @Nullable Set<String> allowedGameIds) {
     if (playerId == null
         || (type != TransactionType.WAGER && type != TransactionType.PAYOUT)
         || !EXTERNAL_REFERENCE_PATTERN.matcher(externalReferenceId).matches()
         || !GAME_ID_PATTERN.matcher(gameId).matches()) {
       throw validationError("Request validation failed.");
+    }
+    if (allowedGameIds == null || !allowedGameIds.contains(gameId)) {
+      throw new CasinoException(
+          HttpStatus.FORBIDDEN,
+          "GAME_ACCESS_DENIED",
+          "Game Access Denied",
+          "Authenticated game service is not authorized to access the requested gameId.");
     }
     return walletTransactionService.getLedgerEntry(playerId, externalReferenceId, type, gameId);
   }

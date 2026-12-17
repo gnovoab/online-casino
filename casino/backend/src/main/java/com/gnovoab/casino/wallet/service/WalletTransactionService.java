@@ -75,7 +75,6 @@ public class WalletTransactionService {
   private static final Logger LOG = LoggerFactory.getLogger(WalletTransactionService.class);
   private static final Duration IDEMPOTENCY_RETENTION = Duration.ofHours(24);
   private static final Pattern GAME_ID_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
-  private static final BigDecimal HIGH_MULTIPLIER_THRESHOLD = BigDecimal.valueOf(1000);
 
   private static final String METRIC_TRANSACTIONS = "casino.wallet.game_transactions.total";
   private static final String METRIC_DURATION = "casino.wallet.game_transactions.duration";
@@ -507,7 +506,8 @@ public class WalletTransactionService {
           }
         };
 
-    if (normalizedAmount.compareTo(wagerEntry.getAmount().multiply(HIGH_MULTIPLIER_THRESHOLD))
+    if (normalizedAmount.compareTo(
+            wagerEntry.getAmount().multiply(walletProperties.highMultiplierThreshold()))
         > 0) {
       incrementPayoutAnomaly(ANOMALY_HIGH_MULTIPLIER, serviceId, gameId);
     }
