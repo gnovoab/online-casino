@@ -8,6 +8,7 @@ import com.gnovoab.virtualsports.football.engine.outbox.LeaseLostException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +29,7 @@ public class LeagueScheduler {
   private final LeagueService leagueService;
   private final MatchSchedulingPort matchSchedulingPort;
   private final FixtureSchedule fixtureSchedule;
+  private Optional<Instant> lastSkippedKickoff = Optional.empty();
 
   public LeagueScheduler(
       Clock clock,
@@ -44,12 +46,26 @@ public class LeagueScheduler {
   public void tick() {
     Instant now = clock.instant();
     League league = leagueService.ensureActiveLeague(now);
-    Instant kickoff = fixtureSchedule.nextKickoff(now);
-    FixtureCreationResult creation =
-        matchSchedulingPort.createFixtureIfAbsent(
-            new FixtureCreationRequest(league.id(), league.code(), league.name(), kickoff, now));
-    if (creation.created() && creation.seriesId() != null && creation.leaseToken() != null) {
-      runWithLease(creation.seriesId(), creation.leaseToken(), now);
+    Optional<Instant> dueKickoff = fixtureSchedule.dueKickoff(now);
+    if (dueKickoff.isPresent()) {
+      lastSkippedKickoff = Optional.empty();
+      Instant kickoff = dueKickoff.get();
+      FixtureCreationResult creation =
+          matchSchedulingPort.createFixtureIfAbsent(
+              new FixtureCreationRequest(league.id(), league.code(), league.name(), kickoff, now));
+      if (creation.created() && creation.seriesId() != null && creation.leaseToken() != null) {
+        runWithLease(creation.seriesId(), creation.leaseToken(), now);
+      }
+    } else {
+      Instant next = fixtureSchedule.nextKickoff(now);
+      if (now.isAfter(fixtureSchedule.creationDueAt(next))
+          && !lastSkippedKickoff.equals(Optional.of(next))) {
+        LOG.warn(
+            "Skipping imminent fixture slot kickoff={} at now={}: creation window elapsed",
+            next,
+            now);
+        lastSkippedKickoff = Optional.of(next);
+      }
     }
     List<LeaseClaim> claims = matchSchedulingPort.claimDueMatches(now);
     for (LeaseClaim claim : claims) {

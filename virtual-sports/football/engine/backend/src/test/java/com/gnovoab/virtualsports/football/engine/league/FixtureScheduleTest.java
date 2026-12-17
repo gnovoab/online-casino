@@ -36,6 +36,25 @@ class FixtureScheduleTest {
   }
 
   @Test
+  @DisplayName("dueKickoff admits only the bounded creation window and skips imminent slots")
+  void dueKickoffUsesBoundedCreationWindow() {
+    assertThat(schedule.dueKickoff(Instant.parse("2026-12-17T12:00:00Z")))
+        .contains(Instant.parse("2026-12-17T13:30:00Z"));
+    assertThat(schedule.dueKickoff(Instant.parse("2026-12-17T12:00:59Z")))
+        .contains(Instant.parse("2026-12-17T13:30:00Z"));
+    assertThat(schedule.dueKickoff(Instant.parse("2026-12-17T12:01:01Z"))).isEmpty();
+    assertThat(schedule.dueKickoff(Instant.parse("2026-12-17T13:29:30Z"))).isEmpty();
+    assertThat(schedule.dueKickoff(Instant.parse("2026-12-17T13:30:00Z")))
+        .contains(Instant.parse("2026-12-17T15:00:00Z"));
+
+    FixtureSchedule shortLead = new FixtureSchedule(90, 30);
+    assertThat(shortLead.dueKickoff(Instant.parse("2026-12-17T12:59:59Z"))).isEmpty();
+    assertThat(shortLead.dueKickoff(Instant.parse("2026-12-17T13:00:00Z")))
+        .contains(Instant.parse("2026-12-17T13:30:00Z"));
+    assertThat(shortLead.dueKickoff(Instant.parse("2026-12-17T13:29:30Z"))).isEmpty();
+  }
+
+  @Test
   @DisplayName("derives deterministic URL-safe seriesId from kickoff date and slot")
   void derivesSeriesId() {
     assertThat(schedule.seriesIdFor(Instant.parse("2026-12-17T13:30:00Z")))

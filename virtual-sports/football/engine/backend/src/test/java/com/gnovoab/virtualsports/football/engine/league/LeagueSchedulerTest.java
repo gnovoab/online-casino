@@ -141,6 +141,36 @@ class LeagueSchedulerTest {
   }
 
   @Test
+  @DisplayName("cold start near kickoff skips the imminent slot and creates the next due slot")
+  void skipsImminentSlotOnColdStart() {
+    Instant coldStart = Instant.parse("2026-12-17T13:29:30Z");
+    Instant nextDue = Instant.parse("2026-12-17T13:30:00Z");
+    com.gnovoab.virtualsports.football.engine.testsupport.MutableClock clock =
+        new com.gnovoab.virtualsports.football.engine.testsupport.MutableClock(coldStart);
+    LeagueService coldLeagueService = mock(LeagueService.class);
+    MatchSchedulingPort coldPort = mock(MatchSchedulingPort.class);
+    when(coldLeagueService.ensureActiveLeague(coldStart)).thenReturn(LEAGUE);
+    when(coldLeagueService.ensureActiveLeague(nextDue)).thenReturn(LEAGUE);
+    when(coldPort.claimDueMatches(coldStart)).thenReturn(List.of());
+    when(coldPort.claimDueMatches(nextDue)).thenReturn(List.of());
+    when(coldPort.createFixtureIfAbsent(any()))
+        .thenReturn(new FixtureCreationResult(false, null, null));
+    LeagueScheduler coldScheduler =
+        new LeagueScheduler(clock, coldLeagueService, coldPort, new FixtureSchedule(90, 90));
+
+    coldScheduler.tick();
+    verify(coldPort, never()).createFixtureIfAbsent(any());
+
+    clock.setInstant(nextDue);
+    coldScheduler.tick();
+    ArgumentCaptor<FixtureCreationRequest> request =
+        ArgumentCaptor.forClass(FixtureCreationRequest.class);
+    verify(coldPort).createFixtureIfAbsent(request.capture());
+    org.assertj.core.api.Assertions.assertThat(request.getValue().kickoff())
+        .isEqualTo(Instant.parse("2026-12-17T15:00:00Z"));
+  }
+
+  @Test
   @DisplayName("propagates scheduler DB failures so the scheduled runner backs off")
   void propagatesTickFailures() {
     when(leagueService.ensureActiveLeague(NOW))

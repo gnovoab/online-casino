@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 
 /**
  * Real-time 90-minute fixture cadence derived purely from the injected clock instant. Slot
@@ -38,6 +39,20 @@ public final class FixtureSchedule {
   /** Instant from which the next slot is due for fixture creation (kickoff - lead). */
   public Instant creationDueAt(Instant kickoff) {
     return kickoff.minusSeconds(fixtureLeadSeconds);
+  }
+
+  /**
+   * Kickoff of the slot whose bounded creation window contains {@code now}, or empty when no slot
+   * is due (including cold starts after the window for an imminent slot, which must be skipped).
+   */
+  public Optional<Instant> dueKickoff(Instant now) {
+    Instant kickoff = nextKickoff(now);
+    Instant dueAt = creationDueAt(kickoff);
+    long graceSeconds = Math.min(60L, Math.max(0L, fixtureLeadSeconds / 2));
+    if (now.isBefore(dueAt) || now.isAfter(dueAt.plusSeconds(graceSeconds))) {
+      return Optional.empty();
+    }
+    return Optional.of(kickoff);
   }
 
   /** Stable opaque series identifier for a slot, e.g. {@code vf-20261217-010}. */
