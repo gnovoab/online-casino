@@ -144,11 +144,17 @@ function refreshForRetry(generationAtSend: number): Promise<boolean> {
   return inFlightRetryRefresh;
 }
 
-export async function apiRequest<TResponse>(
+export interface ApiResult<TResponse> {
+  status: number;
+  data: TResponse;
+}
+
+/** Like {@link apiRequest} but keeps the HTTP status so callers can branch on 200/201/202. */
+export async function apiRequestDetailed<TResponse>(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   options: RequestOptions = {},
-): Promise<TResponse> {
+): Promise<ApiResult<TResponse>> {
   const authenticated = options.auth !== false;
   // Captured before the first flight so a logout that lands while this request is
   // in flight (before its 401 arrives) still invalidates the refresh/replay below.
@@ -172,8 +178,8 @@ export async function apiRequest<TResponse>(
       }
     }
   }
-  if (res.status === 204) return undefined as TResponse;
-  if (res.ok) return (await res.json()) as TResponse;
+  if (res.status === 204) return { status: 204, data: undefined as TResponse };
+  if (res.ok) return { status: res.status, data: (await res.json()) as TResponse };
   const error = parsedError ?? (await toApiError(res));
   if (
     error.status === 403 &&
@@ -184,6 +190,14 @@ export async function apiRequest<TResponse>(
     broadcastAuthEvent("self-excluded");
   }
   throw error;
+}
+
+export async function apiRequest<TResponse>(
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  options: RequestOptions = {},
+): Promise<TResponse> {
+  return (await apiRequestDetailed<TResponse>(method, path, options)).data;
 }
 
 export const registerPlayer = (req: RegisterPlayerRequest) =>
