@@ -61,6 +61,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
           PathPatternParser.defaultInstance.parse("/v1/auth/logout"));
   private static final PathPattern LOBBY_GAMES_PATTERN =
       PathPatternParser.defaultInstance.parse("/v1/lobby/games");
+  private static final PathPattern JWKS_PATTERN =
+      PathPatternParser.defaultInstance.parse("/.well-known/jwks.json");
   private static final List<PathPattern> HEALTH_PATTERNS =
       List.of(
           PathPatternParser.defaultInstance.parse("/actuator/health"),
@@ -90,6 +92,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
       return true;
     }
     if (HttpMethod.GET.matches(request.getMethod()) && LOBBY_GAMES_PATTERN.matches(path)) {
+      return true;
+    }
+    if (HttpMethod.GET.matches(request.getMethod()) && JWKS_PATTERN.matches(path)) {
       return true;
     }
     return HttpMethod.POST.matches(request.getMethod())

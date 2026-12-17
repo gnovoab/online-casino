@@ -35,7 +35,7 @@ class JwtAuthenticationFilterTest {
     jwtService = mock(JwtService.class);
     statusPort = mock(PlayerAccessStatusPort.class);
     RefreshCookieSupport cookieSupport =
-        new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true));
+        new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true, null));
     filter = new JwtAuthenticationFilter(jwtService, statusPort, cookieSupport);
     SecurityContextHolder.clearContext();
   }

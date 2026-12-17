@@ -32,10 +32,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
   public static final String HEADER_LIMIT = "RateLimit-Limit";
   public static final String HEADER_REMAINING = "RateLimit-Remaining";
   public static final String HEADER_RESET = "RateLimit-Reset";
+  public static final int JWKS_LIMIT_PER_MINUTE = 120;
 
   private static final String CANONICAL_LOGIN = "/v1/auth/login";
   private static final String CANONICAL_REGISTER = "/v1/auth/register";
   private static final String CANONICAL_REFRESH = "/v1/auth/refresh";
+  private static final String CANONICAL_JWKS = "/.well-known/jwks.json";
   private static final Logger LOG = LoggerFactory.getLogger(RateLimitFilter.class);
 
   private static final String SERVICE_UNAVAILABLE_PROBLEM_JSON =
@@ -55,6 +57,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
       PathPatternParser.defaultInstance.parse(CANONICAL_REFRESH);
   private static final PathPattern LOGOUT_PATTERN =
       PathPatternParser.defaultInstance.parse(CANONICAL_LOGOUT);
+  private static final PathPattern JWKS_PATTERN =
+      PathPatternParser.defaultInstance.parse(CANONICAL_JWKS);
 
   private final RateLimitProperties properties;
   private final Set<String> allowedOrigins;
@@ -88,6 +92,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     try {
       routeLimit = resolveRouteLimit(request);
     } catch (IllegalArgumentException ex) {
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
       response.setStatus(HttpStatus.BAD_REQUEST.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
       response
@@ -125,6 +130,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
       if (currentCount > limit) {
         SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
         response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(resetSeconds));
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
@@ -146,6 +152,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
       } catch (RuntimeException ignored) {
         // Best-effort CORS only; the 503 response below is written regardless.
       }
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
       response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
       response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);
@@ -156,10 +163,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
   }
 
   private @Nullable RouteLimit resolveRouteLimit(HttpServletRequest request) {
+    PathContainer path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
+    if (HttpMethod.GET.matches(request.getMethod()) && JWKS_PATTERN.matches(path)) {
+      return new RouteLimit(CANONICAL_JWKS, JWKS_LIMIT_PER_MINUTE);
+    }
     if (!HttpMethod.POST.matches(request.getMethod())) {
       return null;
     }
-    PathContainer path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
     if (LOGIN_PATTERN.matches(path)) {
       return new RouteLimit(CANONICAL_LOGIN, properties.loginPerMinute());
     }
