@@ -29,6 +29,7 @@ public class LeagueScheduler {
   private final LeagueService leagueService;
   private final MatchSchedulingPort matchSchedulingPort;
   private final FixtureSchedule fixtureSchedule;
+  private Optional<Instant> lastHandledKickoff = Optional.empty();
   private Optional<Instant> lastSkippedKickoff = Optional.empty();
 
   public LeagueScheduler(
@@ -50,16 +51,21 @@ public class LeagueScheduler {
     if (dueKickoff.isPresent()) {
       lastSkippedKickoff = Optional.empty();
       Instant kickoff = dueKickoff.get();
-      FixtureCreationResult creation =
-          matchSchedulingPort.createFixtureIfAbsent(
-              new FixtureCreationRequest(league.id(), league.code(), league.name(), kickoff, now));
-      if (creation.created() && creation.seriesId() != null && creation.leaseToken() != null) {
-        runWithLease(creation.seriesId(), creation.leaseToken(), now);
+      if (!lastHandledKickoff.equals(Optional.of(kickoff))) {
+        FixtureCreationResult creation =
+            matchSchedulingPort.createFixtureIfAbsent(
+                new FixtureCreationRequest(
+                    league.id(), league.code(), league.name(), kickoff, now));
+        lastHandledKickoff = Optional.of(kickoff);
+        if (creation.created() && creation.seriesId() != null && creation.leaseToken() != null) {
+          runWithLease(creation.seriesId(), creation.leaseToken(), now);
+        }
       }
     } else {
       Instant next = fixtureSchedule.nextKickoff(now);
       if (now.isAfter(fixtureSchedule.creationDueAt(next))
-          && !lastSkippedKickoff.equals(Optional.of(next))) {
+          && !lastSkippedKickoff.equals(Optional.of(next))
+          && !lastHandledKickoff.equals(Optional.of(next))) {
         LOG.warn(
             "Skipping imminent fixture slot kickoff={} at now={}: creation window elapsed",
             next,

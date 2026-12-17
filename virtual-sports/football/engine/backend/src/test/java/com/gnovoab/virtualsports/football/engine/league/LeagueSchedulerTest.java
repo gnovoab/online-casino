@@ -6,9 +6,13 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.gnovoab.virtualsports.football.engine.match.MatchSchedulingPort;
 import com.gnovoab.virtualsports.football.engine.match.MatchSchedulingPort.FixtureCreationRequest;
 import com.gnovoab.virtualsports.football.engine.match.MatchSchedulingPort.FixtureCreationResult;
@@ -21,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 
 @DisplayName("LeagueScheduler — fixture creation and fenced claim progression")
@@ -168,6 +173,38 @@ class LeagueSchedulerTest {
     verify(coldPort).createFixtureIfAbsent(request.capture());
     org.assertj.core.api.Assertions.assertThat(request.getValue().kickoff())
         .isEqualTo(Instant.parse("2026-12-17T15:00:00Z"));
+  }
+
+  @Test
+  @DisplayName("handles each fixture slot once and does not warn for an already-handled slot")
+  void suppressesRepeatedFixtureCreationAndFalseWarning() {
+    com.gnovoab.virtualsports.football.engine.testsupport.MutableClock clock =
+        new com.gnovoab.virtualsports.football.engine.testsupport.MutableClock(NOW);
+    LeagueService localLeagueService = mock(LeagueService.class);
+    MatchSchedulingPort localPort = mock(MatchSchedulingPort.class);
+    when(localLeagueService.ensureActiveLeague(any())).thenReturn(LEAGUE);
+    when(localPort.createFixtureIfAbsent(any()))
+        .thenReturn(new FixtureCreationResult(true, "vf-20261217-010", UUID.randomUUID()));
+    when(localPort.claimDueMatches(any())).thenReturn(List.of());
+    Logger logger = (Logger) LoggerFactory.getLogger(LeagueScheduler.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      LeagueScheduler localScheduler =
+          new LeagueScheduler(clock, localLeagueService, localPort, new FixtureSchedule(90, 90));
+      localScheduler.tick();
+      clock.setInstant(NOW.plusSeconds(30));
+      localScheduler.tick();
+      clock.setInstant(NOW.plusSeconds(120));
+      localScheduler.tick();
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    verify(localPort, times(1)).createFixtureIfAbsent(any());
+    org.assertj.core.api.Assertions.assertThat(appender.list)
+        .noneMatch(event -> event.getFormattedMessage().contains("Skipping imminent"));
   }
 
   @Test
