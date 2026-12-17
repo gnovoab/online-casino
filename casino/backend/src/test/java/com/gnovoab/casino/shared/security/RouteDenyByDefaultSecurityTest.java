@@ -36,7 +36,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
     properties = {
       "casino.security.jwt.allow-ephemeral-keys=true",
       "casino.security.identity-hash.allow-dev-default=true",
-      "casino.security.cors.allow-dev-default=true"
+      "casino.security.cors.allow-dev-default=true",
+      "casino.security.internal-services.clients.slot-engine.keys.slot-engine-2026-01="
+          + com.gnovoab.casino.shared.security.TestServiceKey.PUBLIC_PEM
     })
 @AutoConfigureMockMvc
 @Testcontainers

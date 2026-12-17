@@ -1,6 +1,7 @@
 package com.gnovoab.casino.wallet.controller;
 
 import com.gnovoab.casino.shared.config.OpenApiConfig;
+import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedService;
 import com.gnovoab.casino.wallet.domain.InternalWalletMutationRequest;
 import com.gnovoab.casino.wallet.domain.TransactionType;
@@ -111,12 +112,8 @@ public class InternalWalletController {
       @Valid @RequestBody InternalWalletMutationRequest request,
       Authentication authentication) {
 
-    AuthenticatedService principal = (AuthenticatedService) authentication.getPrincipal();
-    if (principal == null || !principal.isGameAllowed(request.gameId())) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN)
-          .header(HttpHeaders.CACHE_CONTROL, "no-store")
-          .body(null); // GlobalExceptionHandler will write ProblemDetail
-    }
+    AuthenticatedService principal = requireServicePrincipal(authentication);
+    requireAllowedGame(principal, request.gameId());
 
     WalletTransactionResponse response =
         walletService.debitGameWager(
@@ -203,12 +200,8 @@ public class InternalWalletController {
       @Valid @RequestBody InternalWalletMutationRequest request,
       Authentication authentication) {
 
-    AuthenticatedService principal = (AuthenticatedService) authentication.getPrincipal();
-    if (principal == null || !principal.isGameAllowed(request.gameId())) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN)
-          .header(HttpHeaders.CACHE_CONTROL, "no-store")
-          .body(null);
-    }
+    AuthenticatedService principal = requireServicePrincipal(authentication);
+    requireAllowedGame(principal, request.gameId());
 
     WalletTransactionResponse response =
         walletService.creditGamePayout(
@@ -294,23 +287,61 @@ public class InternalWalletController {
           @Nullable String correlationId,
       Authentication authentication) {
 
-    AuthenticatedService principal = (AuthenticatedService) authentication.getPrincipal();
-    if (principal == null || !principal.isGameAllowed(gameId)) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN)
-          .header(HttpHeaders.CACHE_CONTROL, "no-store")
-          .body(null);
-    }
+    AuthenticatedService principal = requireServicePrincipal(authentication);
+    requireMatch(
+        externalReferenceId,
+        EXTERNAL_REFERENCE_PATTERN,
+        "externalReferenceId must match ^[A-Za-z0-9._:/-]{1,128}$");
+    requireMatch(gameId, GAME_ID_PATTERN, "gameId must be lowercase kebab-case, 1-64 chars");
 
     // Validate type is WAGER or PAYOUT only
     if (type != TransactionType.WAGER && type != TransactionType.PAYOUT) {
-      return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-          .header(HttpHeaders.CACHE_CONTROL, "no-store")
-          .body(null);
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Lookup type must be WAGER or PAYOUT.");
     }
+    requireAllowedGame(principal, gameId);
 
     WalletTransactionResponse response =
         walletService.getLedgerEntry(playerId, externalReferenceId, type, gameId);
 
     return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(response);
+  }
+
+  private static final java.util.regex.Pattern EXTERNAL_REFERENCE_PATTERN =
+      java.util.regex.Pattern.compile("^[A-Za-z0-9._:/-]{1,128}$");
+  private static final java.util.regex.Pattern GAME_ID_PATTERN =
+      java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
+
+  private static AuthenticatedService requireServicePrincipal(
+      @Nullable Authentication authentication) {
+    if (authentication == null
+        || !(authentication.getPrincipal() instanceof AuthenticatedService principal)) {
+      throw new CasinoException(
+          HttpStatus.UNAUTHORIZED,
+          "UNAUTHORIZED",
+          "Unauthorized",
+          "Missing, invalid, or expired internal service authentication credentials.");
+    }
+    return principal;
+  }
+
+  private static void requireAllowedGame(AuthenticatedService principal, String gameId) {
+    if (!principal.isGameAllowed(gameId)) {
+      throw new CasinoException(
+          HttpStatus.FORBIDDEN,
+          "GAME_ACCESS_DENIED",
+          "Game Access Denied",
+          "Authenticated game service is not authorized to access the requested gameId.");
+    }
+  }
+
+  private static void requireMatch(String value, java.util.regex.Pattern pattern, String detail) {
+    if (value == null || !pattern.matcher(value).matches()) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Validation Failed", detail);
+    }
   }
 }

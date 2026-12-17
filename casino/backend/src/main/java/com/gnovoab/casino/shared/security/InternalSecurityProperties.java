@@ -1,13 +1,21 @@
 package com.gnovoab.casino.shared.security;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
 
+/**
+ * Internal service-to-service authentication configuration (ADR-006 D1). All security invariants
+ * are validated fail-fast at startup via {@link #validate(BigInteger, BigDecimal, BigDecimal)}.
+ */
 @ConfigurationProperties(prefix = "casino.security.internal-services")
 @Validated
 public record InternalSecurityProperties(
@@ -23,35 +31,35 @@ public record InternalSecurityProperties(
     @DefaultValue("0.60") double bulkheadMaxPoolRatio,
     @Nullable Map<String, ClientConfig> clients) {
 
+  public static final String GAME_ID_PATTERN = "^[a-z0-9][a-z0-9-]{0,63}$";
+  private static final Pattern GAME_ID_REGEX = Pattern.compile(GAME_ID_PATTERN);
+  private static final BigDecimal MIN_AMOUNT = new BigDecimal("0.01");
+
   public record ClientConfig(
       @Nullable Map<String, String> keys,
       @Nullable Set<String> allowedGameIds,
       @Nullable BigDecimal maxWagerAmount,
       @Nullable BigDecimal maxPayoutAmount) {
 
-    @Override
     public Map<String, String> keys() {
-      return keys != null ? keys : Map.of();
+      return keys != null ? Map.copyOf(keys) : Map.of();
     }
 
-    @Override
     public Set<String> allowedGameIds() {
-      return allowedGameIds != null ? allowedGameIds : Set.of();
+      return allowedGameIds != null ? Set.copyOf(allowedGameIds) : Set.of();
     }
 
-    @Override
-    public BigDecimal maxWagerAmount() {
-      return maxWagerAmount != null ? maxWagerAmount : BigDecimal.valueOf(10000.00);
+    public @Nullable BigDecimal configuredMaxWagerAmount() {
+      return maxWagerAmount;
     }
 
-    @Override
-    public BigDecimal maxPayoutAmount() {
-      return maxPayoutAmount != null ? maxPayoutAmount : BigDecimal.valueOf(1000000.00);
+    public @Nullable BigDecimal configuredMaxPayoutAmount() {
+      return maxPayoutAmount;
     }
   }
 
-  public void validate() {
-    // 1. maxTokenTtlSeconds in [1, 300], clockSkewSeconds in [0, 60]
+  public void validate(
+      BigInteger playerPublicKeyModulus, BigDecimal globalMaxWager, BigDecimal globalMaxPayout) {
     if (maxTokenTtlSeconds < 1 || maxTokenTtlSeconds > 300) {
       throw new IllegalStateException(
           "casino.security.internal-services.max-token-ttl-seconds must be in [1, 300]");
@@ -60,106 +68,148 @@ public record InternalSecurityProperties(
       throw new IllegalStateException(
           "casino.security.internal-services.clock-skew-seconds must be in [0, 60]");
     }
+    if (maxBodyBytes <= 0) {
+      throw new IllegalStateException(
+          "casino.security.internal-services.max-body-bytes must be positive");
+    }
+    if (bulkheadMaxPoolRatio <= 0 || bulkheadMaxPoolRatio > 1) {
+      throw new IllegalStateException(
+          "casino.security.internal-services.bulkhead-max-pool-ratio must be in (0, 1]");
+    }
+    if (wagerRateLimitPerMinute <= 0
+        || payoutRateLimitPerMinute <= 0
+        || lookupRateLimitPerMinute <= 0) {
+      throw new IllegalStateException(
+          "casino.security.internal-services rate limits must be positive");
+    }
+    if (enabled && requireConfiguredClients && (clients == null || clients.isEmpty())) {
+      throw new IllegalStateException(
+          "casino.security.internal-services.clients must be non-empty when enabled=true and require-configured-clients=true");
+    }
 
-    // 2. When enabled=true and requireConfiguredClients=true, clients must be non-empty
-    if (enabled && requireConfiguredClients) {
-      if (clients == null || clients.isEmpty()) {
+    Map<String, String> gameIdOwners = new HashMap<>();
+    if (clients == null) {
+      return;
+    }
+    for (Map.Entry<String, ClientConfig> entry : clients.entrySet()) {
+      String serviceId = entry.getKey();
+      ClientConfig config = entry.getValue();
+      if (serviceId == null || serviceId.isBlank()) {
+        throw new IllegalStateException("client serviceId must be non-blank");
+      }
+      if (config == null) {
         throw new IllegalStateException(
-            "casino.security.internal-services.clients must be non-empty when enabled=true and require-configured-clients=true");
+            "casino.security.internal-services.clients." + serviceId + " must be configured");
+      }
+
+      Map<String, String> keys = config.keys();
+      if (keys.isEmpty()) {
+        throw new IllegalStateException(
+            "casino.security.internal-services.clients."
+                + serviceId
+                + ".keys must be non-empty (Map<kid, publicKeyPem>)");
+      }
+      Set<String> allowedGameIds = config.allowedGameIds();
+      if (allowedGameIds.isEmpty()) {
+        throw new IllegalStateException(
+            "casino.security.internal-services.clients."
+                + serviceId
+                + ".allowed-game-ids must be non-empty");
+      }
+
+      for (String gameId : allowedGameIds) {
+        if (gameId == null || !GAME_ID_REGEX.matcher(gameId).matches()) {
+          throw new IllegalStateException(
+              "casino.security.internal-services.clients."
+                  + serviceId
+                  + ".allowed-game-ids contains invalid gameId '"
+                  + gameId
+                  + "': must match "
+                  + GAME_ID_PATTERN);
+        }
+        String previousOwner = gameIdOwners.putIfAbsent(gameId, serviceId);
+        if (previousOwner != null) {
+          throw new IllegalStateException(
+              "gameId '"
+                  + gameId
+                  + "' is assigned to multiple services: "
+                  + previousOwner
+                  + " and "
+                  + serviceId
+                  + " — must be mutually exclusive");
+        }
+      }
+
+      for (Map.Entry<String, String> keyEntry : keys.entrySet()) {
+        String kid = keyEntry.getKey();
+        if (kid == null || kid.isBlank()) {
+          throw new IllegalStateException(
+              "casino.security.internal-services.clients."
+                  + serviceId
+                  + ".keys contains a blank kid");
+        }
+        RSAPublicKeyKeyValidator.validate(kid, keyEntry.getValue(), playerPublicKeyModulus);
+      }
+
+      validateCap(serviceId, "max-wager-amount", config.configuredMaxWagerAmount(), globalMaxWager);
+      validateCap(
+          serviceId, "max-payout-amount", config.configuredMaxPayoutAmount(), globalMaxPayout);
+    }
+  }
+
+  private static void validateCap(
+      String serviceId, String field, @Nullable BigDecimal configured, BigDecimal globalMax) {
+    if (configured == null) {
+      return;
+    }
+    if (configured.compareTo(MIN_AMOUNT) < 0) {
+      throw new IllegalStateException(
+          "casino.security.internal-services.clients."
+              + serviceId
+              + "."
+              + field
+              + " must be >= 0.01");
+    }
+    if (configured.scale() > 2) {
+      throw new IllegalStateException(
+          "casino.security.internal-services.clients."
+              + serviceId
+              + "."
+              + field
+              + " must have scale <= 2");
+    }
+    if (globalMax != null && configured.compareTo(globalMax) > 0) {
+      throw new IllegalStateException(
+          "casino.security.internal-services.clients."
+              + serviceId
+              + "."
+              + field
+              + " must be <= global casino.wallet ceiling");
+    }
+  }
+
+  /** Small indirection keeps RSA parsing/validation shared with the authentication filter. */
+  static final class RSAPublicKeyKeyValidator {
+    private RSAPublicKeyKeyValidator() {}
+
+    static void validate(String kid, String pem, @Nullable BigInteger playerModulus) {
+      var publicKey = RsaPemParser.parseServicePublicKey(kid, pem);
+      if (playerModulus != null && publicKey.getModulus().equals(playerModulus)) {
+        throw new IllegalStateException(
+            "Configured internal service key kid="
+                + kid
+                + " must be distinct from casino's player JWT public key modulus");
       }
     }
+  }
 
-    // 3. Every configured client must have non-empty keys map and non-empty allowedGameIds
+  public Set<String> allAllowedGameIds() {
+    Set<String> all = new HashSet<>();
     if (clients != null) {
-      for (Map.Entry<String, ClientConfig> entry : clients.entrySet()) {
-        String serviceId = entry.getKey();
-        ClientConfig config = entry.getValue();
-
-        if (config.keys().isEmpty()) {
-          throw new IllegalStateException(
-              "casino.security.internal-services.clients."
-                  + serviceId
-                  + ".keys must be non-empty (Map<kid, publicKeyPem>)");
-        }
-        if (config.allowedGameIds().isEmpty()) {
-          throw new IllegalStateException(
-              "casino.security.internal-services.clients."
-                  + serviceId
-                  + ".allowed-game-ids must be non-empty");
-        }
-
-        // 4. Every gameId must match ^[a-z0-9][a-z0-9-]{0,63}$
-        for (String gameId : config.allowedGameIds()) {
-          if (!gameId.matches("^[a-z0-9][a-z0-9-]{0,63}$")) {
-            throw new IllegalStateException(
-                "casino.security.internal-services.clients."
-                    + serviceId
-                    + ".allowed-game-ids contains invalid gameId '"
-                    + gameId
-                    + "': must match ^[a-z0-9][a-z0-9-]{0,63}$");
-          }
-        }
-
-        // 5. Validate each PEM is an RSAPublicKey with modulus >= 2048 bits and publicExponent >=
-        // 65537
-        for (Map.Entry<String, String> keyEntry : config.keys().entrySet()) {
-          String kid = keyEntry.getKey();
-          String pem = keyEntry.getValue();
-          if (pem == null || pem.isBlank()) {
-            throw new IllegalStateException(
-                "casino.security.internal-services.clients."
-                    + serviceId
-                    + ".keys."
-                    + kid
-                    + " must be a non-blank PEM");
-          }
-        }
-
-        // 6. Per-service caps must be >= 0.01, scale <= 2, <= global caps
-        if (config.maxWagerAmount().compareTo(BigDecimal.valueOf(0.01)) < 0) {
-          throw new IllegalStateException(
-              "casino.security.internal-services.clients."
-                  + serviceId
-                  + ".max-wager-amount must be >= 0.01");
-        }
-        if (config.maxWagerAmount().scale() > 2) {
-          throw new IllegalStateException(
-              "casino.security.internal-services.clients."
-                  + serviceId
-                  + ".max-wager-amount must have scale <= 2");
-        }
-        if (config.maxPayoutAmount().compareTo(BigDecimal.valueOf(0.01)) < 0) {
-          throw new IllegalStateException(
-              "casino.security.internal-services.clients."
-                  + serviceId
-                  + ".max-payout-amount must be >= 0.01");
-        }
-        if (config.maxPayoutAmount().scale() > 2) {
-          throw new IllegalStateException(
-              "casino.security.internal-services.clients."
-                  + serviceId
-                  + ".max-payout-amount must have scale <= 2");
-        }
-      }
-
-      // 7. Mutual exclusivity of gameIds across services
-      Map<String, String> gameIdToService = new java.util.HashMap<>();
-      for (Map.Entry<String, ClientConfig> entry : clients.entrySet()) {
-        String serviceId = entry.getKey();
-        for (String gameId : entry.getValue().allowedGameIds()) {
-          if (gameIdToService.containsKey(gameId)) {
-            throw new IllegalStateException(
-                "gameId '"
-                    + gameId
-                    + "' is assigned to multiple services: "
-                    + gameIdToService.get(gameId)
-                    + " and "
-                    + serviceId
-                    + " — must be mutually exclusive");
-          }
-          gameIdToService.put(gameId, serviceId);
-        }
+      for (ClientConfig config : clients.values()) {
+        all.addAll(config.allowedGameIds());
       }
     }
+    return all;
   }
 }

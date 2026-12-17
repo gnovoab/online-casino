@@ -41,19 +41,12 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
   private static final String HEADER_REMAINING = "RateLimit-Remaining";
   private static final String HEADER_RESET = "RateLimit-Reset";
 
-  // Use lazy initialization to avoid ExceptionInInitializerError during class loading
-  private static @Nullable PathPattern wagersPattern;
-  private static @Nullable PathPattern payoutsPattern;
-  private static @Nullable PathPattern ledgerEntriesPattern;
-
-  private static void initPatterns() {
-    if (wagersPattern == null) {
-      PathPatternParser parser = new PathPatternParser();
-      wagersPattern = parser.parse("/v1/internal/wallets/**/wagers");
-      payoutsPattern = parser.parse("/v1/internal/wallets/**/payouts");
-      ledgerEntriesPattern = parser.parse("/v1/internal/wallets/**/ledger-entries");
-    }
-  }
+  private static final PathPattern WAGERS_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/internal/wallets/*/wagers");
+  private static final PathPattern PAYOUTS_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/internal/wallets/*/payouts");
+  private static final PathPattern LEDGER_ENTRIES_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/internal/wallets/*/ledger-entries");
 
   private final InternalSecurityProperties properties;
   private final FixedWindowCounter wagerCounters;
@@ -132,7 +125,6 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
   }
 
   private @Nullable EndpointType resolveEndpointType(HttpServletRequest request) {
-    initPatterns();
     PathContainer path;
     try {
       path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
@@ -140,19 +132,13 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
       return null;
     }
 
-    if (HttpMethod.POST.matches(request.getMethod())
-        && wagersPattern != null
-        && wagersPattern.matches(path)) {
+    if (HttpMethod.POST.matches(request.getMethod()) && WAGERS_PATTERN.matches(path)) {
       return EndpointType.WAGER;
     }
-    if (HttpMethod.POST.matches(request.getMethod())
-        && payoutsPattern != null
-        && payoutsPattern.matches(path)) {
+    if (HttpMethod.POST.matches(request.getMethod()) && PAYOUTS_PATTERN.matches(path)) {
       return EndpointType.PAYOUT;
     }
-    if (HttpMethod.GET.matches(request.getMethod())
-        && ledgerEntriesPattern != null
-        && ledgerEntriesPattern.matches(path)) {
+    if (HttpMethod.GET.matches(request.getMethod()) && LEDGER_ENTRIES_PATTERN.matches(path)) {
       return EndpointType.LOOKUP;
     }
     return null;

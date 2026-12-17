@@ -1,8 +1,11 @@
 package com.gnovoab.casino.shared.security;
 
+import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.gnovoab.casino.wallet.config.WalletProperties;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -11,13 +14,12 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
-import java.security.PublicKey;
 import java.security.Signature;
-import java.security.spec.X509EncodedKeySpec;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -33,43 +35,41 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+/**
+ * Hardened per-service RS256 Service JWT authentication filter for the isolated Chain 1 (ADR-006
+ * D1). Never annotated with @Component; instantiated directly in {@code SecurityConfig}. All token
+ * parsing/verification errors fail closed with leak-free RFC 7807 401/503 responses and {@code
+ * Cache-Control: no-store}.
+ */
 public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter {
+
+  private static final Logger LOG =
+      LoggerFactory.getLogger(InternalServiceJwtAuthenticationFilter.class);
 
   private static final String BEARER_PREFIX = "Bearer ";
   private static final int MAX_TOKEN_BYTES = 4096;
   private static final String ALGORITHM = "SHA256withRSA";
   private static final String EXPECTED_TYP_JWT = "JWT";
   private static final String EXPECTED_TYP_SERVICE_JWT = "service+jwt";
-  private static final String CLAIM_ISS = "iss";
-  private static final String CLAIM_SUB = "sub";
-  private static final String CLAIM_AUD = "aud";
-  private static final String CLAIM_IAT = "iat";
-  private static final String CLAIM_EXP = "exp";
-  private static final String CLAIM_NBF = "nbf";
-  private static final String CLAIM_JTI = "jti";
-  private static final String CLAIM_CRIT = "crit";
-  private static final String HEADER_ALG = "alg";
-  private static final String HEADER_TYP = "typ";
-  private static final String HEADER_KID = "kid";
+  private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+  private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
 
-  private static final Logger LOG =
-      LoggerFactory.getLogger(InternalServiceJwtAuthenticationFilter.class);
+  private static final ObjectMapper STRICT_MAPPER = createStrictMapper();
 
-  private static final ObjectMapper STRICT_MAPPER =
-      JsonMapper.builder()
-          .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-          .configure(JsonParser.Feature.ALLOW_UNQUOTED_FIELD_NAMES, false)
-          .configure(JsonParser.Feature.ALLOW_SINGLE_QUOTES, false)
-          .configure(JsonParser.Feature.ALLOW_YAML_COMMENTS, false)
-          .build();
+  private static final String UNAUTHORIZED_DETAIL =
+      "Missing, invalid, or expired internal service authentication credentials.";
+  private static final String SERVICE_UNAVAILABLE_DETAIL =
+      "Service temporarily unavailable. Please retry shortly.";
 
   private final InternalSecurityProperties properties;
   private final Clock clock;
+  private final Map<String, RuntimeClientConfig> clients;
 
   public InternalServiceJwtAuthenticationFilter(
-      InternalSecurityProperties properties, Clock clock) {
+      InternalSecurityProperties properties, WalletProperties walletProperties, Clock clock) {
     this.properties = properties;
     this.clock = clock;
+    this.clients = buildRuntimeClients(properties, walletProperties);
   }
 
   @Override
@@ -78,18 +78,14 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
       throws ServletException, IOException {
     String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
     if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
-      writeUnauthorized(response, "Missing or invalid Authorization header");
+      writeUnauthorized(response);
       return;
     }
 
     String token = authHeader.substring(BEARER_PREFIX.length());
-    // Pre-parse guardrails: reject oversized tokens and tokens with whitespace/control chars
-    if (token.getBytes(StandardCharsets.US_ASCII).length > MAX_TOKEN_BYTES) {
-      writeUnauthorized(response, "Token exceeds maximum size");
-      return;
-    }
-    if (containsWhitespaceOrControlChars(token)) {
-      writeUnauthorized(response, "Token contains invalid characters");
+    if (token.getBytes(StandardCharsets.UTF_8).length > MAX_TOKEN_BYTES
+        || containsWhitespaceOrControlChars(token)) {
+      writeUnauthorized(response);
       return;
     }
 
@@ -103,7 +99,7 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
     }
 
     if (verified.isEmpty()) {
-      writeUnauthorized(response, "Invalid or expired service token");
+      writeUnauthorized(response);
       return;
     }
 
@@ -115,7 +111,7 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
     filterChain.doFilter(request, response);
   }
 
-  private boolean containsWhitespaceOrControlChars(String token) {
+  private static boolean containsWhitespaceOrControlChars(String token) {
     for (int i = 0; i < token.length(); i++) {
       char c = token.charAt(i);
       if (c < 0x21 || c >= 0x7F) {
@@ -131,76 +127,47 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
       return Optional.empty();
     }
 
-    // Parse header with strict JSON
     Map<String, Object> header;
+    Map<String, Object> claims;
+    byte[] signatureBytes;
     try {
-      header = STRICT_MAPPER.readValue(Base64.getUrlDecoder().decode(parts[0]), Map.class);
+      header = STRICT_MAPPER.readValue(URL_DECODER.decode(parts[0]), MAP_TYPE);
+      claims = STRICT_MAPPER.readValue(URL_DECODER.decode(parts[1]), MAP_TYPE);
+      signatureBytes = URL_DECODER.decode(parts[2]);
     } catch (Exception ex) {
       return Optional.empty();
     }
 
-    // Algorithm hardening: require alg == RS256
-    if (!"RS256".equals(header.get(HEADER_ALG))) {
+    if (!"RS256".equals(header.get("alg"))) {
       return Optional.empty();
     }
-
-    // Header typ must be JWT or service+jwt
-    Object typObj = header.get(HEADER_TYP);
+    Object typObj = header.get("typ");
     if (!(typObj instanceof String typ)
         || !(EXPECTED_TYP_JWT.equals(typ) || EXPECTED_TYP_SERVICE_JWT.equals(typ))) {
       return Optional.empty();
     }
-
-    // Require non-blank kid
-    Object kidObj = header.get(HEADER_KID);
+    Object kidObj = header.get("kid");
     if (!(kidObj instanceof String kid) || kid.isBlank()) {
       return Optional.empty();
     }
-
-    // Reject tokens with crit header
-    if (header.containsKey(CLAIM_CRIT)) {
+    if (header.containsKey("crit")) {
       return Optional.empty();
     }
 
-    // Parse payload with strict JSON
-    Map<String, Object> claims;
-    try {
-      claims = STRICT_MAPPER.readValue(Base64.getUrlDecoder().decode(parts[1]), Map.class);
-    } catch (Exception ex) {
-      return Optional.empty();
-    }
-
-    // Verify signature with RSAPublicKey only (no dynamic algorithm dispatch)
-    String signingInput = parts[0] + "." + parts[1];
-    byte[] signatureBytes;
-    try {
-      signatureBytes = Base64.getUrlDecoder().decode(parts[2]);
-    } catch (IllegalArgumentException ex) {
-      return Optional.empty();
-    }
-
-    // Get client config by iss
-    Object issObj = claims.get(CLAIM_ISS);
+    Object issObj = claims.get("iss");
     if (!(issObj instanceof String iss) || iss.isBlank()) {
       return Optional.empty();
     }
-
-    ClientConfig clientConfig = getClientConfig(iss);
-    if (clientConfig == null) {
+    RuntimeClientConfig client = clients.get(iss);
+    if (client == null) {
       return Optional.empty();
     }
-
-    // Select key by kid
-    String publicKeyPem = clientConfig.keys().get(kid);
-    if (publicKeyPem == null || publicKeyPem.isBlank()) {
-      return Optional.empty();
-    }
-
-    PublicKey publicKey = parseRsaPublicKey(publicKeyPem);
+    RSAPublicKey publicKey = client.keys().get(kid);
     if (publicKey == null) {
       return Optional.empty();
     }
 
+    String signingInput = parts[0] + "." + parts[1];
     try {
       Signature verifier = Signature.getInstance(ALGORITHM);
       verifier.initVerify(publicKey);
@@ -212,38 +179,26 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
       return Optional.empty();
     }
 
-    // Full claim validation using injected Clock
     Instant now = clock.instant();
     long nowEpoch = now.getEpochSecond();
 
-    // aud: exact single string equal to configured audience
-    Object audObj = claims.get(CLAIM_AUD);
+    Object audObj = claims.get("aud");
     if (!(audObj instanceof String aud) || !properties.audience().equals(aud)) {
       return Optional.empty();
     }
-
-    // sub must equal iss
-    Object subObj = claims.get(CLAIM_SUB);
+    Object subObj = claims.get("sub");
     if (!(subObj instanceof String sub) || !sub.equals(iss)) {
       return Optional.empty();
     }
 
-    // iat: integer, iat <= now + clockSkewSeconds
-    Object iatObj = claims.get(CLAIM_IAT);
-    if (!(iatObj instanceof Number iatNum)) {
+    Long iat = integerClaim(claims, "iat");
+    Long exp = integerClaim(claims, "exp");
+    if (iat == null || exp == null) {
       return Optional.empty();
     }
-    long iat = iatNum.longValue();
     if (iat > nowEpoch + properties.clockSkewSeconds()) {
       return Optional.empty();
     }
-
-    // exp: integer, exp > now - clockSkewSeconds, exp > iat, exp - iat <= maxTokenTtlSeconds
-    Object expObj = claims.get(CLAIM_EXP);
-    if (!(expObj instanceof Number expNum)) {
-      return Optional.empty();
-    }
-    long exp = expNum.longValue();
     if (exp <= iat) {
       return Optional.empty();
     }
@@ -254,20 +209,14 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
       return Optional.empty();
     }
 
-    // nbf: optional integer, nbf <= now + clockSkewSeconds
-    Object nbfObj = claims.get(CLAIM_NBF);
-    if (nbfObj != null) {
-      if (!(nbfObj instanceof Number nbfNum)) {
-        return Optional.empty();
-      }
-      long nbf = nbfNum.longValue();
-      if (nbf > nowEpoch + properties.clockSkewSeconds()) {
+    if (claims.containsKey("nbf")) {
+      Long nbf = integerClaim(claims, "nbf");
+      if (nbf == null || nbf > nowEpoch + properties.clockSkewSeconds()) {
         return Optional.empty();
       }
     }
 
-    // jti: valid UUID string
-    Object jtiObj = claims.get(CLAIM_JTI);
+    Object jtiObj = claims.get("jti");
     if (!(jtiObj instanceof String jti) || jti.isBlank()) {
       return Optional.empty();
     }
@@ -277,53 +226,66 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
       return Optional.empty();
     }
 
-    // Build AuthenticatedService principal
     return Optional.of(
         new AuthenticatedService(
-            iss,
-            jti,
-            clientConfig.allowedGameIds(),
-            clientConfig.maxWagerAmount(),
-            clientConfig.maxPayoutAmount()));
+            iss, jti, client.allowedGameIds(), client.maxWagerAmount(), client.maxPayoutAmount()));
   }
 
-  private @Nullable ClientConfig getClientConfig(String iss) {
-    if (properties.clients() == null) {
-      return null;
+  private static @Nullable Long integerClaim(Map<String, Object> claims, String name) {
+    Object value = claims.get(name);
+    if (value instanceof Integer intValue) {
+      return intValue.longValue();
     }
-    InternalSecurityProperties.ClientConfig src = properties.clients().get(iss);
-    if (src == null) {
-      return null;
+    if (value instanceof Long longValue) {
+      return longValue;
     }
-    return new ClientConfig(
-        src.keys(), src.allowedGameIds(), src.maxWagerAmount(), src.maxPayoutAmount());
+    return null;
   }
 
-  private @Nullable PublicKey parseRsaPublicKey(String pem) {
-    try {
-      String stripped =
-          pem.replaceAll("-----BEGIN [A-Z ]+-----", "")
-              .replaceAll("-----END [A-Z ]+-----", "")
-              .replaceAll("\\s+", "");
-      byte[] keyBytes = Base64.getDecoder().decode(stripped);
-      KeyFactory kf = KeyFactory.getInstance("RSA");
-      PublicKey publicKey = kf.generatePublic(new X509EncodedKeySpec(keyBytes));
-      // Ensure it's an RSAPublicKey with sufficient key size
-      if (publicKey instanceof java.security.interfaces.RSAPublicKey rsaPub) {
-        if (rsaPub.getModulus().bitLength() < 2048) {
-          return null;
-        }
-        if (rsaPub.getPublicExponent().compareTo(java.math.BigInteger.valueOf(65537)) < 0) {
-          return null;
-        }
+  private static ObjectMapper createStrictMapper() {
+    StreamReadConstraints constraints =
+        StreamReadConstraints.builder().maxNestingDepth(10).maxStringLength(2048).build();
+    JsonFactory factory = JsonFactory.builder().streamReadConstraints(constraints).build();
+    ObjectMapper mapper = new ObjectMapper(factory);
+    mapper.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+    return mapper;
+  }
+
+  private static Map<String, RuntimeClientConfig> buildRuntimeClients(
+      InternalSecurityProperties properties, WalletProperties walletProperties) {
+    Map<String, RuntimeClientConfig> runtime = new HashMap<>();
+    Map<String, InternalSecurityProperties.ClientConfig> configured = properties.clients();
+    if (configured == null) {
+      return Map.of();
+    }
+    for (Map.Entry<String, InternalSecurityProperties.ClientConfig> entry : configured.entrySet()) {
+      InternalSecurityProperties.ClientConfig client = entry.getValue();
+      Map<String, RSAPublicKey> parsedKeys = new HashMap<>();
+      for (Map.Entry<String, String> keyEntry : client.keys().entrySet()) {
+        parsedKeys.put(
+            keyEntry.getKey(),
+            RsaPemParser.parseServicePublicKey(keyEntry.getKey(), keyEntry.getValue()));
       }
-      return publicKey;
-    } catch (GeneralSecurityException | IllegalArgumentException ex) {
-      return null;
+      BigDecimal maxWager =
+          client.configuredMaxWagerAmount() != null
+              ? client.configuredMaxWagerAmount()
+              : walletProperties.maxWagerAmount();
+      BigDecimal maxPayout =
+          client.configuredMaxPayoutAmount() != null
+              ? client.configuredMaxPayoutAmount()
+              : walletProperties.maxPayoutAmount();
+      runtime.put(
+          entry.getKey(),
+          new RuntimeClientConfig(
+              Map.copyOf(parsedKeys),
+              client.allowedGameIds(),
+              java.util.Objects.requireNonNull(maxWager),
+              java.util.Objects.requireNonNull(maxPayout)));
     }
+    return Map.copyOf(runtime);
   }
 
-  private void writeUnauthorized(HttpServletResponse response, String detail) throws IOException {
+  private void writeUnauthorized(HttpServletResponse response) throws IOException {
     response.setStatus(HttpStatus.UNAUTHORIZED.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
@@ -334,7 +296,7 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
                 + "\"title\":\"Unauthorized\","
                 + "\"status\":401,"
                 + "\"detail\":\""
-                + detail
+                + UNAUTHORIZED_DETAIL
                 + "\","
                 + "\"errorCode\":\"UNAUTHORIZED\"}");
   }
@@ -349,12 +311,14 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
             "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
                 + "\"title\":\"Service Unavailable\","
                 + "\"status\":503,"
-                + "\"detail\":\"Service temporarily unavailable. Please retry shortly.\","
+                + "\"detail\":\""
+                + SERVICE_UNAVAILABLE_DETAIL
+                + "\","
                 + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}");
   }
 
-  private record ClientConfig(
-      Map<String, String> keys,
+  private record RuntimeClientConfig(
+      Map<String, RSAPublicKey> keys,
       Set<String> allowedGameIds,
       BigDecimal maxWagerAmount,
       BigDecimal maxPayoutAmount) {}

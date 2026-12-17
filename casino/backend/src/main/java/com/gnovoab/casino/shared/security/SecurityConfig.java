@@ -1,5 +1,7 @@
 package com.gnovoab.casino.shared.security;
 
+import com.gnovoab.casino.wallet.config.WalletProperties;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -125,19 +127,15 @@ public class SecurityConfig {
   public SecurityFilterChain internalApiFilterChain(
       HttpSecurity http,
       InternalSecurityProperties internalSecurityProperties,
+      WalletProperties walletProperties,
       Clock clock,
       @org.springframework.beans.factory.annotation.Value(
               "${spring.datasource.hikari.maximum-pool-size:10}")
-          int maxPoolSize,
-      CorsProperties corsProperties)
+          int maxPoolSize)
       throws Exception {
     boolean enabled = internalSecurityProperties.enabled();
-    InternalServiceJwtAuthenticationFilter internalServiceJwtAuthenticationFilter =
-        new InternalServiceJwtAuthenticationFilter(internalSecurityProperties, clock);
-    InternalRateLimitFilter internalRateLimitFilter =
-        new InternalRateLimitFilter(internalSecurityProperties, clock, maxPoolSize);
 
-    return http.securityMatcher("/v1/internal/**")
+    http.securityMatcher("/v1/internal/**")
         .cors(AbstractHttpConfigurer::disable)
         .csrf(AbstractHttpConfigurer::disable)
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -176,14 +174,24 @@ public class SecurityConfig {
           } else {
             auth.anyRequest().denyAll();
           }
-        })
-        .addFilterBefore(
-            internalServiceJwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
-        .addFilterAfter(internalRateLimitFilter, InternalServiceJwtAuthenticationFilter.class)
-        // Response header guard: ensure Cache-Control: no-store on every /v1/internal/** response
-        .addFilterAfter(
-            new InternalCacheControlFilter(), UsernamePasswordAuthenticationFilter.class)
-        .build();
+        });
+    if (enabled) {
+      InternalServiceJwtAuthenticationFilter internalServiceJwtAuthenticationFilter =
+          new InternalServiceJwtAuthenticationFilter(
+              internalSecurityProperties, walletProperties, clock);
+      InternalRateLimitFilter internalRateLimitFilter =
+          new InternalRateLimitFilter(internalSecurityProperties, clock, maxPoolSize);
+      InternalBodyCapFilter internalBodyCapFilter =
+          new InternalBodyCapFilter(internalSecurityProperties.maxBodyBytes());
+      http.addFilterBefore(
+              internalServiceJwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+          .addFilterAfter(internalRateLimitFilter, InternalServiceJwtAuthenticationFilter.class)
+          .addFilterAfter(internalBodyCapFilter, InternalRateLimitFilter.class);
+    }
+    // Response header guard: ensure Cache-Control: no-store on every /v1/internal/** response
+    http.addFilterAfter(
+        new InternalCacheControlFilter(), UsernamePasswordAuthenticationFilter.class);
+    return http.build();
   }
 
   /**
@@ -242,6 +250,9 @@ public class SecurityConfig {
                               + "\"errorCode\":\"FORBIDDEN\"}");
                 }))
         .authorizeHttpRequests(auth -> {
+          // Container ERROR dispatches may render /error; direct external REQUEST /error still
+          // requires ROLE_PLAYER (TM-M5).
+          auth.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
           auth.requestMatchers(HttpMethod.GET, "/v1/lobby/games").permitAll();
           auth.requestMatchers(

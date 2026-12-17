@@ -7,6 +7,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gnovoab.casino.shared.security.AuthenticatedPlayer;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -80,6 +81,42 @@ class ArchitectureRulesTest {
               "ADR-006: Filters must be instantiated directly in SecurityConfig to control "
                   + "filter chain order and ensure dual-chain isolation. "
                   + "Auto-registration via @Component breaks ordering guarantees.");
+
+  /**
+   * ArchUnit rule: classes in {@code ..security..} must use the injected Clock instead of calling
+   * Instant.now() / LocalDate.now() directly (deterministic time, ADR-006).
+   */
+  private static final ArchRule SECURITY_USES_INJECTED_CLOCK =
+      noClasses()
+          .that()
+          .resideInAPackage("..security..")
+          .should()
+          .callMethod(LocalDate.class, "now")
+          .orShould()
+          .callMethod(Instant.class, "now")
+          .as("security classes must use injected Clock instead of Instant.now/LocalDate.now")
+          .because(
+              "ADR-006 / test-plan determinism: time-dependent decisions use the injected Clock");
+
+  /**
+   * ArchUnit rule: internal controllers under {@code /v1/internal/**} must never reference the
+   * player principal type {@link AuthenticatedPlayer} (TM-H3 structural isolation).
+   */
+  private static final ArchRule INTERNAL_CONTROLLERS_DO_NOT_USE_AUTHENTICATED_PLAYER =
+      noClasses()
+          .that()
+          .resideInAPackage("..controller..")
+          .and()
+          .areAnnotatedWith(RestController.class)
+          .and()
+          .haveSimpleNameStartingWith("Internal")
+          .should()
+          .dependOnClassesThat()
+          .areAssignableTo(AuthenticatedPlayer.class)
+          .as("internal controllers must not depend on AuthenticatedPlayer")
+          .because(
+              "ADR-006 TM-H3: /v1/internal/** is isolated from player-chain principals and must "
+                  + "authenticate only through AuthenticatedService");
 
   @Test
   @DisplayName("Rule scopes must select real classes so no rule can pass vacuously")
@@ -196,6 +233,43 @@ class ArchitectureRulesTest {
     assertThatThrownBy(() -> NO_SPRING_STEREOTYPE_ON_SECURITY_FILTERS.check(fixture))
         .isInstanceOf(AssertionError.class)
         .hasMessageContaining("ComponentFilterFixture");
+  }
+
+  @Test
+  @DisplayName("SEC-3: Classes in shared.security must use injected Clock")
+  void securityClassesMustUseInjectedClock() {
+    SECURITY_USES_INJECTED_CLOCK.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("SEC-3: The security Clock rule fails on an Instant.now() fixture")
+  void securityClockRuleIsEnforced() {
+    JavaClasses fixture =
+        new ClassFileImporter()
+            .importClasses(com.gnovoab.casino.shared.security.SecurityClockFixture.class);
+
+    assertThatThrownBy(() -> SECURITY_USES_INJECTED_CLOCK.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("SecurityClockFixture");
+  }
+
+  @Test
+  @DisplayName("SEC-4: Internal controllers must not depend on AuthenticatedPlayer")
+  void internalControllersMustNotDependOnAuthenticatedPlayer() {
+    INTERNAL_CONTROLLERS_DO_NOT_USE_AUTHENTICATED_PLAYER.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("SEC-4: The internal controller principal rule fails on a violating fixture")
+  void internalControllerPrincipalRuleIsEnforced() {
+    JavaClasses fixture =
+        new ClassFileImporter()
+            .importClasses(
+                com.gnovoab.casino.wallet.controller.InternalControllerPlayerFixture.class);
+
+    assertThatThrownBy(() -> INTERNAL_CONTROLLERS_DO_NOT_USE_AUTHENTICATED_PLAYER.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("InternalControllerPlayerFixture");
   }
 
   /** Test-only fixture proving the getRequestURI() rule rejects a real violation. */

@@ -20,8 +20,11 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
@@ -171,6 +174,49 @@ public class GlobalExceptionHandler {
             HttpStatus.BAD_REQUEST,
             "Malformed Request",
             "Request body is missing or malformed.",
+            "VALIDATION_ERROR");
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(problem);
+  }
+
+  @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+  public ResponseEntity<ProblemDetail> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+    LOG.info("Request parameter type mismatch: {}", ex.getName());
+    ProblemDetail problem =
+        buildProblemDetail(
+            HttpStatus.BAD_REQUEST,
+            "Validation Failed",
+            "A request parameter is malformed or has an unsupported value.",
+            "VALIDATION_ERROR");
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(problem);
+  }
+
+  @ExceptionHandler(MissingRequestHeaderException.class)
+  public ResponseEntity<ProblemDetail> handleMissingHeader(MissingRequestHeaderException ex) {
+    LOG.info("Missing required request header: {}", ex.getHeaderName());
+    ProblemDetail problem =
+        buildProblemDetail(
+            HttpStatus.BAD_REQUEST,
+            "Validation Failed",
+            "A required request header is missing.",
+            "VALIDATION_ERROR");
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(problem);
+  }
+
+  @ExceptionHandler(MissingServletRequestParameterException.class)
+  public ResponseEntity<ProblemDetail> handleMissingQueryParameter(
+      MissingServletRequestParameterException ex) {
+    LOG.info("Missing required query parameter: {}", ex.getParameterName());
+    ProblemDetail problem =
+        buildProblemDetail(
+            HttpStatus.BAD_REQUEST,
+            "Validation Failed",
+            "A required query parameter is missing.",
             "VALIDATION_ERROR");
     return ResponseEntity.status(HttpStatus.BAD_REQUEST)
         .contentType(MediaType.APPLICATION_PROBLEM_JSON)

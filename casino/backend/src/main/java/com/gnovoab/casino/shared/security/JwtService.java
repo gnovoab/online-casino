@@ -195,6 +195,14 @@ public class JwtService {
     return kid;
   }
 
+  /** Returns the player public-key modulus used for startup distinctness validation. */
+  public BigInteger getPublicKeyModulus() {
+    if (!(publicKey instanceof RSAPublicKey rsaPublicKey)) {
+      throw new IllegalStateException("Public key is not an RSAPublicKey");
+    }
+    return rsaPublicKey.getModulus();
+  }
+
   private String computeKid() {
     String configuredKeyId = properties.keyId();
     if (configuredKeyId != null && !configuredKeyId.isBlank()) {

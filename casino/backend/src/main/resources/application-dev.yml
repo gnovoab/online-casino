@@ -42,7 +42,13 @@ casino:
           keys:
             slot-engine-2026-01: |
               -----BEGIN PUBLIC KEY-----
-              MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgwIDAQAB
+              MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxMrT60jqYaq8M/2qBWZS
+              yM4l0qP4SIAjjPe6G6cIuUNMybuwqMvGCsUoVcQf51Ra+x5ZFQ2sL/X4PqHU8se2
+              8m34I7qjXI4SJtn8KKl+bOtfnU0bruecyb1MB0zh9yhSOCkPnBmqRyv7FFmMEjC/
+              e3I9fRjTqhdjaVXK64uW3GeJ13POimpDoPmSEK6c/MhDeSPb5vX0xaLVT2p6zf4M
+              1fhyiMnUc/jV89CuDPwhkH0HBLwTxxPAyUx7SLeNM6qsJjtYBUud9StNmpqpSTx/
+              Lr7p9/92TpGwpYppWXxY39ZCzwErSK9hTDlkFJTpxd7u3eT3IHIZ36dA2u9zlK7B
+              7wIDAQAB
               -----END PUBLIC KEY-----
           allowed-game-ids:
             - classic-3reel
