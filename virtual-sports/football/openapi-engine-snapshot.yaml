@@ -1,0 +1,820 @@
+openapi: 3.1.0
+info:
+  title: Virtual Football Engine — Read-Only Snapshot API
+  version: 1.0.0
+  description: |
+    Read-only Snapshot REST API for the `virtual-sports/football` Feed Engine
+    (`REQ-FB-011`, architecture §5.5, `ADR-FB-05`, §11 `A2`). Used exclusively by
+    the Sportsbook for bootstrap and sequence-gap recovery (`GET /v1/matches/active`,
+    `GET /v1/matches/{seriesId}/snapshot`); no mutation route exists.
+
+    ## Read-Only Contract (`REQ-FB-011`)
+    - Only `GET` operations are defined. There is deliberately **no**
+      `POST`/`PUT`/`PATCH`/`DELETE` snapshot, replay, quarantine, or control
+      endpoint (a `405 METHOD_NOT_ALLOWED` is returned for non-`GET` on matched
+      routes). The Engine Snapshot controller registers only `GET` mappings and
+      executes queries in a read-only PostgreSQL transaction; it never writes.
+    - `GET /v1/matches/active` returns currently active matches with the
+      current market/selection/result state and per-match `lastSequenceNumber`
+      sufficient for Sportsbook bootstrap, bounded by pagination.
+    - `GET /v1/matches/{seriesId}/snapshot` returns a consistent point-in-time
+      snapshot for one match at `lastSequenceNumber` (single read-only/repeatable
+      snapshot transaction). Unknown or malformed `seriesId` fails closed with
+      `404 MATCH_NOT_FOUND` — no fabricated state is ever returned.
+    - Responses emit `Cache-Control: no-store` by default to avoid cross-request
+      staleness (`X-Correlation-Id`, `RateLimit-*` where applicable).
+
+    ## Authentication & Authorization (`ADR-FB-05`, `A2`)
+    - **Internal-network only:** public ingress must block `/v1/matches/**` (or
+      all Engine routes) in non-local environments, matching the private-service
+      posture of `casino` `/v1/internal/**`. Authentication remains
+      defense-in-depth.
+    - Requests require a **per-consumer RS256 Service JWT** in
+      `Authorization: Bearer <service-jwt>`, verified locally by the Engine using
+      preconfigured reader public keys (multi-`kid` map; zero-downtime rotation;
+      no private key on Engine). Required `alg=RS256`, `typ ∈ {JWT, service+jwt}`,
+      non-blank `kid`, no `crit`, pre-parse guard (`<= 4096` bytes, no
+      whitespace/control chars, strict duplicate-detecting JSON parser), and no
+      browser cookie auth.
+    - Claims validated with injected `Clock`: `iss` exact configured reader id
+      (Slice 1: `virtual-football-sportsbook`), `sub == iss`, single-string
+      `aud = virtual-football-engine-snapshot`, integer `iat`/`exp`/`nbf` with
+      `exp > iat` and `exp - iat <=` configured max TTL (recommended `60s`, hard
+      cap `300s`), valid UUID `jti`, no `crit`. Required reader scope/role
+      `SNAPSHOT_READER` is checked by the reader allowlist. Unknown/disabled
+      reader fails closed `401`/`403`.
+    - `casino` player JWTs (`aud=casino-api`) can never authenticate here; the
+      Engine contains no `casino` player, wallet, self-exclusion, or currency
+      concepts. Fail-closed toggle `engine.snapshot.enabled=false` denies all
+      snapshot routes (`401`/`403`); invalid startup reader-key/audience/TTL
+      configuration aborts startup (`OQ-FB-03` operational key custody is a
+      `#128`/`#132` item).
+    - Optional per-reader rate limit (configurable, default `120 req/min` per
+      reader) returns `RateLimit-*` headers and `429 RATE_LIMIT_EXCEEDED` with
+      `Retry-After`. `X-Correlation-Id` is validated (`^[A-Za-z0-9._-]{1,128}$`,
+      invalid/missing replaced with generated UUID) and echoed; W3C Trace
+      Context (`traceparent`/`tracestate`) is propagated on calls and spans.
+      Structured logs never include tokens, credentials, or PII.
+
+    ## Sportsbook Bootstrap / Gap Recovery Semantics
+    - On startup, Sportsbook calls `GET /v1/matches/active` outside the Kafka
+      consumer thread and applies each snapshot transactionally only when
+      `snapshot.lastSequenceNumber` advances local `last_applied_sequence`
+      (stale snapshots `<= local` are ignored).
+    - On a live sequence gap (`event.sequenceNumber > local.last_applied_sequence
+      + 1`), the consumer pauses the partition without committing the gap offset
+      and a recovery worker fetches `GET /v1/matches/{seriesId}/snapshot` outside
+      `poll()`, retries with backoff, applies the snapshot if it closes the gap,
+      then resumes; poison classification is never used for gaps. No HTTP call
+      occurs inside Kafka `poll()` (`REQ-FB-012`, `REQ-FB-031`).
+
+    ## Error Model & Compatibility
+    - All error responses use RFC 7807 `application/problem+json` (`ProblemDetail`)
+      with a stable machine-readable `errorCode` enum and static leak-free
+      messages (never echo rejected values, tokens, or internal types). All
+      responses emit `Cache-Control: no-store`.
+    - Additive-only within `/v1`: optional response fields and additive error
+      codes may be introduced without breaking clients; removing/renaming fields,
+      changing types/encoding, or changing read-only semantics requires a new
+      version. Odds are string-encoded `BigDecimal` decimals (never JSON floats),
+      matching the Kafka feed encoding (`#127` decision; `OQ-FB-06`).
+
+  x-slice-1-scope: Read-only Snapshot API for Sportsbook bootstrap/gap recovery; no mutation endpoints; no backoffice/control/replay endpoints
+servers:
+  - url: http://localhost:8081
+    description: Local development Engine Snapshot API server (internal-network only)
+
+security:
+  - snapshotReaderBearerAuth: []
+
+tags:
+  - name: Snapshot
+    description: |
+      Read-only Engine Snapshot queries consumed by the Sportsbook with a
+      per-consumer RS256 Service JWT (`aud=virtual-football-engine-snapshot`,
+      reader scope `SNAPSHOT_READER`). No mutation operations exist.
+
+paths:
+  /v1/matches/active:
+    get:
+      tags: [Snapshot]
+      operationId: listActiveMatches
+      summary: List currently active matches with current market/selection state
+      description: |
+        Returns currently active matches and their current market/selection/result
+        state sufficient for Sportsbook bootstrap (fixtures, markets, selections,
+        odds values/version, `validUntil`, result state, per-match
+        `lastSequenceNumber`) inside a single read-only PostgreSQL transaction.
+        Never mutates Engine state. Paginated with bounded `pageSize`.
+      security:
+        - snapshotReaderBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: 'Active matches snapshot page returned (read-only, `Cache-Control: no-store`)'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveMatchesSnapshotResponse'
+              examples:
+                activeMatchesPage:
+                  summary: One active pre-match fixture snapshot page
+                  value:
+                    generatedAt: '2026-12-17T12:05:30Z'
+                    page: 0
+                    pageSize: 20
+                    totalItems: 1
+                    totalPages: 1
+                    items:
+                      - seriesId: vf-20261217-001
+                        competitionId: virtual-league-s1
+                        competitionName: Virtual Soccer League — Slice 1
+                        homeTeam: Northbridge FC
+                        awayTeam: Riverside Athletic
+                        kickoffAt: '2026-12-17T13:30:00Z'
+                        lastSequenceNumber: 2
+                        markets:
+                          - marketId: 1X2
+                            name: Match Result (1X2)
+                            status: OPEN
+                            selections:
+                              - selectionCode: HOME
+                                status: OPEN
+                                odds: '2.10'
+                                oddsVersion: 1
+                                validUntil: '2026-12-17T12:06:00Z'
+                              - selectionCode: DRAW
+                                status: OPEN
+                                odds: '3.40'
+                                oddsVersion: 1
+                                validUntil: '2026-12-17T12:06:00Z'
+                              - selectionCode: AWAY
+                                status: OPEN
+                                odds: '3.25'
+                                oddsVersion: 1
+                                validUntil: '2026-12-17T12:06:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/matches/{seriesId}/snapshot:
+    get:
+      tags: [Snapshot]
+      operationId: getMatchSnapshot
+      summary: Get a consistent point-in-time snapshot for one match
+      description: |
+        Returns a consistent point-in-time snapshot for one `seriesId` at
+        `lastSequenceNumber` (single read-only/repeatable-snapshot transaction),
+        including fixture metadata, current market/selection/result state, odds
+        values/versions, and `validUntil`s. Unknown `seriesId` fails closed with
+        `404 MATCH_NOT_FOUND` and never fabricates state. This endpoint never
+        mutates Engine state; no non-`GET` operation is defined.
+      security:
+        - snapshotReaderBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/SeriesId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: 'Consistent match snapshot returned (read-only, `Cache-Control: no-store`)'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchSnapshotResponse'
+              examples:
+                closedMatchSnapshot:
+                  summary: Match snapshot after a RESULT closed selections
+                  value:
+                    generatedAt: '2026-12-17T15:00:05Z'
+                    snapshot:
+                      seriesId: vf-20261217-001
+                      competitionId: virtual-league-s1
+                      competitionName: Virtual Soccer League — Slice 1
+                      homeTeam: Northbridge FC
+                      awayTeam: Riverside Athletic
+                      kickoffAt: '2026-12-17T13:30:00Z'
+                      lastSequenceNumber: 3
+                      markets:
+                        - marketId: 1X2
+                          name: Match Result (1X2)
+                          status: CLOSED
+                          selections:
+                            - selectionCode: HOME
+                              status: CLOSED
+                              odds: '2.10'
+                              oddsVersion: 2
+                              validUntil: '2026-12-17T13:29:00Z'
+                              result:
+                                result: WON
+                                partial: false
+                                recordedAt: '2026-12-17T15:00:00Z'
+                                sequenceNumber: 3
+                            - selectionCode: DRAW
+                              status: CLOSED
+                              odds: '3.40'
+                              oddsVersion: 2
+                              validUntil: '2026-12-17T13:29:00Z'
+                              result:
+                                result: LOST
+                                partial: false
+                                recordedAt: '2026-12-17T15:00:00Z'
+                                sequenceNumber: 3
+                            - selectionCode: AWAY
+                              status: CLOSED
+                              odds: '3.25'
+                              oddsVersion: 2
+                              validUntil: '2026-12-17T13:29:00Z'
+                              result:
+                                result: LOST
+                                partial: false
+                                recordedAt: '2026-12-17T15:00:00Z'
+                                sequenceNumber: 3
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/MatchNotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    snapshotReaderBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Per-consumer RS256 (`SHA256withRSA`) Service JWT for the Engine Snapshot
+        API (`ADR-FB-05`, `A2`): `Authorization: Bearer <service-jwt>`. Verified
+        locally by the Engine against configured reader public keys
+        (multi-`kid` map); no private key exists on Engine.
+
+        Strict verification requirements:
+        - Token size `<= 4096` bytes; no whitespace/control characters; strict
+          duplicate-detecting JSON parsing; required JWS header `alg` MUST be
+          `"RS256"`, `typ` MUST be `"JWT"` or `"service+jwt"`, required
+          non-blank `kid`, and `crit` MUST NOT be present.
+        - Claims validated with injected `Clock`: `iss` exact configured reader
+          id (Slice 1 `virtual-football-sportsbook`), `sub == iss`, single JSON
+          string `aud = "virtual-football-engine-snapshot"` (arrays rejected),
+          integer `iat`/`exp`/optional `nbf`, `exp > iat`, `exp - iat <=`
+          configured max TTL (recommended `60s`, hard cap `300s`), valid UUID
+          `jti`, no `crit`.
+        - Reader authorization requires scope/role `SNAPSHOT_READER` in the
+          configured reader allowlist; unknown/disabled reader or missing scope
+          fails closed `401`/`403`. `engine.snapshot.enabled=false` denies all
+          snapshot routes fail-closed.
+        - `casino` player JWTs (`aud=casino-api`) are never accepted and the
+          Engine has no `casino` player/wallet/self-exclusion/currency concepts.
+        - Internal-network-only route; public ingress blocks `/v1/matches/**`
+          in non-local environments. Browser cookies are not accepted.
+      x-required-scope: SNAPSHOT_READER
+      x-expected-audience: virtual-football-engine-snapshot
+      x-allowed-issuer-slice-1: virtual-football-sportsbook
+
+  parameters:
+    SeriesId:
+      name: seriesId
+      in: path
+      required: true
+      description: |
+        Opaque stable Engine match identifier (`seriesId`). Unknown or malformed
+        values fail closed with `404 MATCH_NOT_FOUND` (no fabricated state, no
+        existence disclosure).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+        example: vf-20261217-001
+
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Zero-based page index for bounded active-match listing.
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+        example: 0
+
+    PageSize:
+      name: pageSize
+      in: query
+      required: false
+      description: Maximum number of matches per page (bounded; never unbounded).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+        example: 20
+
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: |
+        Optional request correlation identifier. Invalid or missing values are
+        silently replaced with a freshly generated UUID (never `400`), validated
+        against `^[A-Za-z0-9._-]{1,128}$`, propagated to structured logs/traces,
+        and echoed on the response. W3C `traceparent`/`tracestate` propagation
+        continues the caller's recovery trace. Never carries PII/JWT/credentials.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+        example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+  headers:
+    CacheControlNoStore:
+      description: Prevents caching of Snapshot API responses (`no-store`).
+      schema:
+        type: string
+        enum: [no-store]
+        example: no-store
+
+    CorrelationId:
+      description: Sanitized request correlation identifier echoed for trace and log correlation.
+      schema:
+        type: string
+        example: corr-0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    RateLimitLimit:
+      description: Maximum requests allowed for the reader in the current rate-limit window.
+      schema:
+        type: integer
+        example: 120
+
+    RateLimitRemaining:
+      description: Remaining requests for the reader in the current rate-limit window.
+      schema:
+        type: integer
+        example: 119
+
+    RateLimitReset:
+      description: Seconds until the current rate-limit window resets.
+      schema:
+        type: integer
+        example: 60
+
+    RetryAfter:
+      description: Seconds to wait before retrying after `429 RATE_LIMIT_EXCEEDED`.
+      schema:
+        type: integer
+        example: 5
+
+  schemas:
+    DecimalOdds:
+      type: string
+      pattern: '^(?:[1-9][0-9]*)(?:\.[0-9]{1,4})?$'
+      description: |
+        String-encoded positive `BigDecimal` decimal odds (scale `<= 4`, exact
+        decimal comparison via `BigDecimal`, never JSON number/binary float),
+        matching the Kafka feed encoding. No numeric sentinels are valid.
+      example: '2.10'
+
+    TypedMarketStatus:
+      type: string
+      enum: [OPEN, SUSPENDED, CLOSED]
+      description: Typed market/selection status from the Engine feed state; consumers compute TTL/quarantine effective availability additionally.
+
+    SelectionResultValue:
+      type: string
+      enum: [WON, LOST, VOID]
+      description: Typed irreversible selection result; never numeric sentinels.
+
+    SnapshotSelectionResult:
+      type: object
+      additionalProperties: false
+      required: [result, partial, recordedAt, sequenceNumber]
+      description: |
+        Recorded selection result (insert-once, append-only, irreversible). Its
+        presence closes the selection permanently; later Engine ticks or replays
+        never change it or return the selection to `OPEN` (`REQ-FB-010`).
+      properties:
+        result:
+          $ref: '#/components/schemas/SelectionResultValue'
+        partial:
+          type: boolean
+          description: Explicit partial-result/void flag preserved for audit/future use (`OQ-FB-11`); Slice 1 `VOID` settlement is a full-stake ADR-007 refund.
+          example: false
+        recordedAt:
+          type: string
+          format: date-time
+          description: Event-time instant when the result was recorded.
+          example: '2026-12-17T15:00:00Z'
+        sequenceNumber:
+          type: integer
+          minimum: 1
+          description: Per-`seriesId` sequence number of the `RESULT` event that recorded this selection result.
+          example: 3
+
+    SnapshotSelection:
+      type: object
+      additionalProperties: false
+      required: [selectionCode, status, odds, oddsVersion, validUntil]
+      description: Current selection state in a consistent match snapshot.
+      properties:
+        selectionCode:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Stable selection/outcome code within the market (e.g. `HOME`, `DRAW`, `AWAY`).
+          example: HOME
+        status:
+          $ref: '#/components/schemas/TypedMarketStatus'
+        odds:
+          $ref: '#/components/schemas/DecimalOdds'
+        oddsVersion:
+          type: integer
+          minimum: 1
+          description: Odds snapshot version captured for the selection; increments exactly when odds values change (`REQ-FB-008`).
+          example: 1
+        validUntil:
+          type: string
+          format: date-time
+          description: Required event-time expiry instant; freshness is `clock.instant() <= validUntil` inclusive using the consumer's injected `Clock`, never receive-time (`REQ-FB-029`).
+          example: '2026-12-17T12:06:00Z'
+        result:
+          $ref: '#/components/schemas/SnapshotSelectionResult'
+          description: Optional recorded selection result; absent while no result is recorded (never fabricated). Presence closes the selection irreversibly.
+
+    SnapshotMarket:
+      type: object
+      additionalProperties: false
+      required: [marketId, name, status, selections]
+      description: Current market state in a consistent match snapshot.
+      properties:
+        marketId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Stable market identifier within the match (e.g. `1X2`).
+          example: 1X2
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Human-readable market display name (operator-agnostic).
+          example: Match Result (1X2)
+        status:
+          $ref: '#/components/schemas/TypedMarketStatus'
+        selections:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SnapshotSelection'
+
+    MatchSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+        - seriesId
+        - competitionId
+        - competitionName
+        - homeTeam
+        - awayTeam
+        - kickoffAt
+        - lastSequenceNumber
+        - markets
+      description: |
+        Consistent point-in-time snapshot for one match at `lastSequenceNumber`
+        (single read-only/repeatable snapshot transaction). Contains no player,
+        bet, wallet, self-exclusion, `casino` JWT, or currency concepts and no
+        fabricated state for unknown matches.
+      properties:
+        seriesId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Opaque stable match identifier.
+          example: vf-20261217-001
+        competitionId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+          description: Opaque competition/league identifier.
+          example: virtual-league-s1
+        competitionName:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Human-readable competition display name.
+          example: Virtual Soccer League — Slice 1
+        homeTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Home team display name.
+          example: Northbridge FC
+        awayTeam:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Away team display name.
+          example: Riverside Athletic
+        kickoffAt:
+          type: string
+          format: date-time
+          description: Scheduled match kickoff instant (ISO-8601 UTC).
+          example: '2026-12-17T13:30:00Z'
+        lastSequenceNumber:
+          type: integer
+          minimum: 1
+          description: |
+            Last applied Engine per-`seriesId` event sequence at the snapshot
+            point (monotonic fence). Sportsbook applies the snapshot only when
+            this value advances local `last_applied_sequence`; stale snapshots
+            `<= local` are ignored, and recovery snapshots closing a sequence
+            gap let events `<= snapshot.lastSequenceNumber` be fenced/no-op.
+          example: 2
+        markets:
+          type: array
+          items:
+            $ref: '#/components/schemas/SnapshotMarket'
+          description: Current market/selection/result state for the match (full active-market state; may be empty only if no market has been created yet).
+
+    MatchSnapshotResponse:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, snapshot]
+      description: Single-match snapshot response wrapper with read-time metadata.
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+          description: Engine read-time instant when this consistent snapshot was generated (injected `Clock`; ISO-8601 UTC).
+          example: '2026-12-17T12:05:30Z'
+        snapshot:
+          $ref: '#/components/schemas/MatchSnapshot'
+
+    ActiveMatchesSnapshotResponse:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, items, page, pageSize, totalItems, totalPages]
+      description: Paginated read-only response for currently active matches.
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+          description: Engine read-time instant when this active-match page snapshot was generated (injected `Clock`; ISO-8601 UTC).
+          example: '2026-12-17T12:05:30Z'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchSnapshot'
+          description: Currently active matches with current market/selection/result state.
+        page:
+          type: integer
+          minimum: 0
+          example: 0
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+          example: 20
+        totalItems:
+          type: integer
+          minimum: 0
+          example: 1
+        totalPages:
+          type: integer
+          minimum: 0
+          example: 1
+
+    SnapshotErrorCode:
+      type: string
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - MATCH_NOT_FOUND
+        - RATE_LIMIT_EXCEEDED
+        - SERVICE_UNAVAILABLE
+      description: Machine-readable RFC 7807 `errorCode` values returned by the Engine Snapshot API.
+
+    ProblemDetail:
+      type: object
+      required: [type, title, status, detail, errorCode]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://engine.gnovoab.com/errors/match-not-found
+        title:
+          type: string
+          example: Match Not Found
+        status:
+          type: integer
+          example: 404
+        detail:
+          type: string
+          description: Static leak-free message; never echoes rejected values, tokens, SQL, or internal implementation details.
+          example: No snapshot exists for the requested match.
+        errorCode:
+          $ref: '#/components/schemas/SnapshotErrorCode'
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                example: pageSize
+              message:
+                type: string
+                example: must be less than or equal to 100
+
+  responses:
+    BadRequest:
+      description: Request validation error (`VALIDATION_ERROR`) — invalid pagination query parameter or malformed request syntax.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            invalidPagination:
+              summary: Invalid pagination bound
+              value:
+                type: https://engine.gnovoab.com/errors/validation-error
+                title: Validation Error
+                status: 400
+                detail: Request validation failed.
+                errorCode: VALIDATION_ERROR
+                fieldErrors:
+                  - field: pageSize
+                    message: must be less than or equal to 100
+
+    Unauthorized:
+      description: |
+        Missing, oversized (`> 4096` bytes), malformed, expired, wrong-`alg`/
+        `typ`/`aud`/`iss`/`kid`, `crit`-bearing, invalid-signature, unknown-
+        reader, missing `SNAPSHOT_READER` scope/role, or otherwise unverifiable
+        reader Service JWT — including any `casino` player JWT (`aud=casino-api`).
+        Fail-closed `401 UNAUTHORIZED` with `Cache-Control: no-store`; also used
+        when `engine.snapshot.enabled=false` deny-all is configured.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            invalidReaderJwt:
+              summary: Missing or invalid snapshot reader Service JWT
+              value:
+                type: https://engine.gnovoab.com/errors/unauthorized
+                title: Unauthorized
+                status: 401
+                detail: Missing, invalid, or expired snapshot reader authentication credentials.
+                errorCode: UNAUTHORIZED
+
+    Forbidden:
+      description: |
+        Authenticated reader is not authorized for the Snapshot API: reader
+        identity not in the enabled allowlist, disabled reader, or missing
+        `SNAPSHOT_READER` scope/role; fail-closed deny-all toggle as applicable.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            readerForbidden:
+              summary: Reader lacks snapshot read authorization
+              value:
+                type: https://engine.gnovoab.com/errors/forbidden
+                title: Forbidden
+                status: 403
+                detail: Snapshot reader is not authorized to read snapshots.
+                errorCode: FORBIDDEN
+
+    MatchNotFound:
+      description: |
+        Unknown or malformed `seriesId` (`MATCH_NOT_FOUND`). Fails closed with
+        no fabricated state and no existence disclosure beyond the 404.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            matchNotFound:
+              summary: Unknown match seriesId
+              value:
+                type: https://engine.gnovoab.com/errors/match-not-found
+                title: Match Not Found
+                status: 404
+                detail: No snapshot exists for the requested match.
+                errorCode: MATCH_NOT_FOUND
+
+    TooManyRequests:
+      description: Per-reader rate limit exceeded (`RATE_LIMIT_EXCEEDED`; configurable, default `120 req/min` per reader). Retryable after `Retry-After` header; consumes bounded read-only query capacity.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            rateLimitExceeded:
+              summary: Snapshot reader rate limit exceeded
+              value:
+                type: https://engine.gnovoab.com/errors/rate-limit-exceeded
+                title: Too Many Requests
+                status: 429
+                detail: Snapshot reader rate limit exceeded. Retry after the indicated delay.
+                errorCode: RATE_LIMIT_EXCEEDED
+
+    ServiceUnavailable:
+      description: Retryable transient unavailability (`SERVICE_UNAVAILABLE`) — Engine PostgreSQL connection/pool pressure, read transaction lock/timeout failure, or reader-key configuration unavailability. Fail-closed; caller retries with bounded backoff and does not fabricate state.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            serviceUnavailable:
+              summary: Snapshot read path temporarily unavailable
+              value:
+                type: https://engine.gnovoab.com/errors/service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: Snapshot service is temporarily unavailable. Retry with bounded backoff.
+                errorCode: SERVICE_UNAVAILABLE

@@ -1,16 +1,60 @@
 openapi: 3.1.0
 info:
   title: Online Casino — Internal Wallet & JWKS API
-  version: 1.0.0
+  version: 1.1.0
   description: |
-    Service-to-service play-money wallet contract (`WAGER` / `PAYOUT` writes
-    plus read-only reconciliation lookup `GET /v1/internal/wallets/{playerId}/ledger-entries`)
+    Service-to-service play-money wallet contract (`WAGER` / `PAYOUT` writes,
+    additive `REFUND` stake-return writes per `ADR-007`, and read-only
+    reconciliation lookup `GET /v1/internal/wallets/{playerId}/ledger-entries`)
     and public RS256 JWKS key discovery (`GET /.well-known/jwks.json`) for
     trusted backend game services (e.g. `slot-engine`, `hi-low`, `blackjack`,
     `roulette`, `virtual-sports`) integrating with `casino` (`ADR-006`,
-    `specs/wallet-game-contract.md`, Stage 2 Threat Model `TM-H1`..`TM-H5`,
+    `ADR-007`, `specs/wallet-game-contract.md`, Stage 2 Threat Model `TM-H1`..`TM-H5`,
     `TM-M1`..`TM-M5`, `TM-L1`..`TM-L4`). Strictly `PLAY` credits — no real
     money or payment rails.
+
+    ## Additive `REFUND` Extension (`ADR-007`, v1.1.0)
+    - New `POST /v1/internal/wallets/{playerId}/refunds` credits a capped
+      stake return (`amount <= priorWager.amount`) for a voided selection
+      (`reason=VOID`) or a TOCTOU/rejected-wager refund (`reason=REJECTED_WAGER`).
+      The ledger records one canonical `REFUND` type (`amount > 0` credit,
+      balance increases); a void or rejected-wager return never masquerades as
+      a winning `PAYOUT`.
+    - `REFUND` and `PAYOUT` are **mutually exclusive** per
+      `(walletId, externalReferenceId)`: at most one settlement credit of either
+      type may exist. Attempting the other settlement type returns
+      `409 SETTLEMENT_CONFLICT` (and the existing `/payouts` path now also
+      rejects with `409 SETTLEMENT_CONFLICT` when a prior `REFUND` exists).
+      Unique-index races are resolved deterministically after rollback by
+      reading the existing settlement row (`type IN (PAYOUT, REFUND)`) rather
+      than mapping by constraint name.
+    - `reason` is required callable context (`VOID | REJECTED_WAGER`),
+      persisted as `refund_reason`, included in the canonical request hash, and
+      **internal-only** (not returned in the response body or public player
+      transaction history).
+    - Partial refunds (`amount < priorWager.amount`) are accepted, but the
+      remainder is permanently forfeited (at most one `REFUND` per reference in
+      v1; football callers always send the full stake). `ACTIVE` and
+      `SELF_EXCLUDED` players are both eligible, with the existing `48h`
+      `casino.wallet.self-excluded-payout-window-hours` window from
+      `wager.createdAt` applied only to `SELF_EXCLUDED` players
+      (`422 REFUND_WINDOW_EXPIRED` when exceeded). The authoritative amount cap
+      is `amount <= priorWager.amount` (`422 REFUND_EXCEEDS_WAGER`); no
+      mutable pre-DB global `max-wager-amount` or per-service `maxWagerAmount`
+      ceiling is re-applied at refund time.
+    - Idempotency key convention: `refund:{betId}` (required header regex
+      unchanged). Replays within 24 hours (Tier 1) and permanently after 24
+      hours (Tier 2) return the original `200 OK` receipt; reuse of an active
+      key with a different payload (including reusing a `WAGER`/`PAYOUT` key)
+      returns `409 IDEMPOTENCY_KEY_CONFLICT`, and a same-reference replay with
+      mismatched `(amount, gameId, reason)` returns
+      `409 EXTERNAL_REFERENCE_CONFLICT`. Ambiguous refund outcomes are
+      reconciled by replaying `POST /refunds` with the same `refund:{betId}` key;
+      `GET /ledger-entries` remains `WAGER | PAYOUT` only in this extension.
+    - Response body reuses `InternalWalletTransactionResponse` with
+      `type = REFUND` and no new response field. Existing ADR-006 request/response
+      shapes are unchanged; only additive `REFUND` enum values and additive
+      error codes are introduced.
 
     ## Trust Boundary & Authentication (`ADR-006` D1, `TM-H1`, `TM-H2`, `TM-H3`)
     - `/v1/internal/wallets/**` runs on a dedicated `@Order(1)` `SecurityFilterChain`
@@ -32,15 +76,18 @@ info:
       `casino`'s active RS256 player access-token public key(s) for stateless
       verification at each game service's edge.
 
-    ## Permanent Deduplication, Bounds & Concurrency (`ADR-006` D4, D5, `TM-H4`, `TM-M4`)
-    - Both `WAGER` and `PAYOUT` acquire PostgreSQL row locks in strict global order:
+    ## Permanent Deduplication, Bounds & Concurrency (`ADR-006` D4, D5, `ADR-007` D1–D5, `TM-H4`, `TM-M4`)
+    - `WAGER`, `PAYOUT`, and `REFUND` acquire PostgreSQL row locks in strict global order:
       `players (FOR UPDATE)` → `wallets (FOR UPDATE)` (`ADR-002`).
     - Two-tier idempotency: (1) non-expired 24-hour `idempotency_records` lookup
       by `(walletId, Idempotency-Key)`, followed by (2) permanent `ledger_entries`
       lookup by `(walletId, externalReferenceId, type)`. Replaying an identical
       round returns `200 OK` with the original receipt even after the 24-hour
-      idempotency purge. `Idempotency-Key` **must** be distinct between `WAGER`
-      and `PAYOUT` for the same round (e.g. `wager:{roundId}` vs `payout:{roundId}`).
+      idempotency purge. `Idempotency-Key` **must** be distinct between `WAGER`,
+      `PAYOUT`, and `REFUND` for the same round (e.g. `wager:{roundId}` vs
+      `payout:{roundId}` vs `refund:{roundId}`). The canonical refund request hash
+      is `SHA-256("REFUND|" + amount.scale2 + "|" + gameId + "|" +
+      externalReferenceId + "|" + reason)`.
     - Global amount bounds are `0.01`–`10,000.00` for `WAGER` and
       `0.01`–`1,000,000.00` for `PAYOUT` (scale `<= 2`). Each registered game
       service may also configure tighter per-service `maxWagerAmount` /
@@ -53,16 +100,19 @@ info:
       `SELF_EXCLUDED` players whose prior `WAGER` is older than the settlement
       window are rejected with `422 PAYOUT_WINDOW_EXPIRED`.
 
-    ## Rate-Limiting & Payload-Cap Policy (`ADR-006` D6, `TM-M1`, `TM-M2`)
+    ## Rate-Limiting & Payload-Cap Policy (`ADR-006` D6, `ADR-007` D6, `TM-M1`, `TM-M2`)
     - `POST /v1/internal/wallets/{playerId}/wagers`,
-      `POST /v1/internal/wallets/{playerId}/payouts`, and
+      `POST /v1/internal/wallets/{playerId}/payouts`,
+      `POST /v1/internal/wallets/{playerId}/refunds`, and
       `GET /v1/internal/wallets/{playerId}/ledger-entries` enforce **separate
       per-`serviceId` rate-limit budgets** (`600 req/min` each, preventing
-      `WAGER` or reconciliation `LOOKUP` spikes from starving `PAYOUT`
-      settlement), returning `RateLimit-*` headers and `429 Too Many Requests`
+      `WAGER`, `PAYOUT`, `REFUND`, or reconciliation `LOOKUP` spikes from
+      starving one another; `/refunds` uses the dedicated `REFUND` budget
+      configured via `casino.security.internal-services.refund-rate-limit-per-minute`),
+      returning `RateLimit-*` headers and `429 Too Many Requests`
       (`RATE_LIMIT_EXCEEDED`) with `Retry-After` when exceeded. Write endpoints
-      additionally enforce a **`<= 8 KB` (`8192`-byte)** request body cap
-      (`413 PAYLOAD_TOO_LARGE`).
+      (including `/refunds`) additionally enforce a **`<= 8 KB` (`8192`-byte)**
+      request body cap (`413 PAYLOAD_TOO_LARGE`).
     - `GET /.well-known/jwks.json` enforces a **per-IP rate limit of
       `120 req/min`**, returning `RateLimit-*` headers and `429 Too Many Requests`
       (`RATE_LIMIT_EXCEEDED`) with `Retry-After` when exceeded.
@@ -70,24 +120,25 @@ info:
       session `lock_timeout = 5000ms` (mapped to retryable `503 SERVICE_UNAVAILABLE`),
       an internal semaphore bulkhead (`60%` of HikariCP max pool size), and
       separate client-side Resilience4j bulkheads/circuit-breakers
-      (`wallet-wager`, `wallet-payout`, and `wallet-lookup`).
+      (`wallet-wager`, `wallet-payout`, `wallet-refund`, and `wallet-lookup`).
 
-    ## Planned Phase 1 OpenAPI Diff (Scheduled for Slice S0-C)
+    ## Phase 1 OpenAPI Diff Notes
     - `casino/frontend` runs `npm run api:check` inside `npm run check`, which
       strictly diff-checks `casino/openapi-phase-1.yaml` against committed
       `casino/frontend/src/api/schema.d.ts`.
-    - Therefore `casino/openapi-phase-1.yaml` is intentionally **not** modified in
-      this design-only pass. In **Slice S0-C** (when `GET /v1/wallets/me/transactions`
-      exposes `WAGER`/`PAYOUT` history and `casino/frontend` types are regenerated
-      together via `npm run api:gen`), apply this minimal additive diff to
-      `casino/openapi-phase-1.yaml`:
-      1. `components.schemas.TransactionType.enum`: expand from
-         `[DEPOSIT, WITHDRAWAL]` to `[DEPOSIT, WITHDRAWAL, WAGER, PAYOUT]`.
-      2. `components.schemas.WalletTransactionResponse.properties`: add two
-         optional nullable metadata fields (`null` for `DEPOSIT`/`WITHDRAWAL`,
-         populated for `WAGER`/`PAYOUT`):
-         - `gameId`: `{ type: string, nullable: true, example: "classic-3reel" }`
-         - `externalReferenceId`: `{ type: string, nullable: true, example: "0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f" }`
+    - The additive public `REFUND` enum value (`TransactionType` includes
+      `REFUND` and `GET /v1/wallets/me/transactions?type=REFUND` is accepted)
+      was applied to `casino/openapi-phase-1.yaml` together with the regenerated
+      `casino/frontend/src/api/schema.d.ts` in the ADR-007 contracts change
+      (`#127`), keeping `npm run api:check` green. `refundReason` is **not**
+      exposed on player-facing transaction items.
+    - Remaining planned public diff for **Slice S0-C** (ADR-006 transaction
+      history fields): expand `components.schemas.TransactionType.enum` to add
+      `WAGER` and `PAYOUT`, and add two optional nullable metadata fields
+      (`null` for `DEPOSIT`/`WITHDRAWAL`, populated for `WAGER`/`PAYOUT`/`REFUND`)
+      to `components.schemas.WalletTransactionResponse.properties`:
+      - `gameId`: `{ type: string, nullable: true, example: "classic-3reel" }`
+      - `externalReferenceId`: `{ type: string, nullable: true, example: "0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f" }`
 
 servers:
   - url: http://localhost:8080
@@ -99,10 +150,10 @@ security:
 tags:
   - name: InternalWallets
     description: |
-      Service-to-service play-money wallet `WAGER`, `PAYOUT`, and read-only
-      reconciliation lookup (`GET /ledger-entries`) operations
-      (`ROLE_GAME_SERVICE`, `Cache-Control: no-store` on all responses, no CORS
-      headers emitted).
+      Service-to-service play-money wallet `WAGER`, `PAYOUT`, additive `REFUND`
+      (`POST /refunds` per ADR-007), and read-only reconciliation lookup
+      (`GET /ledger-entries`) operations (`ROLE_GAME_SERVICE`,
+      `Cache-Control: no-store` on all responses, no CORS headers emitted).
   - name: JWKS
     description: |
       Public RFC 7517 JWK Set discovery for stateless verification of `casino`
@@ -247,10 +298,19 @@ paths:
           gameId)` returns `200 OK` with the original settled receipt both within
           24 hours and permanently after 24 hours. `Idempotency-Key` **must** be
           distinct from the `WAGER`'s `Idempotency-Key` for the same round.
+        - **Mutual exclusion with `REFUND` (`ADR-007` D2):** A `(walletId,
+          externalReferenceId)` may be settled by **either** one `PAYOUT` **or**
+          one `REFUND`, never both. A new payout for a reference already settled
+          by a `REFUND` is rejected with `409 SETTLEMENT_CONFLICT`; concurrent
+          `PAYOUT`/`REFUND` unique-index races are resolved deterministically
+          after rollback by reading the existing settlement row
+          (`type IN (PAYOUT, REFUND)`; same type → `409
+          EXTERNAL_REFERENCE_CONFLICT`, other type → `409 SETTLEMENT_CONFLICT`).
+          Existing idempotent same-key replay behavior is unchanged.
         - **Response headers & CORS:** All responses (`200`, `4xx`, `5xx`) emit
           `Cache-Control: no-store` and never emit `Access-Control-Allow-*` CORS
           headers. Rate-limited per `serviceId` under a separate `PAYOUT` budget
-          isolated from `WAGER`.
+          isolated from `WAGER`, `REFUND`, and `LOOKUP`.
       parameters:
         - $ref: '#/components/parameters/PlayerId'
         - $ref: '#/components/parameters/PayoutIdempotencyKey'
@@ -323,6 +383,160 @@ paths:
         '503':
           $ref: '#/components/responses/InternalServiceUnavailable'
 
+  /v1/internal/wallets/{playerId}/refunds:
+    post:
+      tags: [InternalWallets]
+      operationId: refundGameWager
+      summary: Credit a capped play-money refund for a voided selection or rejected wager
+      description: |
+        Atomically credits a play-money `REFUND` (positive stake-return credit,
+        `amount > 0`, balance increases, scale `<= 2`) to the target player's
+        wallet inside a single ACID transaction locking `players (FOR UPDATE)`
+        before `wallets (FOR UPDATE)` (`ADR-002`, `ADR-007` D3). The ledger
+        records one canonical `REFUND` transaction type with internal
+        `refund_reason = reason`; a voided selection or TOCTOU rejected-wager
+        return **never** masquerades as a winning `PAYOUT`.
+
+        - **Pre-DB validation & authorization:** Malformed `{playerId}` UUIDs,
+          missing/malformed `Idempotency-Key` headers, invalid `reason` enum
+          values, invalid `amount` scale/fixed sanity precision, or invalid
+          `gameId`/`externalReferenceId` regexes return `400 VALIDATION_ERROR`
+          (no silent `.trim()`). Service `gameId` authorization is checked
+          against exact `allowedGameIds` **strictly before any DB query or row
+          lock** (`403 GAME_ACCESS_DENIED`). Request body is capped at `<= 8 KB`
+          (`8192` bytes) before JSON deserialization (`413 PAYLOAD_TOO_LARGE`).
+          There is **no** pre-DB mutable global `max-wager-amount` ceiling or
+          per-service `maxWagerAmount` re-application: the authoritative cap is
+          `amount <= priorWager.amount` evaluated under lock after the prior
+          `WAGER` lookup (`422 REFUND_EXCEEDS_WAGER`), so an operator lowering a
+          mutable wager cap cannot break refunds of previously accepted wagers.
+        - **Prior-`WAGER` invariant & game binding:** Requires a previously
+          settled `WAGER` ledger entry for `(walletId, externalReferenceId)`.
+          Unbacked refunds are rejected with `422 WAGER_NOT_FOUND`; refunds
+          whose `gameId` differs from the prior `WAGER`'s `gameId` are rejected
+          with `409 GAME_MISMATCH`.
+        - **Mutual exclusion with `PAYOUT`:** At most one settlement credit
+          (`PAYOUT` **xor** `REFUND`) exists per `(walletId,
+          externalReferenceId)`. Attempting a refund after a `PAYOUT` returns
+          `409 SETTLEMENT_CONFLICT`; concurrent `PAYOUT`/`REFUND` unique-index
+          races are resolved deterministically after rollback rather than by
+          constraint name.
+        - **Partial refund consequence:** `amount <= priorWager.amount` is
+          accepted, including partial amounts, but at most one `REFUND` row
+          exists per reference in v1, so any remainder below the full stake is
+          permanently forfeited. Football callers (`REQ-FB-019`, `REQ-FB-021`)
+          always send the full stake with `amount = stake`.
+        - **Mid-round self-exclusion refund window (`ADR-007` D3/D9):** Refunds
+          are permitted for `ACTIVE` players (no elapsed-time window) and for
+          `SELF_EXCLUDED` players provided the prior `WAGER` is within the
+          configured settlement window (`casino.wallet.self-excluded-payout-window-hours`,
+          default `48h`, measured from `wager.createdAt` with injected `Clock`).
+          A `SELF_EXCLUDED` refund whose prior `WAGER` is older than the window is
+          rejected with `422 REFUND_WINDOW_EXPIRED`. Any other non-eligible
+          player status fails closed with `403 FORBIDDEN`; `player.status` is
+          never mutated and no browser cookie headers are emitted.
+        - **Idempotent & permanent replay:** Keyed by `(walletId, Idempotency-Key)`
+          and permanently by `(walletId, externalReferenceId, REFUND)`; caller
+          convention `refund:{betId}` (distinct from `wager:{betId}` and
+          `payout:{betId}`). Replaying an identical `(amount, gameId,
+          externalReferenceId, reason)` returns `200 OK` with the original
+          receipt (original `transactionId`/`balanceAfter`/`createdAt`) both
+          within 24 hours and permanently after 24 hours, regardless of current
+          player status or elapsed settlement window. Reusing an active key with
+          a different payload returns `409 IDEMPOTENCY_KEY_CONFLICT`; a
+          same-reference refund with different `(amount, gameId, reason)`
+          returns `409 EXTERNAL_REFERENCE_CONFLICT`. Ambiguous refund outcomes
+          are reconciled by replaying `POST /refunds` with the same
+          `refund:{betId}` key (the read-only `GET /ledger-entries` lookup stays
+          `WAGER | PAYOUT` only in this contract).
+        - **Reason is internal metadata (`ADR-007` D4):** `reason` (`VOID` for a
+          voided `RESULT` selection settlement, `REJECTED_WAGER` for
+          TOCTOU/`WAGER_UNKNOWN` late-debit refunds) is persisted on the
+          `REFUND` ledger row, included in the canonical request hash and audit
+          allowlist, and is **not** returned in the response body or public
+          player transaction history.
+        - **Response headers & CORS:** All responses (`200`, `4xx`, `5xx`) emit
+          `Cache-Control: no-store` and never emit `Access-Control-Allow-*` CORS
+          headers. Rate-limited post-auth per `serviceId` under a dedicated
+          `REFUND` budget isolated from `WAGER`, `PAYOUT`, and `LOOKUP`.
+        - **Retry policy:** Clients may retry only `429 RATE_LIMIT_EXCEEDED`,
+          `503 SERVICE_UNAVAILABLE`, and transient transport errors using the
+          exact same `Idempotency-Key` (`refund:{betId}`) and payload. Never
+          retry other `4xx` responses.
+      parameters:
+        - $ref: '#/components/parameters/PlayerId'
+        - $ref: '#/components/parameters/RefundIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalRefundRequest'
+            examples:
+              voidedSelectionRefund:
+                summary: Full-stake refund for a voided selection (VOID)
+                value:
+                  amount: 2.50
+                  gameId: virtual-football
+                  externalReferenceId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                  reason: VOID
+              rejectedWagerRefund:
+                summary: Compensating refund for a TOCTOU rejected wager (REJECTED_WAGER)
+                value:
+                  amount: 2.50
+                  gameId: virtual-football
+                  externalReferenceId: 0193c9e2-2233-7c40-9b55-6c7d8e9f0a12
+                  reason: REJECTED_WAGER
+      responses:
+        '200':
+          description: Refund credited (or replayed idempotently with original settled receipt)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalWalletTransactionResponse'
+              examples:
+                refundSettled:
+                  summary: Refund credited successfully
+                  value:
+                    transactionId: 4c3d2b1a-6e7f-4a8b-9c0d-1e2f3a4b5c6d
+                    walletId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                    type: REFUND
+                    amount: 2.50
+                    balanceAfter: 100.00
+                    gameId: virtual-football
+                    externalReferenceId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                    createdAt: '2026-12-17T15:00:02Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/RefundForbidden'
+        '404':
+          $ref: '#/components/responses/PlayerNotFound'
+        '409':
+          $ref: '#/components/responses/RefundConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/RefundUnprocessable'
+        '429':
+          $ref: '#/components/responses/InternalTooManyRequests'
+        '503':
+          $ref: '#/components/responses/InternalServiceUnavailable'
+
   /v1/internal/wallets/{playerId}/ledger-entries:
     get:
       tags: [InternalWallets]
@@ -360,6 +574,13 @@ paths:
         - **Retry policy:** Safe to retry `429 RATE_LIMIT_EXCEEDED`,
           `503 SERVICE_UNAVAILABLE`, and transient transport errors directly.
           Never retry other `4xx` responses.
+        - **Lookup scope (`ADR-007` D10):** Remains strictly `type ∈ {WAGER,
+          PAYOUT}`; `REFUND` is not a valid lookup query type in this contract.
+          Ambiguous refund outcomes are reconciled by idempotently replaying
+          `POST /v1/internal/wallets/{playerId}/refunds` with the exact same
+          `refund:{betId}` key and payload (Tier 1/Tier 2 return the original
+          receipt). A read-only refund lookup is a possible additive follow-up
+          for a future contract.
       security:
         - internalServiceBearerAuth: []
       parameters:
@@ -587,6 +808,31 @@ components:
         pattern: '^[\x21-\x7E]{8,128}$'
         example: payout:0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
 
+    RefundIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Deterministic idempotency key (`8–128` printable non-whitespace ASCII
+        characters matching `^[\x21-\x7E]{8,128}$`). Missing or malformed keys
+        return `400 Bad Request` (`VALIDATION_ERROR`).
+
+        **Caller convention:** `refund:{betId}` (Sportsbook uses the same
+        `refund:{betId}` for both `VOID` and `REJECTED_WAGER` refunds because a
+        given `betId`/`externalReferenceId` can transition to at most one
+        refund). Must be distinct from the round's `wager:{betId}` and
+        `payout:{betId}` keys; accidentally reusing an active key returns
+        `409 Conflict` (`IDEMPOTENCY_KEY_CONFLICT`). Retained for 24 hours in
+        `idempotency_records`; permanent deduplication beyond 24 hours is
+        additionally guaranteed by `(walletId, externalReferenceId, REFUND)`.
+        The canonical refund request hash includes `reason`.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        pattern: '^[\x21-\x7E]{8,128}$'
+        example: refund:0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
     CorrelationId:
       name: X-Correlation-Id
       in: header
@@ -624,11 +870,12 @@ components:
       in: query
       required: true
       description: |
-        Game ledger transaction type to look up (`WAGER` or `PAYOUT` only).
-        `DEPOSIT`, `WITHDRAWAL`, or any other value is rejected with
-        `400 VALIDATION_ERROR`.
+        Game ledger transaction type to look up (`WAGER` or `PAYOUT` only;
+        per ADR-007 D10, `REFUND` is not a valid lookup query type in this
+        contract). `DEPOSIT`, `WITHDRAWAL`, `REFUND`, or any other value is
+        rejected with `400 VALIDATION_ERROR`.
       schema:
-        $ref: '#/components/schemas/InternalTransactionType'
+        $ref: '#/components/schemas/LookupTransactionType'
         example: WAGER
 
     GameIdQuery:
@@ -714,8 +961,18 @@ components:
   schemas:
     InternalTransactionType:
       type: string
+      enum: [WAGER, PAYOUT, REFUND]
+      description: |
+        Ledger transaction type returned for internal game-service wallet
+        operations (`REFUND` is the additive ADR-007 stake-return credit type).
+
+    LookupTransactionType:
+      type: string
       enum: [WAGER, PAYOUT]
-      description: Ledger transaction type for internal game-service wallet operations.
+      description: |
+        Permitted transaction types for the read-only reconciliation lookup
+        `GET /v1/internal/wallets/{playerId}/ledger-entries` (`REFUND` is
+        intentionally excluded per ADR-007 D10).
 
     InternalWagerRequest:
       type: object
@@ -796,6 +1053,66 @@ components:
             for this wallet (`^[A-Za-z0-9._:/-]{1,128}$`); permanently unique per
             `(walletId, externalReferenceId, PAYOUT)`.
           example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+
+    InternalRefundRequest:
+      type: object
+      additionalProperties: false
+      required: [amount, gameId, externalReferenceId, reason]
+      properties:
+        amount:
+          type: number
+          format: decimal
+          minimum: 0.01
+          multipleOf: 0.01
+          description: |
+            Refund stake-return credit in `PLAY` credits (scale `<= 2`,
+            `>= 0.01`, fixed storage sanity precision `@Digits(integer = 17,
+            fraction = 2)` fitting `NUMERIC(19, 2)`). There is **no** pre-DB
+            mutable global `max-wager-amount` maximum and no per-service
+            `maxWagerAmount` re-application: the authoritative bound is
+            `amount <= priorWager.amount`, enforced under lock after the prior
+            `WAGER` lookup (`422 REFUND_EXCEEDS_WAGER`). A partial amount below
+            the prior wager is accepted, but the remainder is permanently
+            forfeited (at most one `REFUND` per reference in v1; football
+            callers always send the full stake).
+          example: 2.50
+        gameId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          description: |
+            Lowercase kebab-case game identifier (for football,
+            `virtual-football`). Checked against the authenticated service's
+            exact `allowedGameIds` strictly before any DB access
+            (`403 GAME_ACCESS_DENIED`) and must equal the `gameId` of the prior
+            settled `WAGER` (`409 GAME_MISMATCH`).
+          example: virtual-football
+        externalReferenceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:/-]{1,128}$'
+          description: |
+            Stable game-side round or bet identifier (for football, `{betId}`).
+            Must match an existing settled `WAGER` for this wallet
+            (`422 WAGER_NOT_FOUND`); permanently unique per `(walletId,
+            externalReferenceId, REFUND)` and mutually exclusive with `PAYOUT`
+            per `(walletId, externalReferenceId)`.
+          example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+        reason:
+          type: string
+          enum: [VOID, REJECTED_WAGER]
+          description: |
+            Closed refund reason required for audit/reporting: `VOID` for a
+            voided `RESULT` selection settlement; `REJECTED_WAGER` for a
+            TOCTOU finalize-rejected wager or `WAGER_UNKNOWN` confirmed
+            late-debit refund. Persisted as `refund_reason`, included in the
+            canonical request hash and audit allowlist, and **internal-only**
+            (not returned in the response body or public player transaction
+            history). Unknown/missing/lowercase values return
+            `400 VALIDATION_ERROR`.
+          example: VOID
 
     InternalWalletTransactionResponse:
       type: object
@@ -908,10 +1225,13 @@ components:
         - IDEMPOTENCY_KEY_CONFLICT
         - EXTERNAL_REFERENCE_CONFLICT
         - GAME_MISMATCH
+        - SETTLEMENT_CONFLICT
         - PAYLOAD_TOO_LARGE
         - INSUFFICIENT_FUNDS
         - WAGER_NOT_FOUND
         - PAYOUT_WINDOW_EXPIRED
+        - REFUND_EXCEEDS_WAGER
+        - REFUND_WINDOW_EXPIRED
         - RATE_LIMIT_EXCEEDED
         - SERVICE_UNAVAILABLE
       description: Machine-readable RFC 7807 `errorCode` values returned by this API.
@@ -953,8 +1273,9 @@ components:
       description: |
         Request validation error (`VALIDATION_ERROR`) — malformed `{playerId}`
         UUID, missing or malformed `Idempotency-Key` header, invalid amount
-        scale or global/per-service ceiling breach, or invalid
-        `gameId`/`externalReferenceId` format.
+        scale or global/per-service ceiling breach, invalid
+        `gameId`/`externalReferenceId` format, or invalid refund `reason` enum
+        value.
       headers:
         Cache-Control:
           $ref: '#/components/headers/CacheControlNoStore'
@@ -1253,9 +1574,10 @@ components:
     PayoutConflict:
       description: |
         Conflict due to:
-        - `IDEMPOTENCY_KEY_CONFLICT`: Non-expired `Idempotency-Key` reused with a different `(type, amount, gameId, externalReferenceId)` (including accidentally reusing the `WAGER`'s `Idempotency-Key`).
+        - `IDEMPOTENCY_KEY_CONFLICT`: Non-expired `Idempotency-Key` reused with a different `(type, amount, gameId, externalReferenceId)` (including accidentally reusing the `WAGER`'s or a `REFUND`'s `Idempotency-Key`).
         - `EXTERNAL_REFERENCE_CONFLICT`: `(walletId, externalReferenceId, PAYOUT)` already settled with a different `amount` or `gameId`.
         - `GAME_MISMATCH`: `PAYOUT` `gameId` does not match the prior settled `WAGER`'s `gameId`.
+        - `SETTLEMENT_CONFLICT`: `(walletId, externalReferenceId)` is already settled by the mutually exclusive other type (`REFUND`); a second/other-type settlement is never allowed (`ADR-007` D2, including post-rollback unique-index race resolution on `/payouts`).
       headers:
         Cache-Control:
           $ref: '#/components/headers/CacheControlNoStore'
@@ -1288,6 +1610,92 @@ components:
                 status: 409
                 detail: Payout gameId does not match the prior settled wager for this externalReferenceId.
                 errorCode: GAME_MISMATCH
+            settlementConflict:
+              summary: Reference already settled by a REFUND
+              value:
+                type: https://casino.gnovoab.com/errors/settlement-conflict
+                title: Settlement Conflict
+                status: 409
+                detail: External reference was already settled by a refund; payout is not allowed.
+                errorCode: SETTLEMENT_CONFLICT
+
+    RefundForbidden:
+      description: |
+        Forbidden due to:
+        - `GAME_ACCESS_DENIED`: Authenticated service is not authorized for the requested `gameId` (checked before any DB access).
+        - `FORBIDDEN`: Caller lacks `ROLE_GAME_SERVICE`, the internal wallet chain is disabled, or the target player is in an ineligible status (neither `ACTIVE` nor `SELF_EXCLUDED`). `SELF_EXCLUDED` refunds within the bounded window are permitted and are not rejected here.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            gameAccessDenied:
+              summary: Service not authorized for requested gameId
+              value:
+                type: https://casino.gnovoab.com/errors/game-access-denied
+                title: Game Access Denied
+                status: 403
+                detail: Authenticated game service is not authorized to transact for the requested gameId.
+                errorCode: GAME_ACCESS_DENIED
+            forbidden:
+              summary: Missing ROLE_GAME_SERVICE, internal chain disabled, or ineligible player status
+              value:
+                type: https://casino.gnovoab.com/errors/forbidden
+                title: Forbidden
+                status: 403
+                detail: Caller does not have permission to refund this wallet or target player status is ineligible.
+                errorCode: FORBIDDEN
+
+    RefundConflict:
+      description: |
+        Conflict due to:
+        - `IDEMPOTENCY_KEY_CONFLICT`: Non-expired `Idempotency-Key` reused with a different `(type, amount, gameId, externalReferenceId, reason)` (including accidentally reusing a `WAGER` or `PAYOUT` key for a refund).
+        - `EXTERNAL_REFERENCE_CONFLICT`: `(walletId, externalReferenceId, REFUND)` already settled with different `amount`, `gameId`, or `reason` (including same-type unique-index race resolution after rollback).
+        - `GAME_MISMATCH`: Refund `gameId` does not match the prior settled `WAGER`'s `gameId`.
+        - `SETTLEMENT_CONFLICT`: `(walletId, externalReferenceId)` is already settled by the mutually exclusive other type (`PAYOUT`); a refund is never allowed after a winning payout (including other-type unique-index race resolution after rollback).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            idempotencyKeyConflict:
+              summary: Idempotency-Key reused with mismatched payload or operation
+              value:
+                type: https://casino.gnovoab.com/errors/idempotency-key-conflict
+                title: Idempotency Key Conflict
+                status: 409
+                detail: Idempotency-Key was already used with a different request payload.
+                errorCode: IDEMPOTENCY_KEY_CONFLICT
+            externalReferenceConflict:
+              summary: Refund already settled with different amount, gameId, or reason
+              value:
+                type: https://casino.gnovoab.com/errors/external-reference-conflict
+                title: External Reference Conflict
+                status: 409
+                detail: External reference was already settled by a refund with a different amount, gameId, or reason.
+                errorCode: EXTERNAL_REFERENCE_CONFLICT
+            gameMismatch:
+              summary: Refund gameId does not match prior wager gameId
+              value:
+                type: https://casino.gnovoab.com/errors/game-mismatch
+                title: Game Mismatch
+                status: 409
+                detail: Refund gameId does not match the prior settled wager for this externalReferenceId.
+                errorCode: GAME_MISMATCH
+            settlementConflict:
+              summary: Reference already settled by a PAYOUT
+              value:
+                type: https://casino.gnovoab.com/errors/settlement-conflict
+                title: Settlement Conflict
+                status: 409
+                detail: External reference was already settled by a payout; refund is not allowed.
+                errorCode: SETTLEMENT_CONFLICT
 
     PayloadTooLarge:
       description: Request payload exceeds the `<= 8 KB` (`8192`-byte) internal wallet body cap (`PAYLOAD_TOO_LARGE`, `TM-M1`). Rejected before JSON deserialization.
@@ -1359,8 +1767,47 @@ components:
                 detail: Payout settlement window for this self-excluded player's prior wager has expired.
                 errorCode: PAYOUT_WINDOW_EXPIRED
 
+    RefundUnprocessable:
+      description: |
+        Unprocessable `REFUND` precondition failure:
+        - `WAGER_NOT_FOUND`: No prior settled `WAGER` ledger entry exists for `(walletId, externalReferenceId)`.
+        - `REFUND_EXCEEDS_WAGER`: Refund `amount` exceeds `priorWager.amount` (authoritative prior-`WAGER` cap; no mutable global wager cap is applied pre-DB).
+        - `REFUND_WINDOW_EXPIRED`: Target player is `SELF_EXCLUDED` and the prior settled `WAGER` is older than the configured settlement window (default `48h` from `wager.createdAt`).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            wagerNotFound:
+              summary: Unbacked refund rejected
+              value:
+                type: https://casino.gnovoab.com/errors/wager-not-found
+                title: Wager Not Found
+                status: 422
+                detail: No prior settled wager exists for the given externalReferenceId.
+                errorCode: WAGER_NOT_FOUND
+            refundExceedsWager:
+              summary: Refund amount exceeds prior wager amount
+              value:
+                type: https://casino.gnovoab.com/errors/refund-exceeds-wager
+                title: Refund Exceeds Wager
+                status: 422
+                detail: Refund amount exceeds the prior settled wager amount.
+                errorCode: REFUND_EXCEEDS_WAGER
+            refundWindowExpired:
+              summary: Self-excluded player's prior wager exceeded settlement window
+              value:
+                type: https://casino.gnovoab.com/errors/refund-window-expired
+                title: Refund Window Expired
+                status: 422
+                detail: Refund settlement window for this self-excluded player's prior wager has expired.
+                errorCode: REFUND_WINDOW_EXPIRED
+
     InternalTooManyRequests:
-      description: Per-`serviceId` rate limit exceeded (`RATE_LIMIT_EXCEEDED`); `WAGER`, `PAYOUT`, and read-only `LOOKUP` each have separate `600 req/min` budgets. Retryable after `Retry-After` (using the same `Idempotency-Key` on writes, or direct retry on `GET`).
+      description: Per-`serviceId` rate limit exceeded (`RATE_LIMIT_EXCEEDED`); `WAGER`, `PAYOUT`, `REFUND`, and read-only `LOOKUP` each have separate `600 req/min` budgets (with `/refunds` using the dedicated `REFUND` budget). Retryable after `Retry-After` (using the same `Idempotency-Key` on writes, or direct retry on `GET`).
       headers:
         Cache-Control:
           $ref: '#/components/headers/CacheControlNoStore'
