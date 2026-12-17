@@ -129,11 +129,12 @@ Configuration. `bootRun` activates `dev` by default.
    production package and subpackage (`engine` root plus `engine.*`, including `config`,
    `infrastructure.outbox`, `league`, `match`, `odds`, `outbox`, `shared`, `simulation`,
    `snapshot`) and `verifyJacocoScope` rejects ungated production packages or zero-line packages;
-   Sportsbook gates all production subpackages via `sportsbook.*` (including `auth.jwks`,
-   `bet.placement`, `bet.reconciliation`, `feed.consumer`, `feed.validation`,
-   `quarantine.dlq`, `quarantine.replay`, `readmodel.snapshot`, `settlement.worker`,
-   `walletclient.http` and `walletclient.resilience`) and rejects measured Sportsbook
-   subpackages that are unmatched or have zero measured lines.
+   Sportsbook gates its root `sportsbook` bootstrap class plus all production subpackages via
+   `sportsbook` and `sportsbook.*` (including `auth.jwks`, `bet.placement`,
+   `bet.reconciliation`, `feed.consumer`, `feed.validation`, `quarantine.dlq`,
+   `quarantine.replay`, `readmodel.snapshot`, `settlement.worker`, `walletclient.http` and
+   `walletclient.resilience`) and rejects any measured Sportsbook production package (root or
+   subpackage) that is unmatched or has zero measured lines.
 
 Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%,
 `failWhenNoMutations=true` for both modules, reports under `build/reports/pitest/`).

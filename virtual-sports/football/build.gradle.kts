@@ -25,6 +25,7 @@ allprojects {
 }
 
 subprojects {
+    val moduleName = name
     val basePackage =
         when (name) {
             "engine" -> "com.gnovoab.virtualsports.football.engine"
@@ -146,7 +147,7 @@ subprojects {
             // subpackages such as bet.placement, bet.reconciliation, settlement.worker,
             // walletclient.http, walletclient.resilience, auth.jwks, feed.consumer/validation,
             // quarantine.dlq/replay and readmodel.snapshot).
-            listOf("$basePackage.*")
+            listOf("$basePackage", "$basePackage.*")
         }
 
     val verifyJacocoScope = tasks.register("verifyJacocoScope") {
@@ -216,8 +217,7 @@ subprojects {
             check(zeroLinePackages.isEmpty()) {
                 "JaCoCo report measures no lines for gated packages $zeroLinePackages; coverage would be vacuous"
             }
-            val ungatedPackages =
-                modulePackages.filter { it != basePackage && it !in matchedPackageLines.keys }
+            val ungatedPackages = modulePackages.filter { it !in matchedPackageLines.keys }
             check(ungatedPackages.isEmpty()) {
                 "JaCoCo report contains production packages outside gated includes: $ungatedPackages"
             }
