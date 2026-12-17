@@ -89,10 +89,10 @@ export interface paths {
          *        rejection (`403 SELF_EXCLUDED` → `SELF_EXCLUDED`, `422
          *        INSUFFICIENT_FUNDS` → `INSUFFICIENT_FUNDS`, verified non-retryable
          *        pre-commit `4xx` → `422 WAGER_REJECTED`, terminal pre-commit `503` →
-         *        `503 SERVICE_UNAVAILABLE`) persists a `FAILED` bet with internal
-         *        `failureCode`/`failureHttpStatus` and returns the mapped error
-         *        response. `WAGER_REJECTED` is never used for a terminal pre-commit
-         *        `503`.
+         *        `503 SERVICE_UNAVAILABLE`) persists a `FAILED` bet with persisted
+         *        `failureCode` and internal `failureHttpStatus` and returns the
+         *        mapped error response. `WAGER_REJECTED` is never used for a
+         *        terminal pre-commit `503`.
          *
          *     **Idempotency:** enforced by unique `(playerId, clientIdempotencyKey)`
          *     + canonical request hash. Same key + same payload replays the existing
