@@ -2,9 +2,11 @@ package com.gnovoab.casino.slot;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -68,6 +70,29 @@ class OpenApiDisabledInProdTest {
         .andExpect(jsonPath("$.status").value("UP"))
         .andExpect(jsonPath("$.components").doesNotExist())
         .andExpect(jsonPath("$.details").doesNotExist());
+  }
+
+  @Test
+  @DisplayName("Unauthenticated /v1/slots/** requests are rejected with 401 outside dev")
+  void unauthenticatedSlotRoutesAreUnauthorized() throws Exception {
+    for (String path :
+        List.of(
+            "/v1/slots/info", "/v1/slots/classic-3reel/config", "/v1/slots/classic-3reel/rounds")) {
+      mockMvc
+          .perform(get(path))
+          .andExpect(status().isUnauthorized())
+          .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+    }
+  }
+
+  @Test
+  @DisplayName("Correlation ID is echoed on a 401 error response")
+  void correlationIdIsEchoedOnUnauthorizedResponse() throws Exception {
+    mockMvc
+        .perform(get("/v1/slots/classic-3reel/config").header("X-Correlation-Id", "corr-401-abc"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().string("X-Correlation-Id", "corr-401-abc"))
+        .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
   }
 
   @Test

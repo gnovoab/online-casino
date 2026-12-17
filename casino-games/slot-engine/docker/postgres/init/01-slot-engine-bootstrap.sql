@@ -2,14 +2,25 @@
 -- Creates two least-privilege roles:
 --   slot_engine_flyway: owns slot_engine and runs Flyway DDL migrations.
 --   slot_engine_app:    runtime role, DML only (grants are issued in Flyway V1).
--- The application role has no CONNECT grant on any other database and no DDL rights.
+-- The script is idempotent and intended for a dedicated local PostgreSQL instance; see
+-- backend/README.md for the shared-server PUBLIC CONNECT precondition.
 -- Credentials here are local-only development defaults; deployed environments inject
--- their own secrets (see backend/README.md).
+-- their own secrets.
 
-CREATE ROLE slot_engine_flyway LOGIN PASSWORD 'slot_engine_flyway_dev';
-CREATE ROLE slot_engine_app LOGIN PASSWORD 'slot_engine_app_dev';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'slot_engine_flyway') THEN
+    CREATE ROLE slot_engine_flyway LOGIN PASSWORD 'slot_engine_flyway_dev';
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'slot_engine_app') THEN
+    CREATE ROLE slot_engine_app LOGIN PASSWORD 'slot_engine_app_dev';
+  END IF;
+END
+$$;
 
-CREATE DATABASE slot_engine OWNER slot_engine_flyway;
+SELECT 'CREATE DATABASE slot_engine OWNER slot_engine_flyway'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'slot_engine')
+\gexec
 
 REVOKE ALL ON DATABASE slot_engine FROM PUBLIC;
 GRANT CONNECT ON DATABASE slot_engine TO slot_engine_flyway;

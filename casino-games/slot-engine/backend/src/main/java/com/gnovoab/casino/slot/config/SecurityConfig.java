@@ -82,8 +82,8 @@ public class SecurityConfig {
                     writeProblem(response, HttpStatus.FORBIDDEN, FORBIDDEN_PROBLEM_JSON)))
         .authorizeHttpRequests(auth -> {
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
-          auth.requestMatchers(HttpMethod.GET, "/v1/slots/info").permitAll();
           if (isDev) {
+            auth.requestMatchers(HttpMethod.GET, "/v1/slots/info").permitAll();
             auth.requestMatchers(
                     "/v3/api-docs",
                     "/v3/api-docs/**",

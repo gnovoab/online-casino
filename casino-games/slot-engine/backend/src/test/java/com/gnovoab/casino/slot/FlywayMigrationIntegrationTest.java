@@ -66,6 +66,24 @@ class FlywayMigrationIntegrationTest {
   }
 
   @Test
+  @DisplayName("Bootstrap SQL can be re-run idempotently on an initialized database")
+  void bootstrapScriptIsIdempotent() throws Exception {
+    var result =
+        SlotEnginePostgres.CONTAINER.execInContainer(
+            "psql",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            SlotEnginePostgres.ADMIN_USER,
+            "-d",
+            "postgres",
+            "-f",
+            "/docker-entrypoint-initdb.d/01-slot-engine-bootstrap.sql");
+    assertThat(result.getExitCode()).isZero();
+    assertThat(result.getStderr()).doesNotContain("ERROR");
+  }
+
+  @Test
   @DisplayName("game_rounds exposes the architecture §5 columns, indexes, and constraints")
   void schemaMatchesArchitectureContract() {
     List<String> columns =

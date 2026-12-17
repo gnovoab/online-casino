@@ -90,8 +90,15 @@ class DatabaseIsolationIntegrationTest {
   }
 
   @Test
-  @DisplayName("Runtime role cannot connect to or query the casino database")
-  void runtimeRoleHasNoAccessToCasinoDatabase() throws Exception {
+  @DisplayName(
+      "Runtime role has no explicit grants and no access to decoy casino tables on a shared"
+          + " server")
+  void runtimeRoleHasNoAccessToCasinoDatabaseTables() throws Exception {
+    // Shared-server precondition (documented in README): PostgreSQL grants PUBLIC CONNECT/TEMP on
+    // newly created databases by default. This test deliberately does NOT revoke PUBLIC; it proves
+    // slot_engine_app received no explicit privileges on the decoy casino database/table and cannot
+    // query, mutate, or create tables there. Local Compose isolates by running a dedicated
+    // instance.
     try (Connection admin =
             DriverManager.getConnection(
                 SlotEnginePostgres.adminJdbcUrl(),
@@ -99,7 +106,6 @@ class DatabaseIsolationIntegrationTest {
                 SlotEnginePostgres.ADMIN_PASSWORD);
         Statement statement = admin.createStatement()) {
       statement.execute("CREATE DATABASE casino");
-      statement.execute("REVOKE ALL ON DATABASE casino FROM PUBLIC");
     }
 
     try (Connection casinoAdmin =
@@ -119,23 +125,80 @@ class DatabaseIsolationIntegrationTest {
                 SlotEnginePostgres.adminJdbcUrl(),
                 SlotEnginePostgres.ADMIN_USER,
                 SlotEnginePostgres.ADMIN_PASSWORD);
-        Statement statement = admin.createStatement();
+        Statement statement = admin.createStatement()) {
+      try (ResultSet resultSet =
+          statement.executeQuery(
+              "SELECT has_database_privilege('"
+                  + SlotEnginePostgres.APP_USER
+                  + "', 'casino', 'CREATE')")) {
+        assertThat(resultSet.next()).isTrue();
+        assertThat(resultSet.getBoolean(1)).isFalse();
+      }
+      try (ResultSet resultSet =
+          statement.executeQuery(
+              "SELECT count(*) FROM pg_database d CROSS JOIN LATERAL"
+                  + " aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a"
+                  + " JOIN pg_roles r ON r.oid = a.grantee WHERE d.datname = 'casino'"
+                  + " AND r.rolname = '"
+                  + SlotEnginePostgres.APP_USER
+                  + "'")) {
+        assertThat(resultSet.next()).isTrue();
+        assertThat(resultSet.getInt(1)).isZero();
+      }
+    }
+
+    try (Connection casinoAdmin =
+            DriverManager.getConnection(
+                SlotEnginePostgres.databaseJdbcUrl("casino"),
+                SlotEnginePostgres.ADMIN_USER,
+                SlotEnginePostgres.ADMIN_PASSWORD);
+        Statement statement = casinoAdmin.createStatement();
         ResultSet resultSet =
             statement.executeQuery(
-                "SELECT has_database_privilege('"
+                "SELECT has_table_privilege('"
                     + SlotEnginePostgres.APP_USER
-                    + "', 'casino', 'CONNECT')")) {
+                    + "', 'public.players', 'SELECT')")) {
       assertThat(resultSet.next()).isTrue();
       assertThat(resultSet.getBoolean(1)).isFalse();
     }
 
-    assertThatThrownBy(() ->
+    try (Connection casinoAdmin =
+            DriverManager.getConnection(
+                SlotEnginePostgres.databaseJdbcUrl("casino"),
+                SlotEnginePostgres.ADMIN_USER,
+                SlotEnginePostgres.ADMIN_PASSWORD);
+        Statement statement = casinoAdmin.createStatement();
+        ResultSet resultSet =
+            statement.executeQuery(
+                "SELECT count(*) FROM pg_class c CROSS JOIN LATERAL"
+                    + " aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a"
+                    + " JOIN pg_roles r ON r.oid = a.grantee WHERE c.relname = 'players'"
+                    + " AND r.rolname = '"
+                    + SlotEnginePostgres.APP_USER
+                    + "'")) {
+      assertThat(resultSet.next()).isTrue();
+      assertThat(resultSet.getInt(1)).isZero();
+    }
+
+    try (Connection appCasino =
             DriverManager.getConnection(
                 SlotEnginePostgres.databaseJdbcUrl("casino"),
                 SlotEnginePostgres.APP_USER,
-                SlotEnginePostgres.APP_PASSWORD))
-        .isInstanceOf(SQLException.class)
-        .hasMessageContaining("permission denied");
+                SlotEnginePostgres.APP_PASSWORD);
+        Statement statement = appCasino.createStatement()) {
+      assertThatThrownBy(() -> statement.executeQuery("SELECT * FROM players"))
+          .isInstanceOf(SQLException.class)
+          .hasMessageContaining("permission denied");
+      assertThatThrownBy(() -> statement.execute("DELETE FROM players"))
+          .isInstanceOf(SQLException.class)
+          .hasMessageContaining("permission denied");
+      assertThatThrownBy(() -> statement.execute("CREATE TABLE app_should_not_create (id integer)"))
+          .isInstanceOf(SQLException.class)
+          .hasMessageContaining("permission denied");
+    }
+
+    // The bootstrap revokes PUBLIC on the maintenance database, so the runtime role cannot connect
+    // there either.
     assertThatThrownBy(() ->
             DriverManager.getConnection(
                 SlotEnginePostgres.adminJdbcUrl(),
