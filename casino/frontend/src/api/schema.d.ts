@@ -259,6 +259,11 @@ export interface components {
             status: components["schemas"]["GameAvailabilityStatus"];
             /** @example Guess whether the next card is higher or lower than the current card. */
             description: string;
+            /**
+             * @description Internal SPA route path to launch the game when status is AVAILABLE (e.g. /games/slots/classic-3reel); always null for COMING_SOON games (additive nullable field).
+             * @example /games/slots/classic-3reel
+             */
+            launchPath?: string | null;
         };
         GameCatalogResponse: {
             games: components["schemas"]["GameCatalogItem"][];

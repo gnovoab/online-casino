@@ -1,0 +1,1437 @@
+openapi: 3.1.0
+info:
+  title: Slot Engine — Public Slot API (Slice 1)
+  version: 1.0.0
+  description: |
+    Contract-first OpenAPI 3.1 specification for `slot-engine`'s public
+    player-facing API (`online-casino / casino-games/slot-engine`), covering
+    `GET /v1/slots/{gameId}/config`, `POST /v1/slots/{gameId}/rounds`,
+    `GET /v1/slots/{gameId}/rounds/{roundId}`, and
+    `GET /v1/slots/{gameId}/rounds/latest`. Strictly play-money (`PLAY`
+    credits) — no real money or payment rails. Internal wallet calls to
+    `casino` (`WAGER`/`PAYOUT` + read-only reconciliation lookup) are governed
+    by `casino/openapi-internal-wallet.yaml` and are never exposed here.
+
+    ## Authentication & correlation
+    - Every endpoint requires a valid `casino` RS256 player access token in
+      `Authorization: Bearer <token>` (including `/config`), verified
+      statelessly against cached `GET /.well-known/jwks.json`: `alg=RS256`,
+      known `kid`, single-string `aud=casino-api`, valid issuer, non-expired
+      `exp`/`nbf` against the injected `Clock` (zero leeway), and `sub` parsing
+      as a player UUID. Missing/invalid/expired/wrong-audience/bad-signature
+      tokens return `401 UNAUTHORIZED` with zero database writes or wallet
+      calls. If JWKS is unreachable and no valid cached key is held, the
+      service fails closed with `503 SERVICE_UNAVAILABLE` (never bypasses
+      signature verification).
+    - `X-Correlation-Id` (`^[A-Za-z0-9._-]{1,128}$`) is accepted on requests,
+      validated with silent server-UUID fallback when absent/invalid, and
+      echoed on every response. It is propagated (with W3C `traceparent`) to
+      `casino`; errors never contain player JWTs, service JWTs, or PII.
+    - All errors use RFC 7807/9457 `application/problem+json` `ProblemDetail`
+      with a machine-readable `errorCode`.
+
+    ## Locked contract decisions (WI-SE-003)
+    - **AC-RND-9 in-flight status (TENSION T-1):** a same-key replay while the
+      persisted round is in flight (`INITIATED` or `WAGER_UNKNOWN`) returns
+      **`409 Conflict` (`ROUND_IN_PROGRESS`)** with the persisted `roundId` and
+      `roundStatus` in the `ProblemDetail` body and a `Retry-After` response
+      header. The client polls `GET /v1/slots/{gameId}/rounds/{roundId}`
+      without minting a new `Idempotency-Key`. A brand-new `POST /rounds` that
+      exhausts synchronous `WAGER` retries ambiguously persists `WAGER_UNKNOWN`
+      and returns **`202 Accepted`** with the persisted round payload
+      (`status = WAGER_UNKNOWN`) and `Retry-After`. `409` is therefore reserved
+      for an existing same-key in-flight replay or an active-round conflict,
+      while `202` communicates a newly accepted but unresolved round.
+    - **Rate-limit default (TENSION T-3):** `POST /v1/slots/{gameId}/rounds` is
+      rate-limited to **120 requests per minute per verified player**
+      (keyed by the verified JWT `sub`, post-auth and pre-persistence),
+      returning `429 RATE_LIMIT_EXCEEDED` with `Retry-After` and
+      `RateLimit-Limit`/`RateLimit-Remaining`/`RateLimit-Reset` headers. A
+      rate-limited request never creates a round row.
+    - **Unresolved-round payload (TENSION T-8):** all `RoundResponse` fields
+      are always present. `mathModelId`, `mathVersion`, `mathHash`, `totalWin`,
+      and `steps` are `null` until the single-commit RNG resolution (so they
+      are `null` in `INITIATED`, `WAGER_UNKNOWN`, and pre-resolution `FAILED`
+      or `RECONCILIATION_REQUIRED`). `steps[]` is the persisted JSONB array
+      returned verbatim with win amounts in exact integer **minor units**
+      (`*MinorUnits`, `1 PLAY = 100`), while top-level money fields
+      (`totalBet`, `totalWin`, `balanceAfterWager`, `balanceAfterPayout`) are
+      scale-2 decimals.
+    - **Balances are never fabricated:** `balanceAfterWager` is `null` until
+      `casino` confirms `WAGER`, then exactly `casino`'s `WAGER balanceAfter`.
+      `balanceAfterPayout` is explicitly nullable: `null` for every unsettled
+      status (`INITIATED`, `WAGER_UNKNOWN`, `PAYOUT_PENDING`, `FAILED`,
+      `RECONCILIATION_REQUIRED`); for losing `SETTLED` rounds it equals
+      `balanceAfterWager`; for winning `SETTLED` rounds it equals `casino`'s
+      `PAYOUT balanceAfter`. `slot-engine` never returns
+      `balanceAfterWager + totalWin` before settlement.
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server (slot-engine public API base URL)
+
+security:
+  - playerBearerAuth: []
+
+tags:
+  - name: Slots
+    description: |
+      Public player-facing slot game configuration and round lifecycle
+      (server-authoritative outcomes, idempotent spin replay, and refresh
+      recovery). All endpoints require a valid player RS256 Bearer JWT.
+
+paths:
+  /v1/slots/{gameId}/config:
+    get:
+      tags: [Slots]
+      operationId: getGameConfig
+      summary: Get active slot game configuration
+      description: |
+        Returns the active game descriptor and active immutable Math Pack player
+        view for `gameId`: display metadata, active `mathVersion`, target RTP
+        (`targetRtpBps`), grid dimensions, fixed payline definitions, symbol
+        definitions, paytable (credit values), allowed `coinValuesMinorUnits`,
+        `defaultCoinValueMinorUnits`, `costInCredits`, min/max total bet,
+        `maxWinMultiplier`, and UI `presentation` hints. Served from the
+        validated in-memory catalog; `presentation` never influences outcome
+        evaluation. No wallet call is made.
+
+        Unknown or inactive `gameId` returns `404 GAME_NOT_FOUND`.
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Active game configuration returned
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameConfigResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/GameNotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/slots/{gameId}/rounds:
+    post:
+      tags: [Slots]
+      operationId: createSlotRound
+      summary: Execute or replay a slot spin round
+      description: |
+        Executes a single play-money slot spin for the authenticated player, or
+        replays a previously persisted round idempotently. Requires an
+        `Idempotency-Key` header (8–128 printable non-whitespace ASCII
+        characters, pattern `^[!-~]{8,128}$`) and a bet selection
+        (`coinValueMinorUnits` present in the game's `coinValuesMinorUnits`,
+        with `totalBetMinorUnits = coinValueMinorUnits * costInCredits` within
+        game min/max total bet bounds).
+
+        **Pre-persistence validation order:** player JWT verification →
+        loaded-catalog check (`404 GAME_NOT_FOUND` for unknown/inactive
+        `gameId`) → request validation (`400 VALIDATION_ERROR` for malformed
+        body, missing/invalid `Idempotency-Key`, or disallowed
+        `coinValueMinorUnits`) → per-player rate limit
+        (`429 RATE_LIMIT_EXCEEDED`, default 120 req/min) → idempotency
+        lookup-before-conflict transaction. Validation and rate-limit failures
+        persist no round row and make zero `casino` wallet calls.
+
+        **Canonical request hash:** `requestHash = SHA-256` hex over the
+        canonical string
+        `slot-round-v1|gameId|coinValueMinorUnits|totalBetMinorUnits`
+        (currency is always `PLAY` in Slice 1; future bet-mode options must be
+        appended to this canonical form before shipping). The stored
+        `(playerId, gameId, Idempotency-Key)` together with `requestHash` is
+        durable and evaluated **before** the active-round uniqueness guard:
+
+        | # | Condition | Outcome |
+        | --- | --- | --- |
+        | 1 | Key exists ∧ `requestHash` mismatch | `409 IDEMPOTENCY_KEY_CONFLICT`; no spin, no debit, no state change |
+        | 2 | Key exists ∧ hash match ∧ `SETTLED` or `PAYOUT_PENDING` | `200 OK` with the persisted round verbatim (zero re-spin/RNG/debit) |
+        | 3 | Key exists ∧ hash match ∧ `INITIATED` or `WAGER_UNKNOWN` | `409 ROUND_IN_PROGRESS` with persisted `roundId` + `roundStatus` in the `ProblemDetail` body and a `Retry-After` header; no second round is created |
+        | 4 | Key exists ∧ hash match ∧ `FAILED` | Replay the persisted client-facing failure without re-executing the spin: `403 SELF_EXCLUDED` for a persisted `SELF_EXCLUDED` failure, `422 INSUFFICIENT_FUNDS` for a persisted `INSUFFICIENT_FUNDS` failure, and terminal non-leaking `503 WAGER_NOT_COMMITTED` for every other `FAILED` row (verified upstream contract/config faults, exhausted casino `429`/`503`, connect-refused/circuit-open before send, and reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503 — all with zero debit); never expose raw upstream `errorCode`/HTTP status |
+        | 5 | Key exists ∧ hash match ∧ `RECONCILIATION_REQUIRED` | `200 OK` with the persisted round (`status = RECONCILIATION_REQUIRED`); no re-debit and no RNG re-roll |
+        | 6 | Key does not exist ∧ another round for `(playerId, gameId)` is in `{INITIATED, WAGER_UNKNOWN, PAYOUT_PENDING}` | `409 ACTIVE_ROUND_IN_PROGRESS`; no new round created, existing active round untouched |
+        | 7 | Key does not exist ∧ no active round | Persist `INITIATED` (commit before any `casino` HTTP call) and execute the `WAGER` saga |
+
+        **New-round outcomes:** a settled losing or winning round returns
+        `200 OK` (`SETTLED` or `PAYOUT_PENDING`); a transient `PAYOUT` failure
+        returns `200 OK` with `status = PAYOUT_PENDING`, full `steps[]`,
+        `totalWin`, `balanceAfterWager`, and `balanceAfterPayout = null`; a
+        non-retryable `PAYOUT` rejection (`422 PAYOUT_WINDOW_EXPIRED`,
+        `422 WAGER_NOT_FOUND`, `409 GAME_MISMATCH`,
+        `409 EXTERNAL_REFERENCE_CONFLICT`, and any other verified
+        non-retryable `400`/`401`/`403`/`404`/`413` contract/config fault)
+        commits `RECONCILIATION_REQUIRED` and returns `200 OK` with the
+        committed outcome (`steps[]`, `totalWin`, `balanceAfterWager`,
+        `balanceAfterPayout = null`) — never an error body that hides a
+        committed win. When the `WAGER` saga instead persists `FAILED` because
+        every attempt was a verified casino RFC 7807 pre-commit rejection or
+        provably never sent (`possiblyCommitted == false`), the fresh request
+        itself returns that persisted client-facing failure: `403
+        SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or — for every other
+        verified pre-commit rejection/exhaustion, contract/config fault, or
+        connect-refused/circuit-open before any request bytes were sent — the
+        terminal non-leaking `503 WAGER_NOT_COMMITTED` (zero debit; never
+        exposing raw upstream `errorCode`/HTTP status). Same-key replay repeats
+        that persisted outcome. If any attempt was ambiguous, sticky
+        `possiblyCommitted` persists `WAGER_UNKNOWN` and returns `202 Accepted`
+        instead.
+
+        **Sticky WAGER ambiguity (`possiblyCommitted`):** the `WAGER` retry
+        chain carries a sticky `possiblyCommitted` flag across all attempts.
+        It is set by **any** ambiguous attempt — read timeout, mid-response
+        reset, `502`/`504`, `503`/`429` without a recognized casino RFC 7807
+        pre-commit `errorCode` (proxy/gateway-generated), unparseable or
+        unknown error body, or any sent attempt lacking a recognized
+        pre-commit `errorCode` — and is **never cleared by a later attempt**.
+        At retry exhaustion, `possiblyCommitted == true` forces
+        `WAGER_UNKNOWN` regardless of the final attempt's result (including a
+        verified `429`/`503` or connect-refused/circuit-open), returning
+        `202 Accepted` with the persisted round payload and `Retry-After` so
+        the client polls `GET /v1/slots/{gameId}/rounds/{roundId}` without
+        minting a new `Idempotency-Key`. A round is persisted as `FAILED` only
+        when **every** attempt in the chain was a verified casino RFC 7807
+        pre-commit rejection or provably never sent (connect-refused /
+        circuit-open before any request bytes were sent). Explicit
+        `403 SELF_EXCLUDED` and `422 INSUFFICIENT_FUNDS` rejections propagate
+        those errors only when `possiblyCommitted == false`; every other
+        verified pre-commit rejection or exhaustion (contract/config fault,
+        exhausted casino `429`/`503` with zero debit, or connect-refused /
+        circuit-open before send) maps to a terminal, non-leaking
+        `503 WAGER_NOT_COMMITTED` (never exposing raw upstream
+        `errorCode`/HTTP status), and same-key replay of any `FAILED` round
+        repeats that persisted client-facing outcome.
+
+        **Balance semantics:** `balanceAfterWager` is populated only after
+        `WAGER` confirmation; `balanceAfterPayout` remains `null` for every
+        unsettled status and is never locally computed from
+        `balanceAfterWager + totalWin`.
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpinRequest'
+            examples:
+              classic3reelDefaultCoin:
+                summary: Default 0.20 coin on a 5-line game (total bet 1.00 PLAY)
+                value:
+                  coinValueMinorUnits: 20
+      responses:
+        '200':
+          description: |
+            Round settled/persisting outcome returned. Body is the persisted
+            round with `status` in `{SETTLED, PAYOUT_PENDING,
+            RECONCILIATION_REQUIRED}` — either a newly executed round or an
+            idempotent same-key replay. For `PAYOUT_PENDING` and unsettled
+            `RECONCILIATION_REQUIRED`, `balanceAfterPayout` is `null`.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoundResponse'
+              examples:
+                settledWinningSpin:
+                  summary: Settled winning spin (WAGER → single-commit RNG → PAYOUT → SETTLED)
+                  value:
+                    roundId: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+                    gameId: classic-3reel
+                    status: SETTLED
+                    mathModelId: classic-3reel
+                    mathVersion: 1.0.0
+                    mathHash: 3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea
+                    totalBet: 1.00
+                    totalWin: 5.00
+                    balanceAfterWager: 99.00
+                    balanceAfterPayout: 104.00
+                    currency: PLAY
+                    steps:
+                      - type: SPIN_LAND
+                        grid:
+                          - [LEMON, CHERRY, BAR]
+                          - [BELL, CHERRY, LEMON]
+                          - [CHERRY, CHERRY, BAR]
+                      - type: PAYLINE_WIN
+                        paylineId: line-1
+                        symbolId: CHERRY
+                        matchCount: 3
+                        lineWinMinorUnits: 500
+                      - type: ROUND_COMPLETE
+                        totalWinMinorUnits: 500
+                    createdAt: '2026-12-17T10:15:00Z'
+                    settledAt: '2026-12-17T10:15:00Z'
+                payoutPendingSpin:
+                  summary: Winning spin whose PAYOUT failed transiently
+                  value:
+                    roundId: 0193c9e1-1122-7b30-8a44-5b6c7d8e9f01
+                    gameId: classic-3reel
+                    status: PAYOUT_PENDING
+                    mathModelId: classic-3reel
+                    mathVersion: 1.0.0
+                    mathHash: 3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea
+                    totalBet: 1.00
+                    totalWin: 15.00
+                    balanceAfterWager: 99.00
+                    balanceAfterPayout: null
+                    currency: PLAY
+                    steps:
+                      - type: SPIN_LAND
+                        grid:
+                          - [BAR, LEMON, CHERRY]
+                          - [BAR, BELL, CHERRY]
+                          - [BAR, CHERRY, LEMON]
+                      - type: PAYLINE_WIN
+                        paylineId: line-2
+                        symbolId: BAR
+                        matchCount: 3
+                        lineWinMinorUnits: 1500
+                      - type: ROUND_COMPLETE
+                        totalWinMinorUnits: 1500
+                    createdAt: '2026-12-17T10:16:00Z'
+                    settledAt: null
+        '202':
+          description: |
+            Round persisted in `WAGER_UNKNOWN` because the `WAGER` outcome is
+            ambiguous: any attempt timed out, was reset, returned `502`/`504`,
+            returned an unverified proxy `503`/`429` or unparseable/unknown
+            body, or lacked a recognized pre-commit casino RFC 7807
+            `errorCode` — and the sticky `possiblyCommitted` flag is never
+            cleared, so a later verified `429`/`503` or connect-refused does
+            not downgrade the round to `FAILED`. The body is the persisted round with
+            `status = WAGER_UNKNOWN` and unresolved fields (`mathModelId`,
+            `mathVersion`, `mathHash`, `totalWin`, `steps`,
+            `balanceAfterWager`, `balanceAfterPayout`) all `null`. Poll
+            `GET /v1/slots/{gameId}/rounds/{roundId}` honoring `Retry-After`;
+            do not mint a new `Idempotency-Key`.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoundResponse'
+              examples:
+                wagerUnknown:
+                  summary: Ambiguous WAGER outcome — round accepted, outcome unresolved
+                  value:
+                    roundId: 0193c9e2-2233-7c41-9b55-6c7d8e9f0a12
+                    gameId: classic-3reel
+                    status: WAGER_UNKNOWN
+                    mathModelId: null
+                    mathVersion: null
+                    mathHash: null
+                    totalBet: 1.00
+                    totalWin: null
+                    balanceAfterWager: null
+                    balanceAfterPayout: null
+                    currency: PLAY
+                    steps: null
+                    createdAt: '2026-12-17T10:17:00Z'
+                    settledAt: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/SelfExcluded'
+        '404':
+          $ref: '#/components/responses/GameNotFound'
+        '409':
+          $ref: '#/components/responses/RoundPostConflict'
+        '422':
+          $ref: '#/components/responses/InsufficientFunds'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/RoundPostUnavailable'
+
+  /v1/slots/{gameId}/rounds/latest:
+    get:
+      tags: [Slots]
+      operationId: getLatestRound
+      summary: Get the authenticated player's most recent round for a game
+      description: |
+        Returns the authenticated player's most recently created round for
+        `gameId` in any persisted status (`INITIATED`, `WAGER_UNKNOWN`,
+        `PAYOUT_PENDING`, `SETTLED`, `FAILED`, or `RECONCILIATION_REQUIRED`)
+        so the UI can recover state cleanly after refresh or reconnect.
+        Ownership-scoped to the authenticated player and `gameId`. Returns
+        `204 No Content` when the player has never initiated a round for
+        `gameId`. Unknown or inactive `gameId` returns `404 GAME_NOT_FOUND`.
+        No wallet call is made; reads are status-blind per T-7 (an unexpired
+        self-excluded player's token remains authorized for read recovery).
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Most recent persisted round for (player, game) in any status
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoundResponse'
+        '204':
+          description: Player has never initiated a round for this game (empty recovery state)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/GameNotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/slots/{gameId}/rounds/{roundId}:
+    get:
+      tags: [Slots]
+      operationId: getRoundById
+      summary: Get a persisted round by id (ownership-scoped)
+      description: |
+        Returns the persisted state and ordered `steps[]` script for `roundId`
+        **strictly if it belongs to the authenticated player and `gameId`**.
+        Any lookup for another player's `roundId`, a mismatched `gameId`, or a
+        non-existent `roundId` collapses to an identical
+        `404 ROUND_NOT_FOUND` (existence-oracle closed; never leaks another
+        player's round or game existence). Supports every persisted status,
+        including in-flight (`INITIATED`, `WAGER_UNKNOWN`) and
+        `PAYOUT_PENDING`/`RECONCILIATION_REQUIRED` rounds, using the
+        unresolved-round payload rules (TENSION T-8). No wallet call is made.
+      parameters:
+        - $ref: '#/components/parameters/GameId'
+        - $ref: '#/components/parameters/RoundId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Persisted round returned (any status)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoundResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/RoundNotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    playerBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        `casino` RS256 player access token (`Authorization: Bearer <token>`),
+        statelessly verified against cached `GET /.well-known/jwks.json`
+        (`aud=casino-api`, single-string audience, known `kid`, valid issuer,
+        unexpired `exp`/`nbf` against the injected `Clock`, and UUID `sub`).
+        Missing/invalid/expired/wrong-audience/bad-signature tokens →
+        `401 UNAUTHORIZED`. JWKS unreachable with no valid cached key →
+        fail-closed `503 SERVICE_UNAVAILABLE`.
+
+  parameters:
+    GameId:
+      name: gameId
+      in: path
+      required: true
+      description: Public Lobby game identifier (lowercase kebab-case).
+      schema:
+        type: string
+        pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+        minLength: 1
+        maxLength: 64
+        example: classic-3reel
+    RoundId:
+      name: roundId
+      in: path
+      required: true
+      description: Server-generated round UUID (also the `casino` `externalReferenceId`).
+      schema:
+        type: string
+        format: uuid
+        example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Client-generated idempotency key for one spin intent: 8–128 printable
+        non-whitespace ASCII characters (`^[!-~]{8,128}$`, e.g., a UUID reuse
+        for the exact same spin intent only). Persisted with
+        `(playerId, gameId)` and the canonical `requestHash`
+        (`SHA-256` of `slot-round-v1|gameId|coinValueMinorUnits|totalBetMinorUnits`).
+        Reusing the key with a different bet payload returns
+        `409 IDEMPOTENCY_KEY_CONFLICT`; replaying the same payload returns the
+        persisted outcome, `409 ROUND_IN_PROGRESS` while in flight, or the
+        persisted client-facing failure for `FAILED` rounds (`403
+        SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or terminal non-leaking
+        `503 WAGER_NOT_COMMITTED` for all other failures). Clients must mint a
+        new key for each new spin intent.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        pattern: '^[!-~]{8,128}$'
+        example: spin-win-001-7c4b7a10
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: |
+        Optional caller correlation identifier matching
+        `^[A-Za-z0-9._-]{1,128}$`. Echoed on the response; missing or invalid
+        values are silently replaced with a server-generated UUID.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+        example: 8f9c2a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b
+
+  headers:
+    CorrelationId:
+      description: |
+        Validated correlation identifier (`^[A-Za-z0-9._-]{1,128}$`) echoed on
+        every response; a request without a valid `X-Correlation-Id` receives
+        a server-generated UUID.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+        example: 8f9c2a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b
+    RetryAfter:
+      description: |
+        Seconds to wait before retrying or polling (e.g., before polling
+        `GET /v1/slots/{gameId}/rounds/{roundId}` after `202 Accepted` /
+        `409 ROUND_IN_PROGRESS`, before retrying the same `Idempotency-Key`
+        after a transient `503 SERVICE_UNAVAILABLE`, or before re-submitting
+        after `429 RATE_LIMIT_EXCEEDED`). Not applicable to terminal
+        `503 WAGER_NOT_COMMITTED`.
+      schema:
+        type: integer
+        minimum: 1
+        example: 2
+    RateLimitLimit:
+      description: Maximum requests allowed in the current per-player window (default 120)
+      schema:
+        type: integer
+        minimum: 1
+        example: 120
+    RateLimitRemaining:
+      description: Remaining requests in the current per-player window
+      schema:
+        type: integer
+        minimum: 0
+        example: 119
+    RateLimitReset:
+      description: Seconds until the rate-limit window resets
+      schema:
+        type: integer
+        minimum: 0
+        example: 60
+
+  responses:
+    BadRequest:
+      description: |
+        Validation error (`errorCode = VALIDATION_ERROR`). Covers malformed
+        JSON bodies, malformed path parameters, missing or invalid
+        `Idempotency-Key` header (must be 8–128 printable non-whitespace ASCII
+        characters), or `coinValueMinorUnits` not present in the game's
+        `coinValuesMinorUnits` allowlist / out-of-bounds total bet. No round
+        row is persisted and no `casino` wallet call is made (AC-RND-4).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    Unauthorized:
+      description: |
+        Missing, malformed, expired, wrong-audience, wrong-issuer, or
+        bad-signature player Bearer token, or unknown `kid` still unknown after
+        the bounded (`<= 1/30s`) JWKS refresh (`errorCode = UNAUTHORIZED`).
+        Zero database writes and zero `casino` wallet calls (AC-RND-5).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    SelfExcluded:
+      description: |
+        `casino` `WAGER` rejected the round with `403 SELF_EXCLUDED`
+        (`errorCode = SELF_EXCLUDED`). When every attempt in the `WAGER` chain
+        was verified pre-commit or provably never sent
+        (`possiblyCommitted == false`), the round is persisted as `FAILED`
+        (no RNG invocation, no `PAYOUT` call) and the active-round lock is
+        released; a same-key replay replays this persisted client-facing
+        failure. If any earlier attempt was ambiguous, sticky
+        `possiblyCommitted` forces `WAGER_UNKNOWN`/`202` instead of `FAILED`.
+        The SPA must clear the session and broadcast `SELF_EXCLUDED`
+        (AC-RND-12, AC-RND-10, AC-UI-11).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    GameNotFound:
+      description: |
+        Unknown or inactive `gameId` (`errorCode = GAME_NOT_FOUND`). Checked
+        explicitly from the validated loaded catalog before any round
+        persistence or `casino` wallet call (AC-RND-3, L3).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RoundNotFound:
+      description: |
+        Round does not exist, belongs to another player, or belongs to a
+        different/unknown `gameId` (`errorCode = ROUND_NOT_FOUND`). All these
+        cases return an identical body shape and status to prevent cross-player
+        or cross-game round existence oracles (AC-RND-6, ADR-SL-11).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RoundPostConflict:
+      description: |
+        `POST /v1/slots/{gameId}/rounds` conflict. The `ProblemDetail.errorCode`
+        discriminates the three cases:
+        - `IDEMPOTENCY_KEY_CONFLICT`: `(playerId, gameId, Idempotency-Key)`
+          already exists with a different canonical `requestHash`. No spin, no
+          debit, no state change (AC-RND-8).
+        - `ROUND_IN_PROGRESS` (locked AC-RND-9 outcome): same key and matching
+          `requestHash` while the persisted round is `INITIATED` or
+          `WAGER_UNKNOWN`. Body includes `roundId` and persisted `roundStatus`;
+          `Retry-After` header is set. No second round or wager is started.
+        - `ACTIVE_ROUND_IN_PROGRESS`: key does not exist, but another round for
+          `(playerId, gameId)` is active in `{INITIATED, WAGER_UNKNOWN,
+          PAYOUT_PENDING}`. No new round is created and the existing active
+          round is untouched (AC-RND-11). The active-round guard is a positive
+          allowlist; `SETTLED`, `FAILED`, and `RECONCILIATION_REQUIRED` never
+          block a new spin.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            roundInProgress:
+              summary: Same-key replay while round is INITIATED or WAGER_UNKNOWN (AC-RND-9)
+              value:
+                type: https://casino.gnovoab.com/errors/round-in-progress
+                title: Round In Progress
+                status: 409
+                detail: This spin is still being processed. Poll the round status before retrying.
+                errorCode: ROUND_IN_PROGRESS
+                roundId: 0193c9e2-2233-7c41-9b55-6c7d8e9f0a12
+                roundStatus: WAGER_UNKNOWN
+            idempotencyKeyConflict:
+              summary: Same key reused with a different bet payload (AC-RND-8)
+              value:
+                type: https://casino.gnovoab.com/errors/idempotency-key-conflict
+                title: Idempotency Key Conflict
+                status: 409
+                detail: This Idempotency-Key was already used with a different request payload.
+                errorCode: IDEMPOTENCY_KEY_CONFLICT
+            activeRoundInProgress:
+              summary: Distinct key while another round is active (AC-RND-11)
+              value:
+                type: https://casino.gnovoab.com/errors/active-round-in-progress
+                title: Active Round In Progress
+                status: 409
+                detail: Another round is already in progress for this game.
+                errorCode: ACTIVE_ROUND_IN_PROGRESS
+    InsufficientFunds:
+      description: |
+        `casino` `WAGER` rejected the round with `422 INSUFFICIENT_FUNDS`
+        (`errorCode = INSUFFICIENT_FUNDS`). When every attempt in the `WAGER`
+        chain was verified pre-commit or provably never sent
+        (`possiblyCommitted == false`), the round is persisted as `FAILED`
+        with no RNG invocation, no `PAYOUT` call, and no balance change; a
+        same-key replay replays this persisted client-facing failure without
+        re-debiting (AC-RND-10, AC-RND-12). If any earlier attempt was
+        ambiguous, sticky `possiblyCommitted` forces `WAGER_UNKNOWN`/`202`
+        instead of `FAILED`. The player must mint a new `Idempotency-Key`
+        after depositing or lowering the bet.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RateLimitExceeded:
+      description: |
+        Per-player rate limit exceeded on `POST /v1/slots/{gameId}/rounds`
+        (`errorCode = RATE_LIMIT_EXCEEDED`; locked default 120 requests/min
+        per verified player keyed by JWT `sub`, enforced pre-persistence after
+        authentication). No round row is created. Honor `Retry-After`
+        (TENSION T-3).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    ServiceUnavailable:
+      description: |
+        Service temporarily unavailable (`errorCode = SERVICE_UNAVAILABLE`,
+        non-leaking). Transient/fail-closed unavailability with **no terminal
+        round outcome**; clients may safely retry with the same
+        `Idempotency-Key`. Covers:
+        - Player JWKS unreachable and no valid cached public key remains
+          (fail-closed signature verification, AC-RND-5).
+        - `slot-engine` database/infrastructure unavailable before a round
+          outcome is persisted, or other transient upstream/gateway
+          unavailability.
+        A persisted `FAILED` round where no `WAGER` was committed is not a
+        `SERVICE_UNAVAILABLE` condition: `POST /v1/slots/{gameId}/rounds`
+        reports it with `errorCode = WAGER_NOT_COMMITTED` (see
+        `RoundPostUnavailable` and case 4 of the round-creation idempotency
+        table).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    RoundPostUnavailable:
+      description: |
+        `POST /v1/slots/{gameId}/rounds` 503 — two mutually exclusive
+        `ProblemDetail.errorCode` values:
+        - `WAGER_NOT_COMMITTED`: terminal persisted `FAILED` round where the
+          `WAGER` was never committed (zero debit occurred). Returned both when
+          the fresh request's `WAGER` saga concludes by persisting `FAILED`
+          (every attempt verified casino RFC 7807 pre-commit rejection or
+          provably never sent: verified contract/config fault, exhausted
+          casino `429`/`503`, connect-refused/circuit-open before any request
+          bytes sent) and when replaying that persisted `FAILED` round under
+          the same `Idempotency-Key` — including reconciliation-derived
+          synthetic `WAGER_NOT_COMMITTED`/503. The body is a static,
+          non-leaking RFC 7807 `ProblemDetail`; raw upstream
+          `errorCode`/HTTP status are never exposed. **Terminal:** the client
+          must stop same-key retry, clear the in-flight intent, recover via
+          `GET /v1/slots/{gameId}/rounds/latest`, and mint a fresh
+          `Idempotency-Key` only for its next spin intent; it must never
+          fabricate a balance or outcome.
+        - `SERVICE_UNAVAILABLE`: ambiguous/transient fail-closed unavailability
+          with **no terminal round outcome** (e.g., player JWKS unreachable
+          with no cached key; `slot-engine` DB/infrastructure unavailable
+          before a round outcome is persisted; other transient upstream/gateway
+          unavailability). Safe to retry with the same `Idempotency-Key`. Sticky
+          `possiblyCommitted` ambiguity during `WAGER` does not return this
+          body: it persists `WAGER_UNKNOWN` and returns `202 Accepted`.
+        Persisted `SELF_EXCLUDED` and `INSUFFICIENT_FUNDS` failures replay as
+        `403`/`422` respectively, not `503`.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            wagerNotCommitted:
+              summary: Terminal persisted FAILED — WAGER never committed (no debit)
+              value:
+                type: https://casino.gnovoab.com/errors/wager-not-committed
+                title: Wager Not Committed
+                status: 503
+                detail: This spin could not be committed and no balance was debited. Start a new spin to try again.
+                errorCode: WAGER_NOT_COMMITTED
+            serviceUnavailable:
+              summary: Transient unavailable — no terminal round outcome
+              value:
+                type: https://casino.gnovoab.com/errors/service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The service is temporarily unavailable. Retry with the same Idempotency-Key.
+                errorCode: SERVICE_UNAVAILABLE
+
+  schemas:
+    ErrorCode:
+      type: string
+      description: |
+        Machine-readable RFC 7807 `ProblemDetail.errorCode` values:
+        - `VALIDATION_ERROR` (400): malformed body/params, missing/invalid
+          `Idempotency-Key`, or disallowed `coinValueMinorUnits`.
+        - `UNAUTHORIZED` (401): missing/invalid/expired/wrong-audience JWT.
+        - `SELF_EXCLUDED` (403): casino `WAGER` rejected a self-excluded player.
+        - `GAME_NOT_FOUND` (404): unknown or inactive `gameId`.
+        - `ROUND_NOT_FOUND` (404): missing, non-owned, or mismatched-game round.
+        - `IDEMPOTENCY_KEY_CONFLICT` (409): same key, different canonical payload.
+        - `ROUND_IN_PROGRESS` (409): same-key replay while round is in flight
+          (`INITIATED` or `WAGER_UNKNOWN`); includes `roundId` + `roundStatus`.
+        - `ACTIVE_ROUND_IN_PROGRESS` (409): distinct key while another active
+          round exists for `(playerId, gameId)`.
+        - `INSUFFICIENT_FUNDS` (422): casino `WAGER` rejected insufficient balance.
+        - `RATE_LIMIT_EXCEEDED` (429): per-player rate limit exceeded.
+        - `WAGER_NOT_COMMITTED` (503): terminal persisted `FAILED` round where
+          no `WAGER` was committed (zero debit): verified pre-commit casino
+          rejection/exhaustion or contract/config fault with no debit,
+          connect-refused/circuit-open before any request bytes sent, or
+          reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503. Returned
+          by `POST /v1/slots/{gameId}/rounds` both when a fresh request's saga
+          concludes by persisting `FAILED` and on same-key replay of that
+          persisted round (static non-leaking `ProblemDetail`; raw upstream
+          `errorCode`/status never exposed). Terminal: stop same-key retry,
+          clear the in-flight intent, recover via `/rounds/latest`, mint a fresh
+          key only for the next spin intent.
+        - `SERVICE_UNAVAILABLE` (503): transient/ambiguous fail-closed
+          unavailability with no terminal round outcome (e.g., JWKS unreachable
+          with no cached key, DB/infrastructure unavailable before a round
+          outcome is persisted, other transient upstream/gateway
+          unavailability); safe to retry with the same `Idempotency-Key`.
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHORIZED
+        - SELF_EXCLUDED
+        - GAME_NOT_FOUND
+        - ROUND_NOT_FOUND
+        - IDEMPOTENCY_KEY_CONFLICT
+        - ROUND_IN_PROGRESS
+        - ACTIVE_ROUND_IN_PROGRESS
+        - INSUFFICIENT_FUNDS
+        - RATE_LIMIT_EXCEEDED
+        - WAGER_NOT_COMMITTED
+        - SERVICE_UNAVAILABLE
+
+    RoundStatus:
+      type: string
+      description: |
+        Persisted Slice 1 round lifecycle state (exactly six states; no
+        `AWAITING_ACTION`). Active-round lock states are `INITIATED`,
+        `WAGER_UNKNOWN`, and `PAYOUT_PENDING` only.
+      enum:
+        - INITIATED
+        - WAGER_UNKNOWN
+        - PAYOUT_PENDING
+        - SETTLED
+        - FAILED
+        - RECONCILIATION_REQUIRED
+
+    Currency:
+      type: string
+      description: Play-money currency only (no real money).
+      enum: [PLAY]
+      example: PLAY
+
+    ProblemDetail:
+      type: object
+      description: |
+        RFC 7807/9457 problem detail. Never contains player JWTs, service JWTs,
+        raw PII, or stack traces. `X-Correlation-Id` is echoed on the response
+        headers.
+      required: [type, title, status, detail, errorCode]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://casino.gnovoab.com/errors/validation-error
+        title:
+          type: string
+          example: Validation Error
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+          description: HTTP status code matching the response status.
+          example: 400
+        detail:
+          type: string
+          description: Safe human-readable explanation without PII/secrets.
+          example: coinValueMinorUnits must be one of the game's allowed coin values.
+        errorCode:
+          $ref: '#/components/schemas/ErrorCode'
+        fieldErrors:
+          type: array
+          description: Field-level validation errors (present for VALIDATION_ERROR when applicable).
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                example: coinValueMinorUnits
+              message:
+                type: string
+                example: Must be one of [1, 2, 5, 10, 20, 50, 100].
+        roundId:
+          type: string
+          format: uuid
+          description: |
+            Persisted round identifier, populated when `errorCode` is
+            `ROUND_IN_PROGRESS` (AC-RND-9). Readers must tolerate its absence
+            on other errors.
+          example: 0193c9e2-2233-7c41-9b55-6c7d8e9f0a12
+        roundStatus:
+          $ref: '#/components/schemas/RoundStatus'
+          description: |
+            Persisted round status, populated with `roundId` when `errorCode`
+            is `ROUND_IN_PROGRESS` (`INITIATED` or `WAGER_UNKNOWN`). Readers
+            must tolerate its absence on other errors.
+
+    GameConfigResponse:
+      type: object
+      description: |
+        Active game configuration returned by `GET /v1/slots/{gameId}/config`.
+        Combination of the validated Game Descriptor (display metadata,
+        betting, presentation) and active immutable Math Pack (paylines,
+        symbols, paytable, RTP). `presentation` is UI-only and never affects
+        outcome evaluation.
+      required:
+        - gameId
+        - displayName
+        - description
+        - mathModelId
+        - mathVersion
+        - mechanicType
+        - targetRtpBps
+        - costInCredits
+        - gridDimensions
+        - paylines
+        - symbols
+        - paytable
+        - coinValuesMinorUnits
+        - defaultCoinValueMinorUnits
+        - minTotalBetMinorUnits
+        - maxTotalBetMinorUnits
+        - maxWinMultiplier
+        - presentation
+      properties:
+        gameId:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          example: classic-3reel
+        displayName:
+          type: string
+          example: Classic 3-Reel
+        description:
+          type: string
+          example: Classic 3-reel, 5-payline play-money slot.
+        mathModelId:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          example: classic-3reel
+        mathVersion:
+          type: string
+          pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          description: Active immutable Math Pack SemVer version.
+          example: 1.0.0
+        mechanicType:
+          type: string
+          description: |
+            Generic mechanic identifier from the active Math Pack (e.g.,
+            `FIXED_PAYLINES`; future slices add additive mechanic types).
+          example: FIXED_PAYLINES
+        targetRtpBps:
+          type: integer
+          minimum: 1
+          maximum: 9999
+          description: Theoretical RTP in basis points (`9600` = `96.00%`).
+          example: 9600
+        costInCredits:
+          type: integer
+          minimum: 1
+          description: Fixed credit cost per spin (number of fixed paylines in classic-3reel).
+          example: 5
+        gridDimensions:
+          type: object
+          required: [reelCount, reelHeights]
+          description: Visible board geometry (matches Math Pack `board.defaultReelHeights`).
+          properties:
+            reelCount:
+              type: integer
+              minimum: 1
+              example: 3
+            reelHeights:
+              type: array
+              minItems: 1
+              description: Visible rows per reel, left-to-right (outer index of `SPIN_LAND.grid`).
+              items:
+                type: integer
+                minimum: 1
+              example: [3, 3, 3]
+        paylines:
+          type: array
+          minItems: 1
+          description: Ordered fixed payline definitions evaluated on every spin.
+          items:
+            $ref: '#/components/schemas/PaylineDefinition'
+        symbols:
+          type: array
+          minItems: 1
+          description: Closed ASCII symbol registry for the active Math Pack.
+          items:
+            $ref: '#/components/schemas/SymbolDefinition'
+        paytable:
+          type: array
+          minItems: 1
+          description: Integer credit paytable for the active Math Pack.
+          items:
+            $ref: '#/components/schemas/PaytableEntry'
+        coinValuesMinorUnits:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: |
+            Allowed coin values in minor units (`1 PLAY = 100`), strictly
+            ascending positive 64-bit integers (e.g., `20` = `0.20 PLAY`).
+          items:
+            type: integer
+            format: int64
+            minimum: 1
+          example: [1, 2, 5, 10, 20, 50, 100]
+        defaultCoinValueMinorUnits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Default coin value; always present in `coinValuesMinorUnits`.
+          example: 20
+        minTotalBetMinorUnits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Minimum total bet (`min(coinValuesMinorUnits) * costInCredits`).
+          example: 5
+        maxTotalBetMinorUnits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Maximum total bet (`max(coinValuesMinorUnits) * costInCredits`).
+          example: 500
+        maxWinMultiplier:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Maximum round win ceiling relative to `totalBet`.
+          example: 1000
+        presentation:
+          type: object
+          additionalProperties: true
+          description: |
+            UI-only presentation hints (e.g., `theme`, `stripPreviewPadding`).
+            Strictly outside the `mathHash` Math Pack and never influences
+            payline evaluation or `RngPort` draws.
+          properties:
+            theme:
+              type: string
+              example: classic-fruit
+            stripPreviewPadding:
+              type: integer
+              minimum: 0
+              description: Decorative non-scoring symbols visible above/below the reel window.
+              example: 1
+
+    PaylineDefinition:
+      type: object
+      required: [paylineId, rows]
+      properties:
+        paylineId:
+          type: string
+          description: Stable payline identifier referenced by `PAYLINE_WIN` steps.
+          example: line-1
+        rows:
+          type: array
+          minItems: 1
+          description: |
+            Row index per reel, left-to-right. Each value is in
+            `[0, gridDimensions.reelHeights[reelIndex])`.
+          items:
+            type: integer
+            minimum: 0
+          example: [1, 1, 1]
+
+    SymbolDefinition:
+      type: object
+      required: [id, label, role]
+      properties:
+        id:
+          type: string
+          pattern: '^[A-Z0-9_]{1,24}$'
+          description: Strict uppercase ASCII symbol identifier.
+          example: CHERRY
+        label:
+          type: string
+          example: Cherry
+        role:
+          type: string
+          description: Symbol role (future slices may add additive roles).
+          enum: [REGULAR, WILD, SCATTER]
+          example: REGULAR
+
+    PaytableEntry:
+      type: object
+      required: [symbolId, matchCount, scope, payInCredits]
+      properties:
+        symbolId:
+          type: string
+          pattern: '^[A-Z0-9_]{1,24}$'
+          example: CHERRY
+        matchCount:
+          type: integer
+          minimum: 1
+          description: Number of matching symbols required.
+          example: 3
+        scope:
+          type: string
+          description: Evaluation scope (PAYLINE for regular/wild, SCATTER for scatter pays).
+          enum: [PAYLINE, SCATTER]
+          example: PAYLINE
+        payInCredits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Exact integer payout in credits (multiplied by `coinValueMinorUnits`).
+          example: 25
+
+    SpinRequest:
+      type: object
+      additionalProperties: false
+      required: [coinValueMinorUnits]
+      properties:
+        coinValueMinorUnits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: |
+            Selected coin value in minor units (`1 PLAY = 100`). Must match one
+            of the values in the game's `coinValuesMinorUnits` allowlist;
+            `totalBetMinorUnits = coinValueMinorUnits * costInCredits` must be
+            within min/max total bet bounds. Not in the allowlist → `400
+            VALIDATION_ERROR` before persistence (AC-RND-4). The verified JWT
+            `sub` authority is the player identity; player identity is never
+            accepted from the request body.
+          example: 20
+
+    RoundResponse:
+      type: object
+      description: |
+        Persisted round state and outcome script. Every property in
+        `required` is always present; unresolved properties are explicitly
+        `null` rather than omitted (locked TENSION T-8).
+
+        **Balance semantics (never fabricated):**
+        - `balanceAfterWager`: `null` until `casino` confirms `WAGER`; then
+          exactly `casino`'s `WAGER` `balanceAfter`.
+        - `balanceAfterPayout`: `null` for every unsettled status
+          (`INITIATED`, `WAGER_UNKNOWN`, `PAYOUT_PENDING`, `FAILED`,
+          `RECONCILIATION_REQUIRED`). For losing `SETTLED` rounds (`totalWin ==
+          0.00`) it equals `balanceAfterWager`. For winning `SETTLED` rounds it
+          equals `casino`'s `PAYOUT` `balanceAfter`. Never computed locally as
+          `balanceAfterWager + totalWin`.
+
+        **Unresolved payload rules (TENSION T-8):**
+        - `mathModelId`, `mathVersion`, `mathHash`, `totalWin`, and `steps` are
+          `null` in `INITIATED`, `WAGER_UNKNOWN`, and pre-resolution `FAILED`
+          or `RECONCILIATION_REQUIRED`; they are non-null once the single-commit
+          RNG resolution commits (`PAYOUT_PENDING`, `SETTLED`, or a
+          `RECONCILIATION_REQUIRED` round that already has a committed outcome).
+        - `steps[]` is returned verbatim from persisted JSONB: win amounts
+          inside steps are exact integer minor units (`*MinorUnits`), not
+          scale-2 decimals.
+      required:
+        - roundId
+        - gameId
+        - status
+        - mathModelId
+        - mathVersion
+        - mathHash
+        - totalBet
+        - totalWin
+        - balanceAfterWager
+        - balanceAfterPayout
+        - currency
+        - steps
+        - createdAt
+        - settledAt
+      properties:
+        roundId:
+          type: string
+          format: uuid
+          description: Round UUID (also `casino` `externalReferenceId`).
+          example: 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+        gameId:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          example: classic-3reel
+        status:
+          $ref: '#/components/schemas/RoundStatus'
+        mathModelId:
+          type: [string, 'null']
+          description: Evaluated Math Pack model id; `null` until RNG commit.
+          example: classic-3reel
+        mathVersion:
+          type: [string, 'null']
+          description: Evaluated Math Pack SemVer version; `null` until RNG commit.
+          example: 1.0.0
+        mathHash:
+          type: [string, 'null']
+          description: |
+            SHA-256 hex of the evaluated canonical Math Pack; `null` until RNG
+            commit.
+          example: 3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea
+        totalBet:
+          type: number
+          format: decimal
+          multipleOf: 0.01
+          minimum: 0.01
+          description: Total bet debited for the round (scale-2 `PLAY` decimal).
+          example: 1.00
+        totalWin:
+          type: [number, 'null']
+          format: decimal
+          multipleOf: 0.01
+          minimum: 0
+          description: |
+            Total round win in scale-2 `PLAY` decimals; `null` until the
+            single-commit RNG resolution; `0.00` for a settled losing round.
+          example: 5.00
+        balanceAfterWager:
+          type: [number, 'null']
+          format: decimal
+          multipleOf: 0.01
+          minimum: 0
+          description: |
+            `null` until `casino` confirms `WAGER` (so `null` in `INITIATED`,
+            `WAGER_UNKNOWN`, and pre-wager `FAILED`), then exactly `casino`'s
+            `WAGER` `balanceAfter` (scale-2 `PLAY` decimal). Never fabricated.
+          example: 99.00
+        balanceAfterPayout:
+          type: [number, 'null']
+          format: decimal
+          multipleOf: 0.01
+          minimum: 0
+          description: |
+            Explicitly nullable. Always `null` for unsettled rounds
+            (`INITIATED`, `WAGER_UNKNOWN`, `PAYOUT_PENDING`, `FAILED`,
+            `RECONCILIATION_REQUIRED`). For losing `SETTLED` rounds it equals
+            `balanceAfterWager`; for winning `SETTLED` rounds it equals
+            `casino`'s `PAYOUT` `balanceAfter`. Never fabricated as
+            `balanceAfterWager + totalWin` (AC-RND-15).
+          example: 104.00
+        currency:
+          $ref: '#/components/schemas/Currency'
+        steps:
+          type: [array, 'null']
+          minItems: 2
+          description: |
+            Ordered server-authoritative event script. `null` until the
+            single-commit RNG resolution (unresolved statuses); once resolved
+            it is a non-empty array of at least two discriminated step objects:
+            `SPIN_LAND` first (authoritative visible symbol grid) and
+            `ROUND_COMPLETE` terminal (total win in minor units), with zero or
+            more `PAYLINE_WIN` / `SCATTER_WIN` steps in between. Win amounts
+            inside steps are exact integer minor units (`1 PLAY = 100`).
+            Forward-compatible runtime envelope: the schema below is closed
+            over the four known Slice 1 step types, but clients MUST tolerate
+            and skip unknown future `type` values and ignore additive fields
+            on known step types without hard-failing schema validation or
+            round playback.
+          items:
+            $ref: '#/components/schemas/Step'
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-17T10:15:00Z'
+        settledAt:
+          type: [string, 'null']
+          format: date-time
+          description: Set exactly on transition to `SETTLED`; `null` in all other statuses.
+          example: '2026-12-17T10:15:00Z'
+
+    Step:
+      description: |
+        Discriminated `steps[]` event envelope. The closed `oneOf` covers the
+        four known Slice 1 step types: `SPIN_LAND`, `PAYLINE_WIN`,
+        `SCATTER_WIN` (reserved for packs with `SCATTER`-scope pays; never
+        emitted by `classic-3reel`), and `ROUND_COMPLETE`. Forward-compatible
+        envelope rule: future slices add additive step types and fields, and
+        clients MUST validate/play known `type` values, ignore additive fields,
+        and tolerate/skip unknown future step `type` values at runtime without
+        hard-failing schema validation or round playback.
+      oneOf:
+        - $ref: '#/components/schemas/SpinLandStep'
+        - $ref: '#/components/schemas/PaylineWinStep'
+        - $ref: '#/components/schemas/ScatterWinStep'
+        - $ref: '#/components/schemas/RoundCompleteStep'
+      discriminator:
+        propertyName: type
+        mapping:
+          SPIN_LAND: '#/components/schemas/SpinLandStep'
+          PAYLINE_WIN: '#/components/schemas/PaylineWinStep'
+          SCATTER_WIN: '#/components/schemas/ScatterWinStep'
+          ROUND_COMPLETE: '#/components/schemas/RoundCompleteStep'
+
+    SpinLandStep:
+      type: object
+      description: |
+        Final visible symbol matrix per reel (authoritative reel stops).
+        Always emitted first on resolved rounds.
+      required: [type, grid]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          enum: [SPIN_LAND]
+        grid:
+          type: array
+          minItems: 1
+          description: |
+            Visible symbol matrix: outer index = reel (left-to-right), inner
+            index = visible row (top-to-bottom), matching
+            `GET /config` `gridDimensions.reelHeights`. Each symbol id matches
+            `^[A-Z0-9_]{1,24}$` from the game's symbol registry.
+          items:
+            type: array
+            minItems: 1
+            items:
+              type: string
+              pattern: '^[A-Z0-9_]{1,24}$'
+          example:
+            - [LEMON, CHERRY, BAR]
+            - [BELL, CHERRY, LEMON]
+            - [CHERRY, CHERRY, BAR]
+
+    PaylineWinStep:
+      type: object
+      description: One winning payline (zero or more per round, in payline order).
+      required: [type, paylineId, symbolId, matchCount, lineWinMinorUnits]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          enum: [PAYLINE_WIN]
+        paylineId:
+          type: string
+          description: Payline identifier from `GET /config` `paylines[].paylineId`.
+          example: line-1
+        symbolId:
+          type: string
+          pattern: '^[A-Z0-9_]{1,24}$'
+          description: Winning (post-WILD-substitution) symbol id.
+          example: CHERRY
+        matchCount:
+          type: integer
+          minimum: 1
+          description: Number of consecutive matching symbols on the payline.
+          example: 3
+        lineWinMinorUnits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Exact positive integer line win in minor units (`1 PLAY = 100`), never floating point.
+          example: 500
+
+    ScatterWinStep:
+      type: object
+      description: |
+        At most one per round when the board's `SCATTER` count qualifies under
+        a pack with `SCATTER`-scope pays (reserved for Slice 1b+; never
+        emitted by `classic-3reel`).
+      required: [type, scatterCount, scatterPayCredits, winMinorUnits]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          enum: [SCATTER_WIN]
+        scatterCount:
+          type: integer
+          minimum: 1
+          description: Number of qualifying scatter symbols on the board.
+          example: 3
+        scatterPayCredits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Scatter pay in credits from the paytable.
+          example: 50
+        winMinorUnits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Exact positive integer scatter win in minor units (`1 PLAY = 100`).
+          example: 1000
+
+    RoundCompleteStep:
+      type: object
+      description: Terminal step carrying the round's total win in minor units.
+      required: [type, totalWinMinorUnits]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          enum: [ROUND_COMPLETE]
+        totalWinMinorUnits:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Exact integer total round win in minor units (`1 PLAY = 100`).
+          example: 500
