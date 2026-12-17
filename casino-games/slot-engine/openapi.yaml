@@ -155,7 +155,7 @@ paths:
         | 1 | Key exists ∧ `requestHash` mismatch | `409 IDEMPOTENCY_KEY_CONFLICT`; no spin, no debit, no state change |
         | 2 | Key exists ∧ hash match ∧ `SETTLED` or `PAYOUT_PENDING` | `200 OK` with the persisted round verbatim (zero re-spin/RNG/debit) |
         | 3 | Key exists ∧ hash match ∧ `INITIATED` or `WAGER_UNKNOWN` | `409 ROUND_IN_PROGRESS` with persisted `roundId` + `roundStatus` in the `ProblemDetail` body and a `Retry-After` header; no second round is created |
-        | 4 | Key exists ∧ hash match ∧ `FAILED` | Replay the persisted failure (`403 SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or `503 SERVICE_UNAVAILABLE` for synthetic `WAGER_NOT_COMMITTED`); never re-execute the spin under the same key |
+        | 4 | Key exists ∧ hash match ∧ `FAILED` | Replay the persisted client-facing failure without re-executing the spin: `403 SELF_EXCLUDED` for a persisted `SELF_EXCLUDED` failure, `422 INSUFFICIENT_FUNDS` for a persisted `INSUFFICIENT_FUNDS` failure, and non-leaking `503 SERVICE_UNAVAILABLE` for every other `FAILED` row (verified upstream contract/config faults, exhausted casino `429`/`503`, connect-refused/circuit-open before send, and reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503); never expose raw upstream `errorCode`/HTTP status |
         | 5 | Key exists ∧ hash match ∧ `RECONCILIATION_REQUIRED` | `200 OK` with the persisted round (`status = RECONCILIATION_REQUIRED`); no re-debit and no RNG re-roll |
         | 6 | Key does not exist ∧ another round for `(playerId, gameId)` is in `{INITIATED, WAGER_UNKNOWN, PAYOUT_PENDING}` | `409 ACTIVE_ROUND_IN_PROGRESS`; no new round created, existing active round untouched |
         | 7 | Key does not exist ∧ no active round | Persist `INITIATED` (commit before any `casino` HTTP call) and execute the `WAGER` saga |
@@ -165,18 +165,36 @@ paths:
         returns `200 OK` with `status = PAYOUT_PENDING`, full `steps[]`,
         `totalWin`, `balanceAfterWager`, and `balanceAfterPayout = null`; a
         non-retryable `PAYOUT` rejection (`422 PAYOUT_WINDOW_EXPIRED`,
-        `422 WAGER_NOT_FOUND`, `409 GAME_MISMATCH`) commits
-        `RECONCILIATION_REQUIRED` and returns `200 OK` with the committed
-        outcome (`steps[]`, `totalWin`, `balanceAfterWager`,
+        `422 WAGER_NOT_FOUND`, `409 GAME_MISMATCH`,
+        `409 EXTERNAL_REFERENCE_CONFLICT`, and any other verified
+        non-retryable `400`/`401`/`403`/`404`/`413` contract/config fault)
+        commits `RECONCILIATION_REQUIRED` and returns `200 OK` with the
+        committed outcome (`steps[]`, `totalWin`, `balanceAfterWager`,
         `balanceAfterPayout = null`) — never an error body that hides a
-        committed win. If all synchronous `WAGER` attempts are ambiguous
-        (timeout/reset/`502`/`504`/unverified `503`/`429`), the round persists
-        `WAGER_UNKNOWN` and returns `202 Accepted` with the persisted round
-        payload and `Retry-After` so the client polls
-        `GET /v1/slots/{gameId}/rounds/{roundId}` without minting a new
-        `Idempotency-Key`. An explicit `403 SELF_EXCLUDED` or
-        `422 INSUFFICIENT_FUNDS` rejection marks the round `FAILED` and
-        propagates that error.
+        committed win.
+
+        **Sticky WAGER ambiguity (`possiblyCommitted`):** the `WAGER` retry
+        chain carries a sticky `possiblyCommitted` flag across all attempts.
+        It is set by **any** ambiguous attempt — read timeout, mid-response
+        reset, `502`/`504`, `503`/`429` without a recognized casino RFC 7807
+        pre-commit `errorCode` (proxy/gateway-generated), unparseable or
+        unknown error body, or any sent attempt lacking a recognized
+        pre-commit `errorCode` — and is **never cleared by a later attempt**.
+        At retry exhaustion, `possiblyCommitted == true` forces
+        `WAGER_UNKNOWN` regardless of the final attempt's result (including a
+        verified `429`/`503` or connect-refused/circuit-open), returning
+        `202 Accepted` with the persisted round payload and `Retry-After` so
+        the client polls `GET /v1/slots/{gameId}/rounds/{roundId}` without
+        minting a new `Idempotency-Key`. A round is persisted as `FAILED` only
+        when **every** attempt in the chain was a verified casino RFC 7807
+        pre-commit rejection or provably never sent (connect-refused /
+        circuit-open before any request bytes were sent). Explicit
+        `403 SELF_EXCLUDED` and `422 INSUFFICIENT_FUNDS` rejections propagate
+        those errors only when `possiblyCommitted == false`; every other
+        verified pre-commit rejection or exhaustion maps to a non-leaking
+        `503 SERVICE_UNAVAILABLE` (never exposing raw upstream
+        `errorCode`/HTTP status), and same-key replay of any `FAILED` round
+        repeats that persisted client-facing outcome.
 
         **Balance semantics:** `balanceAfterWager` is populated only after
         `WAGER` confirmation; `balanceAfterPayout` remains `null` for every
@@ -236,9 +254,9 @@ paths:
                     steps:
                       - type: SPIN_LAND
                         grid:
-                          - [CHERRY, LEMON, CHERRY]
+                          - [LEMON, CHERRY, BAR]
                           - [BELL, CHERRY, LEMON]
-                          - [CHERRY, BELL, BAR]
+                          - [CHERRY, CHERRY, BAR]
                       - type: PAYLINE_WIN
                         paylineId: line-1
                         symbolId: CHERRY
@@ -265,9 +283,9 @@ paths:
                     steps:
                       - type: SPIN_LAND
                         grid:
-                          - [BAR, BAR, BAR]
-                          - [BELL, CHERRY, LEMON]
-                          - [CHERRY, BELL, CHERRY]
+                          - [BAR, LEMON, CHERRY]
+                          - [BAR, BELL, CHERRY]
+                          - [BAR, CHERRY, LEMON]
                       - type: PAYLINE_WIN
                         paylineId: line-2
                         symbolId: BAR
@@ -279,9 +297,13 @@ paths:
                     settledAt: null
         '202':
           description: |
-            Round persisted in `WAGER_UNKNOWN` after an ambiguous `WAGER`
-            outcome (read timeout, mid-response reset, or retries exhausted on
-            ambiguous failures). The body is the persisted round with
+            Round persisted in `WAGER_UNKNOWN` because the `WAGER` outcome is
+            ambiguous: any attempt timed out, was reset, returned `502`/`504`,
+            returned an unverified proxy `503`/`429` or unparseable/unknown
+            body, or lacked a recognized pre-commit casino RFC 7807
+            `errorCode` — and the sticky `possiblyCommitted` flag is never
+            cleared, so a later verified `429`/`503` or connect-refused does
+            not downgrade the round to `FAILED`. The body is the persisted round with
             `status = WAGER_UNKNOWN` and unresolved fields (`mathModelId`,
             `mathVersion`, `mathHash`, `totalWin`, `steps`,
             `balanceAfterWager`, `balanceAfterPayout`) all `null`. Poll
@@ -466,8 +488,10 @@ components:
         Reusing the key with a different bet payload returns
         `409 IDEMPOTENCY_KEY_CONFLICT`; replaying the same payload returns the
         persisted outcome, `409 ROUND_IN_PROGRESS` while in flight, or the
-        persisted failure for `FAILED` rounds. Clients must mint a new key for
-        each new spin intent.
+        persisted client-facing failure for `FAILED` rounds (`403
+        SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or non-leaking `503
+        SERVICE_UNAVAILABLE` for all other failures). Clients must mint a new
+        key for each new spin intent.
       schema:
         type: string
         minLength: 8
@@ -560,11 +584,15 @@ components:
     SelfExcluded:
       description: |
         `casino` `WAGER` rejected the round with `403 SELF_EXCLUDED`
-        (`errorCode = SELF_EXCLUDED`). The round is persisted as `FAILED` (no
-        RNG invocation, no `PAYOUT` call) and the active-round lock is
-        released; a same-key replay replays this persisted failure. The SPA
-        must clear the session and broadcast `SELF_EXCLUDED` (AC-RND-12,
-        AC-RND-10, AC-UI-11).
+        (`errorCode = SELF_EXCLUDED`). When every attempt in the `WAGER` chain
+        was verified pre-commit or provably never sent
+        (`possiblyCommitted == false`), the round is persisted as `FAILED`
+        (no RNG invocation, no `PAYOUT` call) and the active-round lock is
+        released; a same-key replay replays this persisted client-facing
+        failure. If any earlier attempt was ambiguous, sticky
+        `possiblyCommitted` forces `WAGER_UNKNOWN`/`202` instead of `FAILED`.
+        The SPA must clear the session and broadcast `SELF_EXCLUDED`
+        (AC-RND-12, AC-RND-10, AC-UI-11).
       headers:
         X-Correlation-Id:
           $ref: '#/components/headers/CorrelationId'
@@ -653,10 +681,14 @@ components:
     InsufficientFunds:
       description: |
         `casino` `WAGER` rejected the round with `422 INSUFFICIENT_FUNDS`
-        (`errorCode = INSUFFICIENT_FUNDS`). The round is persisted as `FAILED`
+        (`errorCode = INSUFFICIENT_FUNDS`). When every attempt in the `WAGER`
+        chain was verified pre-commit or provably never sent
+        (`possiblyCommitted == false`), the round is persisted as `FAILED`
         with no RNG invocation, no `PAYOUT` call, and no balance change; a
-        same-key replay replays this persisted failure without re-debiting
-        (AC-RND-10, AC-RND-12). The player must mint a new `Idempotency-Key`
+        same-key replay replays this persisted client-facing failure without
+        re-debiting (AC-RND-10, AC-RND-12). If any earlier attempt was
+        ambiguous, sticky `possiblyCommitted` forces `WAGER_UNKNOWN`/`202`
+        instead of `FAILED`. The player must mint a new `Idempotency-Key`
         after depositing or lowering the bet.
       headers:
         X-Correlation-Id:
@@ -693,14 +725,24 @@ components:
         Covers:
         - Player JWKS unreachable and no valid cached public key remains
           (fail-closed signature verification, AC-RND-5).
-        - `casino` wallet unavailability, connect refusal/circuit open, or
-          non-leaking upstream contract/config faults during `WAGER` (round
-          persisted as `FAILED` when provably pre-commit, or `202`/`WAGER_UNKNOWN`
-          if an earlier attempt was ambiguous).
-        - Same-key replay of a reconciliation-derived `FAILED` round
-          (`failure_code = WAGER_NOT_COMMITTED`, `failure_http_status = 503`):
-          fixed RFC 7807 `503 SERVICE_UNAVAILABLE` replay with zero
-          re-execution, RNG, or `WAGER` (ADR-SL-04 case 4).
+        - `casino` wallet unavailability during `WAGER`: verified contract or
+          config faults (`400 VALIDATION_ERROR`, `409 IDEMPOTENCY_KEY_CONFLICT`
+          / `EXTERNAL_REFERENCE_CONFLICT`, `413 PAYLOAD_TOO_LARGE`, `401
+          UNAUTHORIZED`, `403 GAME_ACCESS_DENIED`, `404 PLAYER_NOT_FOUND`),
+          exhausted verified `429`/`503`, connect-refused/circuit-open before
+          send, or upstream unavailability. The round is persisted as `FAILED`
+          **only** when every attempt was a verified pre-commit rejection or
+          provably never sent (`possiblyCommitted == false`); if any earlier
+          attempt was ambiguous, sticky `possiblyCommitted` forces
+          `WAGER_UNKNOWN`/`202`. Raw upstream `errorCode`/HTTP status are never
+          exposed to the player.
+        - Same-key replay of any persisted `FAILED` round whose stored
+          client-facing outcome is `503 SERVICE_UNAVAILABLE` — including
+          synthetic reconciliation `WAGER_NOT_COMMITTED`/503, upstream
+          contract/config faults, exhausted casino `429`/`503`, and
+          connect-refused/circuit-open — with zero re-execution, RNG, or
+          `WAGER` (ADR-SL-04 case 4, §9.1). A persisted `SELF_EXCLUDED` or
+          `INSUFFICIENT_FUNDS` failure replays as its own `403`/`422` error.
       headers:
         X-Correlation-Id:
           $ref: '#/components/headers/CorrelationId'
@@ -1163,14 +1205,20 @@ components:
           $ref: '#/components/schemas/Currency'
         steps:
           type: [array, 'null']
+          minItems: 2
           description: |
-            Ordered server-authoritative event script; `null` until the
-            single-commit RNG resolution, then a JSON array of discriminated
-            step objects (possibly empty only if a round has no steps; resolved
-            rounds normally include `SPIN_LAND` and terminal `ROUND_COMPLETE`).
-            Forward-compatible envelope: clients MUST tolerate and skip
-            unknown future `type` values and ignore additive fields on known
-            step types.
+            Ordered server-authoritative event script. `null` until the
+            single-commit RNG resolution (unresolved statuses); once resolved
+            it is a non-empty array of at least two discriminated step objects:
+            `SPIN_LAND` first (authoritative visible symbol grid) and
+            `ROUND_COMPLETE` terminal (total win in minor units), with zero or
+            more `PAYLINE_WIN` / `SCATTER_WIN` steps in between. Win amounts
+            inside steps are exact integer minor units (`1 PLAY = 100`).
+            Forward-compatible runtime envelope: the schema below is closed
+            over the four known Slice 1 step types, but clients MUST tolerate
+            and skip unknown future `type` values and ignore additive fields
+            on known step types without hard-failing schema validation or
+            round playback.
           items:
             $ref: '#/components/schemas/Step'
         createdAt:
@@ -1185,12 +1233,14 @@ components:
 
     Step:
       description: |
-        Discriminated `steps[]` event envelope. Known Slice 1 step types are
-        `SPIN_LAND`, `PAYLINE_WIN`, `SCATTER_WIN` (reserved for packs with
-        `SCATTER`-scope pays; never emitted by `classic-3reel`), and
-        `ROUND_COMPLETE`. The envelope is forward-compatible: future slices add
-        additive step types and fields, and clients MUST validate/play known
-        types and skip unknown `type` values without failing the round.
+        Discriminated `steps[]` event envelope. The closed `oneOf` covers the
+        four known Slice 1 step types: `SPIN_LAND`, `PAYLINE_WIN`,
+        `SCATTER_WIN` (reserved for packs with `SCATTER`-scope pays; never
+        emitted by `classic-3reel`), and `ROUND_COMPLETE`. Forward-compatible
+        envelope rule: future slices add additive step types and fields, and
+        clients MUST validate/play known `type` values, ignore additive fields,
+        and tolerate/skip unknown future step `type` values at runtime without
+        hard-failing schema validation or round playback.
       oneOf:
         - $ref: '#/components/schemas/SpinLandStep'
         - $ref: '#/components/schemas/PaylineWinStep'
@@ -1230,9 +1280,9 @@ components:
               type: string
               pattern: '^[A-Z0-9_]{1,24}$'
           example:
-            - [CHERRY, LEMON, CHERRY]
+            - [LEMON, CHERRY, BAR]
             - [BELL, CHERRY, LEMON]
-            - [CHERRY, BELL, BAR]
+            - [CHERRY, CHERRY, BAR]
 
     PaylineWinStep:
       type: object
@@ -1260,8 +1310,8 @@ components:
         lineWinMinorUnits:
           type: integer
           format: int64
-          minimum: 0
-          description: Exact integer line win in minor units (`1 PLAY = 100`), never floating point.
+          minimum: 1
+          description: Exact positive integer line win in minor units (`1 PLAY = 100`), never floating point.
           example: 500
 
     ScatterWinStep:
@@ -1290,8 +1340,8 @@ components:
         winMinorUnits:
           type: integer
           format: int64
-          minimum: 0
-          description: Exact integer scatter win in minor units (`1 PLAY = 100`).
+          minimum: 1
+          description: Exact positive integer scatter win in minor units (`1 PLAY = 100`).
           example: 1000
 
     RoundCompleteStep:
