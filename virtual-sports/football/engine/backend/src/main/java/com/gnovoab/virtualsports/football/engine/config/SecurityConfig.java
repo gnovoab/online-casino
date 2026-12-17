@@ -1,5 +1,6 @@
 package com.gnovoab.virtualsports.football.engine.config;
 
+import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotApiError;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotProperties;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotRateLimiter;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotReaderAuthFilter;
@@ -37,6 +38,8 @@ public class SecurityConfig {
           PathPatternParser.defaultInstance.parse("/swagger-ui"),
           PathPatternParser.defaultInstance.parse("/swagger-ui/**"),
           PathPatternParser.defaultInstance.parse("/swagger-ui.html"));
+  private static final PathPattern SNAPSHOT_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/matches/**");
 
   @Bean
   public SecurityFilterChain securityFilterChain(
@@ -65,6 +68,14 @@ public class SecurityConfig {
                 response.setStatus(HttpStatus.FORBIDDEN.value());
                 return;
               }
+              if (isSnapshotPath(request)) {
+                writeProblem(
+                    response,
+                    jsonMapper,
+                    SnapshotApiError.UNAUTHORIZED.toProblem(errorProperties),
+                    true);
+                return;
+              }
               writeProblem(
                   response,
                   jsonMapper,
@@ -73,7 +84,8 @@ public class SecurityConfig {
                       HttpStatus.UNAUTHORIZED,
                       "UNAUTHORIZED",
                       "Unauthorized",
-                      "Missing, invalid, or expired authentication credentials."));
+                      "Missing, invalid, or expired authentication credentials."),
+                  false);
             }))
         .authorizeHttpRequests(auth -> {
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
@@ -101,11 +113,27 @@ public class SecurityConfig {
   }
 
   private static void writeProblem(
-      HttpServletResponse response, JsonMapper jsonMapper, ProblemDetail problem)
+      HttpServletResponse response,
+      JsonMapper jsonMapper,
+      ProblemDetail problem,
+      boolean cacheNoStore)
       throws IOException {
     response.setStatus(HttpStatus.UNAUTHORIZED.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    if (cacheNoStore) {
+      response.setHeader("Cache-Control", "no-store");
+    }
     response.getWriter().write(jsonMapper.writeValueAsString(problem));
+  }
+
+  private static boolean isSnapshotPath(HttpServletRequest request) {
+    PathContainer path;
+    try {
+      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
+    } catch (IllegalArgumentException ex) {
+      return false;
+    }
+    return SNAPSHOT_PATTERN.matches(path);
   }
 
   /**

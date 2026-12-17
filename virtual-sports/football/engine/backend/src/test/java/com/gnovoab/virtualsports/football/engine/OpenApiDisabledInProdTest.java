@@ -3,6 +3,7 @@ package com.gnovoab.virtualsports.football.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -70,11 +71,29 @@ class OpenApiDisabledInProdTest {
         .perform(get("/v1/matches/active"))
         .andExpect(status().isUnauthorized())
         .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(header().string("Cache-Control", "no-store"))
         .andExpect(jsonPath("$.type").value("https://engine.gnovoab.com/errors/unauthorized"))
         .andExpect(jsonPath("$.title").value("Unauthorized"))
         .andExpect(jsonPath("$.status").value(401))
         .andExpect(
-            jsonPath("$.detail").value("Missing, invalid, or expired authentication credentials."))
+            jsonPath("$.detail")
+                .value("Missing, invalid, or expired snapshot reader authentication credentials."))
+        .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+    mockMvc
+        .perform(get("/v1/matches/active").header("Authorization", "Bearer disabled-toggle"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(
+            jsonPath("$.detail")
+                .value("Missing, invalid, or expired snapshot reader authentication credentials."))
+        .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+    mockMvc
+        .perform(get("/v1/matches/vf-20261217-001/snapshot"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(
+            jsonPath("$.detail")
+                .value("Missing, invalid, or expired snapshot reader authentication credentials."))
         .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
     mockMvc
         .perform(get("/unmapped-route"))
