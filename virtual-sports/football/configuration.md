@@ -64,6 +64,7 @@ not create fixtures or publish events; enable both in a running feed deployment
 | `engine.scheduler.claim-batch-size` / `poll-interval-ms` | `10` / `1000` | Scheduler batch and poll cadence |
 | `engine.relay.enabled` | `false` (`ENGINE_RELAY_ENABLED`) | Enables the single-threaded ordered outbox relay |
 | `engine.relay.batch-size` / `ack-timeout-ms` / `poll-interval-ms` | `100` / `10000` / `1000` | Ordered relay batch/ack/poll tuning |
+| `engine.relay.retry-initial-delay-ms` / `retry-max-delay-ms` | `1000` / `30000` | Capped exponential backoff after relay failures |
 
 ## Sportsbook Auth and Wallet Client
 

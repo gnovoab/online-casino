@@ -104,3 +104,5 @@ engine:
     batch-size: ${ENGINE_RELAY_BATCH_SIZE:100}
     ack-timeout-ms: ${ENGINE_RELAY_ACK_TIMEOUT_MS:10000}
     poll-interval-ms: ${ENGINE_RELAY_POLL_INTERVAL_MS:1000}
+    retry-initial-delay-ms: ${ENGINE_RELAY_RETRY_INITIAL_DELAY_MS:1000}
+    retry-max-delay-ms: ${ENGINE_RELAY_RETRY_MAX_DELAY_MS:30000}

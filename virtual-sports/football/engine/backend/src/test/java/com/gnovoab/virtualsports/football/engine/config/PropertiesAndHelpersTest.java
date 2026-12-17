@@ -96,13 +96,20 @@ class PropertiesAndHelpersTest {
     assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 101))
         .isInstanceOf(IllegalArgumentException.class);
 
-    OutboxRelayProperties relay = new OutboxRelayProperties(false, 100, 10000);
+    OutboxRelayProperties relay = new OutboxRelayProperties(false, 100, 10000, 1000, 30000);
     assertThat(relay.batchSize()).isEqualTo(100);
-    assertThatThrownBy(() -> new OutboxRelayProperties(false, 0, 1000))
+    assertThat(relay.retryInitialDelayMs()).isEqualTo(1000);
+    assertThatThrownBy(() -> new OutboxRelayProperties(false, 0, 1000, 1000, 30000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new OutboxRelayProperties(false, 1001, 1000))
+    assertThatThrownBy(() -> new OutboxRelayProperties(false, 1001, 1000, 1000, 30000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new OutboxRelayProperties(false, 10, 0))
+    assertThatThrownBy(() -> new OutboxRelayProperties(false, 10, 0, 1000, 30000))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new OutboxRelayProperties(false, 10, 1000, 0, 30000))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new OutboxRelayProperties(false, 10, 1000, 2000, 1000))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new OutboxRelayProperties(false, 10, 1000, 1000, 300001))
         .isInstanceOf(IllegalArgumentException.class);
   }
 

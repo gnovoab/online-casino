@@ -39,7 +39,7 @@ class KafkaOutboxRelayTest {
   private static final Instant NOW = Instant.parse("2026-12-17T12:00:00Z");
 
   private static OutboxRelayProperties properties() {
-    return new OutboxRelayProperties(false, 100, 10000);
+    return new OutboxRelayProperties(false, 100, 10000, 1000, 30000);
   }
 
   @SuppressWarnings("unchecked")
