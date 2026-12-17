@@ -1,5 +1,9 @@
 package com.gnovoab.virtualsports.football.sportsbook.config;
 
+import com.gnovoab.virtualsports.football.sportsbook.feed.FeedMetrics;
+import com.gnovoab.virtualsports.football.sportsbook.feed.FeedRetryScheduler;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedErrorHandler;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedPartitionController;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -7,13 +11,12 @@ import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.listener.ContainerProperties;
-import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.util.backoff.FixedBackOff;
 
 /**
- * Feed consumer container config: manual acknowledgment strictly after the DB commit and a bounded
- * retry/pause error handler that never skips offsets on transient failures.
+ * Feed consumer container config: manual acknowledgment strictly after the DB commit and a
+ * bounded-backoff partition pause/resume error handler that never skips offsets on transient
+ * failures.
  */
 @Configuration
 @EnableScheduling
@@ -25,13 +28,22 @@ public class KafkaConsumerConfig {
   }
 
   @Bean
+  public FeedErrorHandler feedErrorHandler(
+      FeedPartitionController partitionController,
+      FeedMetrics feedMetrics,
+      FeedRetryScheduler retryScheduler) {
+    return new FeedErrorHandler(partitionController, feedMetrics, retryScheduler);
+  }
+
+  @Bean
   public ConcurrentKafkaListenerContainerFactory<String, String> feedKafkaListenerContainerFactory(
-      ConsumerFactory<String, String> feedConsumerFactory) {
+      ConsumerFactory<String, String> feedConsumerFactory, FeedErrorHandler feedErrorHandler) {
     ConcurrentKafkaListenerContainerFactory<String, String> factory =
         new ConcurrentKafkaListenerContainerFactory<>();
     factory.setConsumerFactory(feedConsumerFactory);
     factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
-    factory.setCommonErrorHandler(new DefaultErrorHandler(new FixedBackOff(1000L, Long.MAX_VALUE)));
+    factory.getContainerProperties().setPauseImmediate(true);
+    factory.setCommonErrorHandler(feedErrorHandler);
     return factory;
   }
 }

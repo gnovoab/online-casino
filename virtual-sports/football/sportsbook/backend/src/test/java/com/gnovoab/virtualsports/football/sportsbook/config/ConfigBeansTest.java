@@ -139,8 +139,16 @@ class ConfigBeansTest {
     KafkaConsumerConfig config = new KafkaConsumerConfig();
     ConsumerFactory<String, String> consumerFactory = config.feedConsumerFactory(kafkaProperties);
     assertThat(consumerFactory).isNotNull();
+    com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedErrorHandler handler =
+        new com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedErrorHandler(
+            mock(
+                com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedPartitionController
+                    .class),
+            new com.gnovoab.virtualsports.football.sportsbook.feed.FeedMetrics(
+                new SimpleMeterRegistry()),
+            mock(com.gnovoab.virtualsports.football.sportsbook.feed.FeedRetryScheduler.class));
     ConcurrentKafkaListenerContainerFactory<String, String> factory =
-        config.feedKafkaListenerContainerFactory(consumerFactory);
+        config.feedKafkaListenerContainerFactory(consumerFactory, handler);
     assertThat(factory).isNotNull();
   }
 }
