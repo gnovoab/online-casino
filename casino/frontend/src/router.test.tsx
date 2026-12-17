@@ -19,6 +19,8 @@ describe("app router", () => {
           "/",
           "/login",
           "/register",
+          "/football",
+          "/virtual-sports/football",
           "/wallet",
           "/profile",
           "/self-exclusion",

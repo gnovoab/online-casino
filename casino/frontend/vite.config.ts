@@ -5,6 +5,16 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
+      // Football Sportsbook Player API (Slice 1) is a same-site service on its own
+      // local port; these prefixes route before the casino `/v1` fallback.
+      "/v1/matches": {
+        target: "http://localhost:8082",
+        changeOrigin: false,
+      },
+      "/v1/bets": {
+        target: "http://localhost:8082",
+        changeOrigin: false,
+      },
       "/v1": {
         target: "http://localhost:8080",
         changeOrigin: false,
@@ -19,7 +29,13 @@ export default defineConfig({
       provider: "v8",
       reporters: ["text", "lcov", "json-summary"],
       include: ["src/**/*.{ts,tsx}"],
-      exclude: ["src/main.tsx", "src/test/**", "src/api/schema.d.ts", "src/**/*.test.{ts,tsx}"],
+      exclude: [
+        "src/main.tsx",
+        "src/test/**",
+        "src/api/schema.d.ts",
+        "src/api/footballSchema.d.ts",
+        "src/**/*.test.{ts,tsx}",
+      ],
       thresholds: {
         lines: 80,
         statements: 80,

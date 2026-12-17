@@ -8,7 +8,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default defineConfig([
-  globalIgnores(["dist/", "coverage/", "src/api/schema.d.ts"]),
+  globalIgnores(["dist/", "coverage/", "src/api/schema.d.ts", "src/api/footballSchema.d.ts"]),
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

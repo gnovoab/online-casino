@@ -2,9 +2,10 @@ import { useRef } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "../../components/Button";
 import { Modal } from "../../components/Modal";
+import { safeReturnTo } from "../auth/returnTo";
 import type { GameCatalogItem } from "./useLobbyGames";
 
-const LOGIN_PATH = "/login?returnTo=%2F";
+const DEFAULT_LOGIN_PATH = "/login?returnTo=%2F";
 const REGISTER_PATH = "/register";
 
 /**
@@ -23,6 +24,11 @@ export function GuestPlayModal({
 }) {
   // Initial focus goes to the primary safe control (Log In), per ui-spec §7.
   const loginRef = useRef<HTMLAnchorElement>(null);
+  const launchTarget = game?.launchPath ? safeReturnTo(game.launchPath) : null;
+  const loginPath =
+    launchTarget && launchTarget !== "/"
+      ? `/login?returnTo=${encodeURIComponent(launchTarget)}`
+      : DEFAULT_LOGIN_PATH;
   return (
     <Modal
       open={game !== null}
@@ -37,7 +43,7 @@ export function GuestPlayModal({
             account to continue — PLAY credits are for fun only and have no cash value.
           </p>
           <div className="modal-actions lobby-guest-modal-actions">
-            <Link ref={loginRef} className="btn btn-primary" to={LOGIN_PATH}>
+            <Link ref={loginRef} className="btn btn-primary" to={loginPath}>
               Log In
             </Link>
             <Link className="btn btn-secondary" to={REGISTER_PATH}>

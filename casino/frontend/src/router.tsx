@@ -3,6 +3,7 @@ import { App } from "./App";
 import { NotFoundPage, RouteErrorPage } from "./components/RouteFallbacks";
 import { LoginPage } from "./features/auth/LoginPage";
 import { RegisterPage } from "./features/auth/RegisterPage";
+import { FootballPage } from "./features/football/FootballPage";
 import { LobbyPage } from "./features/lobby/LobbyPage";
 import { ProfilePage } from "./features/profile/ProfilePage";
 import { ResponsibleGamblingPage } from "./features/responsible-gambling/ResponsibleGamblingPage";
@@ -33,6 +34,8 @@ export const routes: RouteObject[] = [
       {
         element: <ProtectedRoute />,
         children: [
+          { path: "/football", element: <FootballPage /> },
+          { path: "/virtual-sports/football", element: <FootballPage /> },
           { path: "/wallet", element: <WalletPage /> },
           { path: "/profile", element: <ProfilePage /> },
           { path: "/self-exclusion", element: <SelfExclusionPage /> },

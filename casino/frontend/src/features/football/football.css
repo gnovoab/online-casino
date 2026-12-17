@@ -1,0 +1,91 @@
+/* Football Slice 1 styles. Token custom properties only (no raw colors or inline styles). */
+.football-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--casino-spacing-3);
+}
+.football-section-header h2 {
+  margin: 0;
+}
+.football-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.football-eyebrow {
+  margin: 0 0 var(--casino-spacing-2);
+  color: var(--casino-color-brand-primary);
+  font-size: var(--casino-text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.football-match h3 {
+  margin-top: 0;
+}
+.football-market {
+  margin-top: var(--casino-spacing-4);
+}
+.football-market h4 {
+  margin: 0 0 var(--casino-spacing-2);
+  font-size: var(--casino-text-base);
+  font-weight: 600;
+}
+.football-selection-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--casino-spacing-2);
+}
+.football-selection-grid .btn {
+  flex: 1 1 auto;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: auto;
+  padding: var(--casino-spacing-2) var(--casino-spacing-3);
+  line-height: var(--casino-text-base);
+}
+.football-selection-odds,
+.football-amount {
+  font-variant-numeric: tabular-nums;
+}
+.football-selection-odds {
+  font-weight: 400;
+}
+.football-selection-status {
+  font-size: var(--casino-text-xs);
+  font-weight: 400;
+}
+.football-actions {
+  justify-content: flex-start;
+  margin-top: var(--casino-spacing-4);
+}
+.football-bet-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--casino-spacing-2);
+}
+.football-bet-header h3 {
+  margin: 0;
+}
+.football-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--casino-spacing-3);
+  margin-top: var(--casino-spacing-4);
+}
+.badge-warning {
+  background: var(--casino-color-status-warning-bg);
+  border-color: var(--casino-color-status-warning-border);
+  color: var(--casino-color-status-warning-text);
+}
+.badge-info {
+  background: var(--casino-color-status-info-bg);
+  border-color: var(--casino-color-status-info-border);
+  color: var(--casino-color-status-info-text);
+}
