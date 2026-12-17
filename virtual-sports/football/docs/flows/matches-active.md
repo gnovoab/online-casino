@@ -16,8 +16,10 @@ sequenceDiagram
     participant DB as Engine PostgreSQL
 
     Sportsbook->>Security: GET /v1/matches/active?page=&pageSize=
-    alt Missing/invalid reader JWT or disabled reader
-        Security-->>Sportsbook: 401/403 UNAUTHORIZED (no-store)
+    alt Missing/invalid/unknown-reader/expired token
+        Security-->>Sportsbook: 401 UNAUTHORIZED (no-store)
+    else Disabled reader or missing SNAPSHOT_READER scope
+        Security-->>Sportsbook: 403 FORBIDDEN (no-store)
     end
     Security->>Controller: verified SNAPSHOT_READER principal
     Controller->>Query: listActive(page, pageSize)
@@ -32,5 +34,6 @@ sequenceDiagram
 - **Transaction boundary:** read-only PostgreSQL transaction; never writes or publishes outbox rows.
 - **Lock order:** none (read-only); no mutation repository reachable from `snapshot`.
 - **Idempotency / external calls:** none; per-reader rate limit default 120 req/min.
-- **Error paths:** `401` fail-closed auth, `403` unknown/disabled reader, `429` rate limit, `503`
-  DB/key config unavailable, `405` non-GET on matched route; no fabricated state.
+- **Error paths:** `401` missing/invalid/unknown-reader/expired token, `403` disabled reader or
+  missing `SNAPSHOT_READER` scope, `429` rate limit, `503` DB/transaction failure only (invalid key
+  config fails startup), `405` non-GET on matched route; no fabricated state.

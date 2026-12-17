@@ -16,8 +16,10 @@ sequenceDiagram
     participant DB as Engine PostgreSQL
 
     Sportsbook->>Security: GET /v1/matches/{seriesId}/snapshot
-    alt Invalid/expired/unknown-kid reader JWT
+    alt Missing/invalid/unknown-reader/expired token
         Security-->>Sportsbook: 401 UNAUTHORIZED (no-store)
+    else Disabled reader or missing SNAPSHOT_READER scope
+        Security-->>Sportsbook: 403 FORBIDDEN (no-store)
     end
     Security->>Controller: verified SNAPSHOT_READER principal
     Controller->>Query: snapshot(seriesId)
@@ -38,4 +40,6 @@ sequenceDiagram
 - **Transaction boundary:** single read-only/repeatable snapshot transaction; never writes.
 - **Lock order:** none (read-only); `snapshot` has no outbox or mutation repository dependency.
 - **Idempotency / external calls:** none; per-reader rate limit default 120 req/min.
-- **Error paths:** `401`, `403`, `404 MATCH_NOT_FOUND`, `429`, `503`; responses `no-store`.
+- **Error paths:** `401` missing/invalid/unknown-reader/expired token, `403` disabled reader or
+  missing `SNAPSHOT_READER` scope, `404 MATCH_NOT_FOUND`, `429`, `503` DB/transaction failure only
+  (invalid key config fails startup); responses `no-store`.
