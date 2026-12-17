@@ -155,7 +155,7 @@ paths:
         | 1 | Key exists ∧ `requestHash` mismatch | `409 IDEMPOTENCY_KEY_CONFLICT`; no spin, no debit, no state change |
         | 2 | Key exists ∧ hash match ∧ `SETTLED` or `PAYOUT_PENDING` | `200 OK` with the persisted round verbatim (zero re-spin/RNG/debit) |
         | 3 | Key exists ∧ hash match ∧ `INITIATED` or `WAGER_UNKNOWN` | `409 ROUND_IN_PROGRESS` with persisted `roundId` + `roundStatus` in the `ProblemDetail` body and a `Retry-After` header; no second round is created |
-        | 4 | Key exists ∧ hash match ∧ `FAILED` | Replay the persisted client-facing failure without re-executing the spin: `403 SELF_EXCLUDED` for a persisted `SELF_EXCLUDED` failure, `422 INSUFFICIENT_FUNDS` for a persisted `INSUFFICIENT_FUNDS` failure, and non-leaking `503 SERVICE_UNAVAILABLE` for every other `FAILED` row (verified upstream contract/config faults, exhausted casino `429`/`503`, connect-refused/circuit-open before send, and reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503); never expose raw upstream `errorCode`/HTTP status |
+        | 4 | Key exists ∧ hash match ∧ `FAILED` | Replay the persisted client-facing failure without re-executing the spin: `403 SELF_EXCLUDED` for a persisted `SELF_EXCLUDED` failure, `422 INSUFFICIENT_FUNDS` for a persisted `INSUFFICIENT_FUNDS` failure, and terminal non-leaking `503 WAGER_NOT_COMMITTED` for every other `FAILED` row (verified upstream contract/config faults, exhausted casino `429`/`503`, connect-refused/circuit-open before send, and reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503 — all with zero debit); never expose raw upstream `errorCode`/HTTP status |
         | 5 | Key exists ∧ hash match ∧ `RECONCILIATION_REQUIRED` | `200 OK` with the persisted round (`status = RECONCILIATION_REQUIRED`); no re-debit and no RNG re-roll |
         | 6 | Key does not exist ∧ another round for `(playerId, gameId)` is in `{INITIATED, WAGER_UNKNOWN, PAYOUT_PENDING}` | `409 ACTIVE_ROUND_IN_PROGRESS`; no new round created, existing active round untouched |
         | 7 | Key does not exist ∧ no active round | Persist `INITIATED` (commit before any `casino` HTTP call) and execute the `WAGER` saga |
@@ -171,7 +171,18 @@ paths:
         commits `RECONCILIATION_REQUIRED` and returns `200 OK` with the
         committed outcome (`steps[]`, `totalWin`, `balanceAfterWager`,
         `balanceAfterPayout = null`) — never an error body that hides a
-        committed win.
+        committed win. When the `WAGER` saga instead persists `FAILED` because
+        every attempt was a verified casino RFC 7807 pre-commit rejection or
+        provably never sent (`possiblyCommitted == false`), the fresh request
+        itself returns that persisted client-facing failure: `403
+        SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or — for every other
+        verified pre-commit rejection/exhaustion, contract/config fault, or
+        connect-refused/circuit-open before any request bytes were sent — the
+        terminal non-leaking `503 WAGER_NOT_COMMITTED` (zero debit; never
+        exposing raw upstream `errorCode`/HTTP status). Same-key replay repeats
+        that persisted outcome. If any attempt was ambiguous, sticky
+        `possiblyCommitted` persists `WAGER_UNKNOWN` and returns `202 Accepted`
+        instead.
 
         **Sticky WAGER ambiguity (`possiblyCommitted`):** the `WAGER` retry
         chain carries a sticky `possiblyCommitted` flag across all attempts.
@@ -191,8 +202,10 @@ paths:
         circuit-open before any request bytes were sent). Explicit
         `403 SELF_EXCLUDED` and `422 INSUFFICIENT_FUNDS` rejections propagate
         those errors only when `possiblyCommitted == false`; every other
-        verified pre-commit rejection or exhaustion maps to a non-leaking
-        `503 SERVICE_UNAVAILABLE` (never exposing raw upstream
+        verified pre-commit rejection or exhaustion (contract/config fault,
+        exhausted casino `429`/`503` with zero debit, or connect-refused /
+        circuit-open before send) maps to a terminal, non-leaking
+        `503 WAGER_NOT_COMMITTED` (never exposing raw upstream
         `errorCode`/HTTP status), and same-key replay of any `FAILED` round
         repeats that persisted client-facing outcome.
 
@@ -357,7 +370,7 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimitExceeded'
         '503':
-          $ref: '#/components/responses/ServiceUnavailable'
+          $ref: '#/components/responses/RoundPostUnavailable'
 
   /v1/slots/{gameId}/rounds/latest:
     get:
@@ -489,9 +502,9 @@ components:
         `409 IDEMPOTENCY_KEY_CONFLICT`; replaying the same payload returns the
         persisted outcome, `409 ROUND_IN_PROGRESS` while in flight, or the
         persisted client-facing failure for `FAILED` rounds (`403
-        SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or non-leaking `503
-        SERVICE_UNAVAILABLE` for all other failures). Clients must mint a new
-        key for each new spin intent.
+        SELF_EXCLUDED`, `422 INSUFFICIENT_FUNDS`, or terminal non-leaking
+        `503 WAGER_NOT_COMMITTED` for all other failures). Clients must mint a
+        new key for each new spin intent.
       schema:
         type: string
         minLength: 8
@@ -527,8 +540,10 @@ components:
       description: |
         Seconds to wait before retrying or polling (e.g., before polling
         `GET /v1/slots/{gameId}/rounds/{roundId}` after `202 Accepted` /
-        `409 ROUND_IN_PROGRESS`, or before re-submitting after
-        `429 RATE_LIMIT_EXCEEDED`).
+        `409 ROUND_IN_PROGRESS`, before retrying the same `Idempotency-Key`
+        after a transient `503 SERVICE_UNAVAILABLE`, or before re-submitting
+        after `429 RATE_LIMIT_EXCEEDED`). Not applicable to terminal
+        `503 WAGER_NOT_COMMITTED`.
       schema:
         type: integer
         minimum: 1
@@ -721,28 +736,20 @@ components:
             $ref: '#/components/schemas/ProblemDetail'
     ServiceUnavailable:
       description: |
-        Service unavailable (`errorCode = SERVICE_UNAVAILABLE`, non-leaking).
-        Covers:
+        Service temporarily unavailable (`errorCode = SERVICE_UNAVAILABLE`,
+        non-leaking). Transient/fail-closed unavailability with **no terminal
+        round outcome**; clients may safely retry with the same
+        `Idempotency-Key`. Covers:
         - Player JWKS unreachable and no valid cached public key remains
           (fail-closed signature verification, AC-RND-5).
-        - `casino` wallet unavailability during `WAGER`: verified contract or
-          config faults (`400 VALIDATION_ERROR`, `409 IDEMPOTENCY_KEY_CONFLICT`
-          / `EXTERNAL_REFERENCE_CONFLICT`, `413 PAYLOAD_TOO_LARGE`, `401
-          UNAUTHORIZED`, `403 GAME_ACCESS_DENIED`, `404 PLAYER_NOT_FOUND`),
-          exhausted verified `429`/`503`, connect-refused/circuit-open before
-          send, or upstream unavailability. The round is persisted as `FAILED`
-          **only** when every attempt was a verified pre-commit rejection or
-          provably never sent (`possiblyCommitted == false`); if any earlier
-          attempt was ambiguous, sticky `possiblyCommitted` forces
-          `WAGER_UNKNOWN`/`202`. Raw upstream `errorCode`/HTTP status are never
-          exposed to the player.
-        - Same-key replay of any persisted `FAILED` round whose stored
-          client-facing outcome is `503 SERVICE_UNAVAILABLE` — including
-          synthetic reconciliation `WAGER_NOT_COMMITTED`/503, upstream
-          contract/config faults, exhausted casino `429`/`503`, and
-          connect-refused/circuit-open — with zero re-execution, RNG, or
-          `WAGER` (ADR-SL-04 case 4, §9.1). A persisted `SELF_EXCLUDED` or
-          `INSUFFICIENT_FUNDS` failure replays as its own `403`/`422` error.
+        - `slot-engine` database/infrastructure unavailable before a round
+          outcome is persisted, or other transient upstream/gateway
+          unavailability.
+        A persisted `FAILED` round where no `WAGER` was committed is not a
+        `SERVICE_UNAVAILABLE` condition: `POST /v1/slots/{gameId}/rounds`
+        reports it with `errorCode = WAGER_NOT_COMMITTED` (see
+        `RoundPostUnavailable` and case 4 of the round-creation idempotency
+        table).
       headers:
         X-Correlation-Id:
           $ref: '#/components/headers/CorrelationId'
@@ -752,6 +759,60 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetail'
+    RoundPostUnavailable:
+      description: |
+        `POST /v1/slots/{gameId}/rounds` 503 — two mutually exclusive
+        `ProblemDetail.errorCode` values:
+        - `WAGER_NOT_COMMITTED`: terminal persisted `FAILED` round where the
+          `WAGER` was never committed (zero debit occurred). Returned both when
+          the fresh request's `WAGER` saga concludes by persisting `FAILED`
+          (every attempt verified casino RFC 7807 pre-commit rejection or
+          provably never sent: verified contract/config fault, exhausted
+          casino `429`/`503`, connect-refused/circuit-open before any request
+          bytes sent) and when replaying that persisted `FAILED` round under
+          the same `Idempotency-Key` — including reconciliation-derived
+          synthetic `WAGER_NOT_COMMITTED`/503. The body is a static,
+          non-leaking RFC 7807 `ProblemDetail`; raw upstream
+          `errorCode`/HTTP status are never exposed. **Terminal:** the client
+          must stop same-key retry, clear the in-flight intent, recover via
+          `GET /v1/slots/{gameId}/rounds/latest`, and mint a fresh
+          `Idempotency-Key` only for its next spin intent; it must never
+          fabricate a balance or outcome.
+        - `SERVICE_UNAVAILABLE`: ambiguous/transient fail-closed unavailability
+          with **no terminal round outcome** (e.g., player JWKS unreachable
+          with no cached key; `slot-engine` DB/infrastructure unavailable
+          before a round outcome is persisted; other transient upstream/gateway
+          unavailability). Safe to retry with the same `Idempotency-Key`. Sticky
+          `possiblyCommitted` ambiguity during `WAGER` does not return this
+          body: it persists `WAGER_UNKNOWN` and returns `202 Accepted`.
+        Persisted `SELF_EXCLUDED` and `INSUFFICIENT_FUNDS` failures replay as
+        `403`/`422` respectively, not `503`.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          examples:
+            wagerNotCommitted:
+              summary: Terminal persisted FAILED — WAGER never committed (no debit)
+              value:
+                type: https://casino.gnovoab.com/errors/wager-not-committed
+                title: Wager Not Committed
+                status: 503
+                detail: This spin could not be committed and no balance was debited. Start a new spin to try again.
+                errorCode: WAGER_NOT_COMMITTED
+            serviceUnavailable:
+              summary: Transient unavailable — no terminal round outcome
+              value:
+                type: https://casino.gnovoab.com/errors/service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The service is temporarily unavailable. Retry with the same Idempotency-Key.
+                errorCode: SERVICE_UNAVAILABLE
 
   schemas:
     ErrorCode:
@@ -771,8 +832,22 @@ components:
           round exists for `(playerId, gameId)`.
         - `INSUFFICIENT_FUNDS` (422): casino `WAGER` rejected insufficient balance.
         - `RATE_LIMIT_EXCEEDED` (429): per-player rate limit exceeded.
-        - `SERVICE_UNAVAILABLE` (503): JWKS/wallet unavailability or
-          reconciliation-derived `WAGER_NOT_COMMITTED` replay.
+        - `WAGER_NOT_COMMITTED` (503): terminal persisted `FAILED` round where
+          no `WAGER` was committed (zero debit): verified pre-commit casino
+          rejection/exhaustion or contract/config fault with no debit,
+          connect-refused/circuit-open before any request bytes sent, or
+          reconciliation-derived synthetic `WAGER_NOT_COMMITTED`/503. Returned
+          by `POST /v1/slots/{gameId}/rounds` both when a fresh request's saga
+          concludes by persisting `FAILED` and on same-key replay of that
+          persisted round (static non-leaking `ProblemDetail`; raw upstream
+          `errorCode`/status never exposed). Terminal: stop same-key retry,
+          clear the in-flight intent, recover via `/rounds/latest`, mint a fresh
+          key only for the next spin intent.
+        - `SERVICE_UNAVAILABLE` (503): transient/ambiguous fail-closed
+          unavailability with no terminal round outcome (e.g., JWKS unreachable
+          with no cached key, DB/infrastructure unavailable before a round
+          outcome is persisted, other transient upstream/gateway
+          unavailability); safe to retry with the same `Idempotency-Key`.
       enum:
         - VALIDATION_ERROR
         - UNAUTHORIZED
@@ -784,6 +859,7 @@ components:
         - ACTIVE_ROUND_IN_PROGRESS
         - INSUFFICIENT_FUNDS
         - RATE_LIMIT_EXCEEDED
+        - WAGER_NOT_COMMITTED
         - SERVICE_UNAVAILABLE
 
     RoundStatus:
