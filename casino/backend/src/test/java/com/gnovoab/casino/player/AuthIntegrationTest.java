@@ -36,8 +36,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -52,6 +56,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @AutoConfigureMockMvc
 @ActiveProfiles("dev")
 @Testcontainers
+@Import(AuthIntegrationTest.FixedClockConfig.class)
 @DisplayName(
     "Player Login & Session Integration Tests (AC-LOG-1 through AC-LOG-9, AC-NFR-1, ADR-005)")
 class AuthIntegrationTest {
@@ -1147,5 +1152,14 @@ class AuthIntegrationTest {
             java.util.Objects.requireNonNull(passwordEncoder.encode(rawPassword)),
             status,
             clock.instant()));
+  }
+
+  @TestConfiguration
+  static class FixedClockConfig {
+    @Bean
+    @Primary
+    Clock fixedClock() {
+      return Clock.fixed(Instant.parse("2026-12-11T10:20:00Z"), java.time.ZoneOffset.UTC);
+    }
   }
 }

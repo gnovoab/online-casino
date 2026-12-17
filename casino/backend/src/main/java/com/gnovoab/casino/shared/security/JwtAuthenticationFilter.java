@@ -17,13 +17,16 @@ import org.springframework.http.server.PathContainer;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
 
-@Component
+/**
+ * JWT authentication filter for player-facing routes (Chain 2). NOT annotated with @Component —
+ * instantiated directly in SecurityConfig to satisfy ArchUnit rule forbidding @Component/@Service
+ * on Filters in {@code ..shared.security..}.
+ */
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
   private static final String BEARER_PREFIX = "Bearer ";
@@ -67,7 +70,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
       List.of(
           PathPatternParser.defaultInstance.parse("/actuator/health"),
           PathPatternParser.defaultInstance.parse("/actuator/health/**"));
-
   private final JwtService jwtService;
   private final PlayerAccessStatusPort playerAccessStatusPort;
   private final RefreshCookieSupport refreshCookieSupport;
@@ -83,7 +85,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
   /**
    * Skips permitAll and cookie-authenticated routes so a stale Bearer JWT cannot short-circuit them
-   * (refresh/logout/login/register, lobby games, health).
+   * (refresh/logout/login/register, lobby games, health, JWKS).
    */
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {

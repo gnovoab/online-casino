@@ -15,6 +15,7 @@ import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.shared.error.CasinoException;
+import com.gnovoab.casino.wallet.config.WalletProperties;
 import com.gnovoab.casino.wallet.domain.IdempotencyRecord;
 import com.gnovoab.casino.wallet.domain.LedgerEntry;
 import com.gnovoab.casino.wallet.domain.TransactionType;
@@ -23,6 +24,7 @@ import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.repository.IdempotencyRecordRepository;
 import com.gnovoab.casino.wallet.repository.LedgerEntryRepository;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -64,7 +66,13 @@ class WalletTransactionServiceTest {
             walletRepository,
             ledgerEntryRepository,
             idempotencyRecordRepository,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            new WalletProperties(
+                new BigDecimal("10000.00"),
+                new BigDecimal("1000000.00"),
+                48L,
+                new BigDecimal("1000")),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            new SimpleMeterRegistry());
   }
 
   @Test
@@ -132,6 +140,8 @@ class WalletTransactionServiceTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("350.00"),
+            null,
+            null,
             NOW.minusSeconds(60));
     IdempotencyRecord record =
         storedRecord(wallet.getId(), expectedHash("DEPOSIT", "250.00"), stored);
@@ -165,6 +175,8 @@ class WalletTransactionServiceTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("350.00"),
+            null,
+            null,
             NOW.minusSeconds(60));
     when(idempotencyRecordRepository.findById(any()))
         .thenReturn(
@@ -203,6 +215,8 @@ class WalletTransactionServiceTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("350.00"),
+            null,
+            null,
             NOW.minus(Duration.ofDays(2)));
     // Same hash but expired at exactly NOW (expires_at == now is no longer after now).
     IdempotencyRecord expired =

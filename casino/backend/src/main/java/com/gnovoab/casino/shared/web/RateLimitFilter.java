@@ -92,6 +92,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     try {
       routeLimit = resolveRouteLimit(request);
     } catch (IllegalArgumentException ex) {
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
       response.setStatus(HttpStatus.BAD_REQUEST.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
       response
@@ -129,6 +130,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
       if (currentCount > limit) {
         SecurityConfig.applyShortCircuitCorsHeaders(request, response, allowedOrigins);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
         response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(resetSeconds));
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
@@ -150,6 +152,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
       } catch (RuntimeException ignored) {
         // Best-effort CORS only; the 503 response below is written regardless.
       }
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
       response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
       response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);

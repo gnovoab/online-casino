@@ -60,8 +60,38 @@ public class Wallet {
    * single UPDATE inside the caller's transaction (board #23 guardrail, PR #35 Tier-2).
    */
   public void applyDeposit(BigDecimal amount, Instant now) {
+    requirePositive(amount);
     this.balance = this.balance.add(amount).setScale(2, RoundingMode.UNNECESSARY);
     this.updatedAt = now;
+  }
+
+  /**
+   * Debits {@code amount} and bumps {@code updatedAt} atomically. Defensively refuses amounts that
+   * would drive the balance negative; callers also validate balance before calling.
+   */
+  public void applyDebit(BigDecimal amount, Instant now) {
+    requirePositive(amount);
+    if (this.balance.compareTo(amount) < 0) {
+      throw new IllegalArgumentException("Insufficient balance for debit");
+    }
+    this.balance = this.balance.subtract(amount).setScale(2, RoundingMode.UNNECESSARY);
+    this.updatedAt = now;
+  }
+
+  /**
+   * Credits {@code amount} and bumps {@code updatedAt} atomically (alias for applyDeposit for
+   * clarity).
+   */
+  public void applyCredit(BigDecimal amount, Instant now) {
+    requirePositive(amount);
+    this.balance = this.balance.add(amount).setScale(2, RoundingMode.UNNECESSARY);
+    this.updatedAt = now;
+  }
+
+  private static void requirePositive(BigDecimal amount) {
+    if (amount.signum() <= 0) {
+      throw new IllegalArgumentException("Amount must be positive");
+    }
   }
 
   public UUID getId() {

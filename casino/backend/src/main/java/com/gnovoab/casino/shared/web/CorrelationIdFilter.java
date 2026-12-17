@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -22,6 +23,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
 
   public static final String HEADER_NAME = "X-Correlation-Id";
   public static final String MDC_KEY = "correlationId";
+  private static final String VALID_CORRELATION_ID = "^[A-Za-z0-9._-]{1,128}$";
 
   private static final Logger LOG = LoggerFactory.getLogger(CorrelationIdFilter.class);
 
@@ -39,14 +41,15 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     try {
       String incoming = request.getHeader(HEADER_NAME);
       String correlationId =
-          (incoming != null && !incoming.isBlank() && incoming.length() <= 128)
-              ? incoming.trim()
+          (incoming != null && incoming.matches(VALID_CORRELATION_ID))
+              ? incoming
               : UUID.randomUUID().toString();
       MDC.put(MDC_KEY, correlationId);
       response.setHeader(HEADER_NAME, correlationId);
     } catch (RuntimeException ex) {
       LOG.warn("Correlation ID resolution failed: {}", ex.getClass().getName());
       MDC.remove(MDC_KEY);
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
       response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
       response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
       response.getWriter().write(SERVICE_UNAVAILABLE_PROBLEM_JSON);

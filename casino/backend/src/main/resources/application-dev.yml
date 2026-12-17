@@ -34,6 +34,28 @@ casino:
       allow-ephemeral-keys: true
     identity-hash:
       allow-dev-default: true
+    internal-services:
+      enabled: true
+      require-configured-clients: false
+      clients:
+        slot-engine:
+          keys:
+            # DEV/TEST-ONLY static RSA public key fixture (no private key is committed; never
+            # reuse this key in production). Production supplies SLOT_ENGINE_PUBLIC_KEY_PEM.
+            slot-engine-2026-01: |
+              -----BEGIN PUBLIC KEY-----
+              MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxMrT60jqYaq8M/2qBWZS
+              yM4l0qP4SIAjjPe6G6cIuUNMybuwqMvGCsUoVcQf51Ra+x5ZFQ2sL/X4PqHU8se2
+              8m34I7qjXI4SJtn8KKl+bOtfnU0bruecyb1MB0zh9yhSOCkPnBmqRyv7FFmMEjC/
+              e3I9fRjTqhdjaVXK64uW3GeJ13POimpDoPmSEK6c/MhDeSPb5vX0xaLVT2p6zf4M
+              1fhyiMnUc/jV89CuDPwhkH0HBLwTxxPAyUx7SLeNM6qsJjtYBUud9StNmpqpSTx/
+              Lr7p9/92TpGwpYppWXxY39ZCzwErSK9hTDlkFJTpxd7u3eT3IHIZ36dA2u9zlK7B
+              7wIDAQAB
+              -----END PUBLIC KEY-----
+          allowed-game-ids:
+            - classic-3reel
+          max-wager-amount: 1000.00
+          max-payout-amount: 250000.00
 
 springdoc:
   api-docs:

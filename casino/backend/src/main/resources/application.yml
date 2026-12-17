@@ -1,6 +1,9 @@
 spring:
   application:
     name: casino
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
   jpa:
     open-in-view: false
     hibernate:
@@ -71,6 +74,25 @@ casino:
     identity-hash:
       pepper: ${IDENTITY_HASH_PEPPER:}
       allow-dev-default: false
+    internal-services:
+      enabled: true
+      audience: casino-wallet-internal
+      max-token-ttl-seconds: 300
+      clock-skew-seconds: 30
+      require-configured-clients: true
+      wager-rate-limit-per-minute: 600
+      payout-rate-limit-per-minute: 600
+      lookup-rate-limit-per-minute: 600
+      max-body-bytes: 8192
+      bulkhead-max-pool-ratio: 0.60
+      clients:
+        slot-engine:
+          keys:
+            slot-engine-2026-01: ${SLOT_ENGINE_PUBLIC_KEY_PEM:}
+          allowed-game-ids:
+            - classic-3reel
+          max-wager-amount: 1000.00
+          max-payout-amount: 250000.00
   rate-limit:
     enabled: true
     login-per-minute: 5
@@ -79,6 +101,12 @@ casino:
     refresh-per-minute: 20
     logout-per-minute: 20
     window-seconds: 60
+
+  wallet:
+    max-wager-amount: 10000.00
+    max-payout-amount: 1000000.00
+    self-excluded-payout-window-hours: 48
+    high-multiplier-threshold: 1000
 
 resilience4j:
   retry:

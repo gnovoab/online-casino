@@ -2,12 +2,18 @@ package com.gnovoab.casino.wallet.service;
 
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.PlayerAccessStatusPort;
+import com.gnovoab.casino.wallet.config.WalletProperties;
+import com.gnovoab.casino.wallet.domain.TransactionPageResponse;
+import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.domain.WalletResponse;
 import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,41 +22,35 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Read-only wallet balance lookup for {@code GET /v1/wallets/me}.
- *
- * <p>The {@code playerId} always comes from the verified JWT subject (see {@code BR-WAL-4}); it is
- * never accepted from the client. {@link
- * com.gnovoab.casino.shared.security.JwtAuthenticationFilter} already rejects unauthenticated (401)
- * and {@code SELF_EXCLUDED} (403) callers before the controller. The status re-check via {@link
- * PlayerAccessStatusPort} is defence in depth mirroring {@code PlayerProfileService} (#18): it
- * narrows the filter-to-load window in which the player's status could flip, but a residual
- * post-snapshot window remains (own-data read, microseconds).
- *
- * <p>Every registered player is provisioned a {@code 0.00} PLAY wallet atomically at registration
- * (spec §1; {@link WalletProvisioningService} MUST-propagation, {@code UNIQUE player_id}), so a
- * missing wallet row for an {@code ACTIVE} player is data corruption, not a client-visible state:
- * it surfaces as a {@code 500} via {@link IllegalStateException} (generic handler + ERROR stack
- * log), never a client-facing {@code 404}, and this read endpoint never creates or synthesizes a
- * wallet. (Owner decision recorded on board #22, 2026-12-15; specs/wallet.md §2.1 and
- * openapi-phase-1.yaml do not pin this case — contract backfill is a follow-up. See the CR-1
- * correction comment on PR #35.)
+ * Wallet orchestration for player-facing read/deposit/history paths and validated internal game
+ * service operations. Player JWT identity is always derived from the verified subject; internal
+ * operations are pre-authorized by the isolated service chain and validated here before the
+ * transactional write/read path.
  */
 @Service
 public class WalletService {
 
   private static final Logger LOG = LoggerFactory.getLogger(WalletService.class);
+  private static final Pattern GAME_ID_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
+  private static final Pattern EXTERNAL_REFERENCE_PATTERN =
+      Pattern.compile("^[A-Za-z0-9._:/-]{1,128}$");
+  private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("^[\\x21-\\x7E]{8,128}$");
+  private static final BigDecimal MIN_GAME_AMOUNT = new BigDecimal("0.01");
 
   private final WalletRepository walletRepository;
   private final PlayerAccessStatusPort playerAccessStatusPort;
   private final WalletTransactionService walletTransactionService;
+  private final WalletProperties walletProperties;
 
   public WalletService(
       WalletRepository walletRepository,
       PlayerAccessStatusPort playerAccessStatusPort,
-      WalletTransactionService walletTransactionService) {
+      WalletTransactionService walletTransactionService,
+      WalletProperties walletProperties) {
     this.walletRepository = walletRepository;
     this.playerAccessStatusPort = playerAccessStatusPort;
     this.walletTransactionService = walletTransactionService;
+    this.walletProperties = walletProperties;
   }
 
   @Transactional(readOnly = true)
@@ -89,6 +89,130 @@ public class WalletService {
           "Header 'Idempotency-Key' is required and must be 8-128 characters.");
     }
     return walletTransactionService.deposit(playerId, idempotencyKey, amount);
+  }
+
+  /** Internal game service wager debit (POST /v1/internal/wallets/{playerId}/wagers). */
+  public WalletTransactionResponse debitGameWager(
+      @Nullable UUID playerId,
+      String idempotencyKey,
+      BigDecimal amount,
+      String externalReferenceId,
+      String gameId,
+      String serviceId) {
+    if (playerId == null) {
+      throw validationError("Request validation failed.");
+    }
+    validateMutationInputs(idempotencyKey, externalReferenceId, gameId);
+    validateAmountBounds(amount, walletProperties.maxWagerAmount());
+    return walletTransactionService.debitGameWager(
+        playerId, idempotencyKey, amount, externalReferenceId, gameId, serviceId);
+  }
+
+  /** Internal game service payout credit (POST /v1/internal/wallets/{playerId}/payouts). */
+  public WalletTransactionResponse creditGamePayout(
+      @Nullable UUID playerId,
+      String idempotencyKey,
+      BigDecimal amount,
+      String externalReferenceId,
+      String gameId,
+      String serviceId) {
+    if (playerId == null) {
+      throw validationError("Request validation failed.");
+    }
+    validateMutationInputs(idempotencyKey, externalReferenceId, gameId);
+    validateAmountBounds(amount, walletProperties.maxPayoutAmount());
+    return walletTransactionService.creditGamePayout(
+        playerId, idempotencyKey, amount, externalReferenceId, gameId, serviceId);
+  }
+
+  /**
+   * Internal game service read-only ledger lookup (GET
+   * /v1/internal/wallets/{playerId}/ledger-entries). Runs under a read-only transaction with zero
+   * {@code FOR UPDATE} locks.
+   */
+  @Transactional(readOnly = true)
+  public WalletTransactionResponse getLedgerEntry(
+      @Nullable UUID playerId,
+      String externalReferenceId,
+      TransactionType type,
+      String gameId,
+      @Nullable Set<String> allowedGameIds) {
+    if (playerId == null
+        || (type != TransactionType.WAGER && type != TransactionType.PAYOUT)
+        || !EXTERNAL_REFERENCE_PATTERN.matcher(externalReferenceId).matches()
+        || !GAME_ID_PATTERN.matcher(gameId).matches()) {
+      throw validationError("Request validation failed.");
+    }
+    if (allowedGameIds == null || !allowedGameIds.contains(gameId)) {
+      throw new CasinoException(
+          HttpStatus.FORBIDDEN,
+          "GAME_ACCESS_DENIED",
+          "Game Access Denied",
+          "Authenticated game service is not authorized to access the requested gameId.");
+    }
+    return walletTransactionService.getLedgerEntry(playerId, externalReferenceId, type, gameId);
+  }
+
+  /** Paginated transaction history for the authenticated player (AC-WG-10 / AC-WAL-6). */
+  @Transactional(readOnly = true)
+  public TransactionPageResponse getMyTransactions(
+      @Nullable UUID playerId,
+      @Nullable TransactionType type,
+      @Nullable Instant from,
+      @Nullable Instant to,
+      int page,
+      int pageSize) {
+    if (playerId == null) {
+      throw unauthorized();
+    }
+    PlayerAccessStatusPort.AccessStatus status = playerAccessStatusPort.lookupStatus(playerId);
+    if (status == PlayerAccessStatusPort.AccessStatus.SELF_EXCLUDED) {
+      throw selfExcluded();
+    }
+    if (status != PlayerAccessStatusPort.AccessStatus.ACTIVE) {
+      throw unauthorized();
+    }
+    if (page < 0 || pageSize < 1 || pageSize > 100) {
+      throw validationError("Pagination parameters are out of bounds.");
+    }
+    if (from != null && to != null && from.isAfter(to)) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "INVALID_DATE_RANGE",
+          "Invalid Date Range",
+          "The 'from' timestamp must be before or equal to 'to'.");
+    }
+    Wallet wallet =
+        walletRepository.findByPlayerId(playerId).orElseThrow(() -> invariantViolation(playerId));
+    return walletTransactionService.getTransactions(wallet.getId(), type, from, to, page, pageSize);
+  }
+
+  private void validateMutationInputs(
+      String idempotencyKey, String externalReferenceId, String gameId) {
+    if (idempotencyKey == null || !IDEMPOTENCY_KEY_PATTERN.matcher(idempotencyKey).matches()) {
+      throw validationError("Header 'Idempotency-Key' must match ^[\\x21-\\x7E]{8,128}$.");
+    }
+    if (externalReferenceId == null
+        || !EXTERNAL_REFERENCE_PATTERN.matcher(externalReferenceId).matches()) {
+      throw validationError("externalReferenceId must match ^[A-Za-z0-9._:/-]{1,128}$.");
+    }
+    if (gameId == null || !GAME_ID_PATTERN.matcher(gameId).matches()) {
+      throw validationError("gameId must match ^[a-z0-9][a-z0-9-]{0,63}$.");
+    }
+  }
+
+  private static void validateAmountBounds(BigDecimal amount, BigDecimal maxAmount) {
+    if (amount == null || amount.scale() > 2) {
+      throw validationError("Amount must have at most 2 decimal places.");
+    }
+    if (amount.compareTo(MIN_GAME_AMOUNT) < 0 || amount.compareTo(maxAmount) > 0) {
+      throw validationError("Amount is outside the allowed bounds.");
+    }
+  }
+
+  private static CasinoException validationError(String detail) {
+    return new CasinoException(
+        HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Validation Failed", detail);
   }
 
   private static IllegalStateException invariantViolation(UUID playerId) {

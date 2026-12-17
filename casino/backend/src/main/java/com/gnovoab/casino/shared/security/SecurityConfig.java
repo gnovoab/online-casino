@@ -1,11 +1,23 @@
 package com.gnovoab.casino.shared.security;
 
+import com.gnovoab.casino.wallet.config.WalletProperties;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.time.Clock;
 import java.util.List;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpHeaders;
@@ -30,6 +42,13 @@ import org.springframework.web.util.pattern.PathPatternParser;
 
 @Configuration
 public class SecurityConfig {
+
+  private static final Logger LOG = LoggerFactory.getLogger(SecurityConfig.class);
+
+  @jakarta.annotation.PostConstruct
+  public void init() {
+    LOG.info("SecurityConfig loaded");
+  }
 
   private static final List<String> ALLOWED_CORS_HEADERS =
       List.of(
@@ -57,6 +76,9 @@ public class SecurityConfig {
           PathPatternParser.defaultInstance.parse("/swagger-ui"),
           PathPatternParser.defaultInstance.parse("/swagger-ui/**"),
           PathPatternParser.defaultInstance.parse("/swagger-ui.html"));
+
+  private static final PathPattern INTERNAL_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/internal/**");
 
   /**
    * Emits {@code Vary: Origin} on short-circuit filter responses (429 / 403) and attaches CORS
@@ -93,37 +115,144 @@ public class SecurityConfig {
     return source;
   }
 
+  /**
+   * Chain 1 (@Order(1)): Protects /v1/internal/** with service-to-service JWT authentication.
+   * Always registered. When internal-services.enabled=false, denies all access to /v1/internal/**.
+   * CORS disabled, CSRF disabled, anonymous disabled, stateless. Adds per-serviceId rate limiting +
+   * bulkhead, and response header guard ensuring Cache-Control: no-store on EVERY /v1/internal/**
+   * response.
+   */
   @Bean
-  public SecurityFilterChain securityFilterChain(
+  @Order(1)
+  public SecurityFilterChain internalApiFilterChain(
+      HttpSecurity http,
+      InternalSecurityProperties internalSecurityProperties,
+      WalletProperties walletProperties,
+      Clock clock,
+      @org.springframework.beans.factory.annotation.Value(
+              "${spring.datasource.hikari.maximum-pool-size:10}")
+          int maxPoolSize)
+      throws Exception {
+    boolean enabled = internalSecurityProperties.enabled();
+
+    http.securityMatcher("/v1/internal/**")
+        .cors(AbstractHttpConfigurer::disable)
+        .csrf(AbstractHttpConfigurer::disable)
+        .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .anonymous(AbstractHttpConfigurer::disable)
+        .exceptionHandling(ex ->
+            ex.authenticationEntryPoint(
+                    (request, response, authException) -> {
+                      response.setStatus(HttpStatus.UNAUTHORIZED.value());
+                      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+                      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+                      response
+                          .getWriter()
+                          .write(
+                              "{\"type\":\"https://casino.gnovoab.com/errors/unauthorized\","
+                                  + "\"title\":\"Unauthorized\","
+                                  + "\"status\":401,"
+                                  + "\"detail\":\"Missing, invalid, or expired internal service authentication credentials.\","
+                                  + "\"errorCode\":\"UNAUTHORIZED\"}");
+                    })
+                .accessDeniedHandler((request, response, accessDeniedException) -> {
+                  response.setStatus(HttpStatus.FORBIDDEN.value());
+                  response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+                  response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+                  response
+                      .getWriter()
+                      .write(
+                          "{\"type\":\"https://casino.gnovoab.com/errors/forbidden\","
+                              + "\"title\":\"Forbidden\","
+                              + "\"status\":403,"
+                              + "\"detail\":\"Caller does not have permission to access internal wallet endpoints.\","
+                              + "\"errorCode\":\"FORBIDDEN\"}");
+                }))
+        .authorizeHttpRequests(auth -> {
+          if (enabled) {
+            auth.anyRequest().hasRole("GAME_SERVICE");
+          } else {
+            auth.anyRequest().denyAll();
+          }
+        });
+    if (enabled) {
+      InternalServiceJwtAuthenticationFilter internalServiceJwtAuthenticationFilter =
+          new InternalServiceJwtAuthenticationFilter(
+              internalSecurityProperties, walletProperties, clock);
+      InternalRateLimitFilter internalRateLimitFilter =
+          new InternalRateLimitFilter(internalSecurityProperties, clock, maxPoolSize);
+      InternalBodyCapFilter internalBodyCapFilter =
+          new InternalBodyCapFilter(internalSecurityProperties.maxBodyBytes());
+      http.addFilterBefore(
+              internalServiceJwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+          .addFilterAfter(internalRateLimitFilter, InternalServiceJwtAuthenticationFilter.class)
+          .addFilterAfter(internalBodyCapFilter, InternalRateLimitFilter.class);
+    }
+    // Response header guard: ensure Cache-Control: no-store on every /v1/internal/** response
+    http.addFilterAfter(
+        new InternalCacheControlFilter(), UsernamePasswordAuthenticationFilter.class);
+    return http.build();
+  }
+
+  /**
+   * Chain 2 (@Order(2)): Protects player-facing routes and public endpoints. Adds explicit
+   * permitAll for GET /.well-known/jwks.json. Explicit denyAll for /v1/internal/** as
+   * belt-and-suspenders. Tightens catch-all to hasRole("PLAYER"). Handles DispatcherType.ERROR
+   * securely (permit only internal error dispatches, never direct external calls to /error).
+   */
+  @Bean
+  @Order(2)
+  public SecurityFilterChain playerApiFilterChain(
       HttpSecurity http,
       Environment env,
-      JwtAuthenticationFilter jwtAuthenticationFilter,
+      JwtService jwtService,
+      PlayerAccessStatusPort playerAccessStatusPort,
+      RefreshCookieSupport refreshCookieSupport,
       CorsProperties corsProperties,
       CorsConfigurationSource corsConfigurationSource)
       throws Exception {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
     CookieAuthCsrfFilter cookieAuthCsrfFilter = new CookieAuthCsrfFilter(corsProperties);
+    JwtAuthenticationFilter jwtAuthenticationFilter =
+        new JwtAuthenticationFilter(jwtService, playerAccessStatusPort, refreshCookieSupport);
+
     return http.cors(cors -> cors.configurationSource(corsConfigurationSource))
         .csrf(AbstractHttpConfigurer::disable)
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .exceptionHandling(ex ->
-            ex.authenticationEntryPoint((request, response, authException) -> {
-              if (isApiDocsPath(request)) {
-                response.setStatus(HttpStatus.FORBIDDEN.value());
-                return;
-              }
-              response.setStatus(HttpStatus.UNAUTHORIZED.value());
-              response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-              response
-                  .getWriter()
-                  .write(
-                      "{\"type\":\"https://casino.gnovoab.com/errors/unauthorized\","
-                          + "\"title\":\"Unauthorized\","
-                          + "\"status\":401,"
-                          + "\"detail\":\"Missing, invalid, or expired authentication credentials.\","
-                          + "\"errorCode\":\"UNAUTHORIZED\"}");
-            }))
+            ex.authenticationEntryPoint(
+                    (request, response, authException) -> {
+                      if (isApiDocsPath(request)) {
+                        response.setStatus(HttpStatus.FORBIDDEN.value());
+                        return;
+                      }
+                      response.setStatus(HttpStatus.UNAUTHORIZED.value());
+                      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+                      response
+                          .getWriter()
+                          .write(
+                              "{\"type\":\"https://casino.gnovoab.com/errors/unauthorized\","
+                                  + "\"title\":\"Unauthorized\","
+                                  + "\"status\":401,"
+                                  + "\"detail\":\"Missing, invalid, or expired authentication credentials.\","
+                                  + "\"errorCode\":\"UNAUTHORIZED\"}");
+                    })
+                .accessDeniedHandler((request, response, accessDeniedException) -> {
+                  response.setStatus(HttpStatus.FORBIDDEN.value());
+                  response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+                  response
+                      .getWriter()
+                      .write(
+                          "{\"type\":\"https://casino.gnovoab.com/errors/forbidden\","
+                              + "\"title\":\"Forbidden\","
+                              + "\"status\":403,"
+                              + "\"detail\":\"Access denied.\","
+                              + "\"errorCode\":\"FORBIDDEN\"}");
+                }))
         .authorizeHttpRequests(auth -> {
+          // Container ERROR dispatches may render /error; direct external REQUEST /error still
+          // requires ROLE_PLAYER (TM-M5).
+          auth.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
           auth.requestMatchers(HttpMethod.GET, "/v1/lobby/games").permitAll();
           // ADR-006 §3.1 (D2): public JWKS discovery (GET-only; non-GET fails closed 401/405).
@@ -135,6 +264,8 @@ public class SecurityConfig {
                   "/v1/auth/refresh",
                   "/v1/auth/logout")
               .permitAll();
+          // Belt-and-suspenders: explicitly deny /v1/internal/** on this chain
+          auth.requestMatchers("/v1/internal/**").denyAll();
           if (isDev) {
             auth.requestMatchers(
                     "/v3/api-docs",
@@ -153,7 +284,8 @@ public class SecurityConfig {
                     "/swagger-ui.html")
                 .denyAll();
           }
-          auth.anyRequest().authenticated();
+          // All remaining routes require ROLE_PLAYER
+          auth.anyRequest().hasRole("PLAYER");
         })
         .addFilterBefore(cookieAuthCsrfFilter, CorsFilter.class)
         .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
@@ -172,5 +304,29 @@ public class SecurityConfig {
       return false;
     }
     return API_DOCS_PATTERNS.stream().anyMatch(pattern -> pattern.matches(path));
+  }
+
+  /**
+   * Filter that ensures {@code Cache-Control: no-store} on every response for /v1/internal/**
+   * routes. Runs after authentication/authorization so it applies to 200, 4xx, and 5xx responses.
+   */
+  public static class InternalCacheControlFilter implements Filter {
+    @Override
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+        throws IOException, ServletException {
+      HttpServletResponse httpResponse = (HttpServletResponse) response;
+      HttpServletRequest httpRequest = (HttpServletRequest) request;
+      try {
+        PathContainer path =
+            ServletRequestPathUtils.parseAndCache(httpRequest).pathWithinApplication();
+        if (INTERNAL_PATTERN.matches(path)) {
+          httpResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        }
+      } catch (IllegalArgumentException ignored) {
+        // Malformed path - still apply no-store for safety
+        httpResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+      }
+      chain.doFilter(request, response);
+    }
   }
 }

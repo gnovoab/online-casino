@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedPlayer;
+import com.gnovoab.casino.wallet.domain.TransactionPageResponse;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.WalletMutationRequest;
 import com.gnovoab.casino.wallet.domain.WalletResponse;
@@ -15,6 +16,7 @@ import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.service.WalletService;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -89,6 +91,8 @@ class WalletControllerTest {
             TransactionType.DEPOSIT,
             new BigDecimal("250.00"),
             new BigDecimal("250.00"),
+            null,
+            null,
             Instant.parse("2026-12-11T10:20:00Z"));
     when(walletService.deposit(playerId, "key-12345678", new BigDecimal("250.00")))
         .thenReturn(expected);
@@ -124,5 +128,37 @@ class WalletControllerTest {
         });
 
     verify(walletService).deposit(null, "key-12345678", new BigDecimal("250.00"));
+  }
+
+  @Test
+  @DisplayName("AC-WG-10: listMyTransactions forwards filters/pagination and returns page")
+  void listMyTransactionsDelegates() {
+    UUID playerId = UUID.randomUUID();
+    AuthenticatedPlayer principal = new AuthenticatedPlayer(playerId, "jane_doe");
+    TransactionPageResponse expected = new TransactionPageResponse(List.of(), 0, 20, 0, 0);
+    Instant from = Instant.parse("2026-12-10T00:00:00Z");
+    Instant to = Instant.parse("2026-12-11T00:00:00Z");
+    when(walletService.getMyTransactions(playerId, TransactionType.WAGER, from, to, 0, 20))
+        .thenReturn(expected);
+
+    ResponseEntity<TransactionPageResponse> response =
+        controller.listMyTransactions(principal, TransactionType.WAGER, from, to, 0, 20);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(response.getBody()).isEqualTo(expected);
+    verify(walletService).getMyTransactions(playerId, TransactionType.WAGER, from, to, 0, 20);
+  }
+
+  @Test
+  @DisplayName("listMyTransactions with null principal delegates null player id")
+  void listMyTransactionsNullPrincipalDelegatesNull() {
+    when(walletService.getMyTransactions(null, null, null, null, 0, 20))
+        .thenReturn(new TransactionPageResponse(List.of(), 0, 20, 0, 0));
+
+    ResponseEntity<TransactionPageResponse> response =
+        controller.listMyTransactions(null, null, null, null, 0, 20);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    verify(walletService).getMyTransactions(null, null, null, null, 0, 20);
   }
 }

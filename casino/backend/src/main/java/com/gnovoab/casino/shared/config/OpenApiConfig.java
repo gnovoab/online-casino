@@ -6,6 +6,7 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import org.springdoc.core.models.GroupedOpenApi;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -14,6 +15,7 @@ public class OpenApiConfig {
 
   public static final String BEARER_AUTH_SCHEME = "bearerAuth";
   public static final String REFRESH_COOKIE_SCHEME = "refreshCookie";
+  public static final String INTERNAL_SERVICE_BEARER_AUTH_SCHEME = "internalServiceBearerAuth";
 
   @Bean
   public OpenAPI casinoOpenApi() {
@@ -39,5 +41,14 @@ public class OpenApiConfig {
                         .type(SecurityScheme.Type.APIKEY)
                         .in(SecurityScheme.In.COOKIE)
                         .name(RefreshCookieSupport.COOKIE_NAME)));
+  }
+
+  @Bean
+  public GroupedOpenApi publicApi() {
+    return GroupedOpenApi.builder()
+        .group("public")
+        .pathsToMatch("/**")
+        .pathsToExclude("/v1/internal/**")
+        .build();
   }
 }

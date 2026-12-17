@@ -13,6 +13,40 @@ class SensitiveHeaderObservationFilterTest {
 
   @Test
   @DisplayName(
+      "TM-M3: Strips token/secret/jwt/password key-values from low and high cardinality attributes")
+  void stripsExtendedSensitiveKeyFragments() {
+    Observation.Context context = new Observation.Context();
+    for (String key :
+        new String[] {
+          "http.request.header.x-api-token",
+          "auth.secret.value",
+          "service.jwt",
+          "user.password",
+          "http.request.header.x-auth-token"
+        }) {
+      context.addLowCardinalityKeyValue(io.micrometer.common.KeyValue.of(key, "sensitive"));
+      context.addHighCardinalityKeyValue(io.micrometer.common.KeyValue.of(key, "sensitive"));
+    }
+    context.addLowCardinalityKeyValue(io.micrometer.common.KeyValue.of("http.method", "POST"));
+
+    Observation.Context filtered = filter.map(context);
+
+    for (String key :
+        new String[] {
+          "http.request.header.x-api-token",
+          "auth.secret.value",
+          "service.jwt",
+          "user.password",
+          "http.request.header.x-auth-token"
+        }) {
+      assertThat(filtered.getLowCardinalityKeyValue(key)).isNull();
+      assertThat(filtered.getHighCardinalityKeyValue(key)).isNull();
+    }
+    assertThat(filtered.getLowCardinalityKeyValue("http.method")).isNotNull();
+  }
+
+  @Test
+  @DisplayName(
       "SEC-3: Strips Cookie, Set-Cookie, and Authorization key-values from both low and high"
           + " cardinality observation attributes while keeping safe attributes")
   void stripsSensitiveHeaderKeyValues() {

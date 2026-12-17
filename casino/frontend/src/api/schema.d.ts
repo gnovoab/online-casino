@@ -412,14 +412,14 @@ export interface components {
             amount: number;
         };
         /**
-         * @description Wallet ledger transaction type. Additive `REFUND` (`ADR-007`) is a
+         * @description Wallet ledger transaction type. `WAGER` and `PAYOUT` record game
+         *     settlement entries (ADR-006). Additive `REFUND` (`ADR-007`) is a
          *     positive-amount stake-return credit (voided selection or rejected-wager
          *     refund), never a winning `PAYOUT`; internal `refundReason` is not
-         *     exposed. `WAGER`/`PAYOUT` history values remain scheduled with Slice
-         *     S0-C per ADR-006.
+         *     exposed.
          * @enum {string}
          */
-        TransactionType: "DEPOSIT" | "WITHDRAWAL" | "REFUND";
+        TransactionType: "DEPOSIT" | "WITHDRAWAL" | "WAGER" | "PAYOUT" | "REFUND";
         WalletTransactionResponse: {
             /** Format: uuid */
             transactionId: string;
@@ -436,6 +436,16 @@ export interface components {
              * @example 350
              */
             balanceAfter: number;
+            /**
+             * @description Game identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL
+             * @example classic-3reel
+             */
+            gameId?: string | null;
+            /**
+             * @description Game-side round identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL
+             * @example 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+             */
+            externalReferenceId?: string | null;
             /**
              * Format: date-time
              * @example 2026-12-11T10:20:00Z

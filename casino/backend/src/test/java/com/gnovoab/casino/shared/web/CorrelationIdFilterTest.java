@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.servlet.FilterChain;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -44,6 +45,31 @@ class CorrelationIdFilterTest {
 
   @Test
   @DisplayName(
+      "TM-L3: Missing, oversized, whitespace, CRLF, and control-character correlation IDs are"
+          + " replaced with a fresh UUID and never reflected")
+  void invalidOrMissingCorrelationIdIsReplacedWithUuid() throws Exception {
+    String[] invalidValues = {
+      "", " ", "has space", "crlf\r\ninjected", "tab\tvalue", "x".repeat(129), "bad;char"
+    };
+    for (String invalid : invalidValues) {
+      MockHttpServletRequest req = new MockHttpServletRequest("GET", "/v1/lobby/games");
+      if (!invalid.isEmpty()) {
+        req.addHeader(CorrelationIdFilter.HEADER_NAME, invalid);
+      }
+      MockHttpServletResponse res = new MockHttpServletResponse();
+      FilterChain chain = mock(FilterChain.class);
+
+      filter.doFilter(req, res, chain);
+
+      String resolved = res.getHeader(CorrelationIdFilter.HEADER_NAME);
+      assertThat(resolved).isNotNull().isNotEqualTo(invalid);
+      assertThat(UUID.fromString(resolved)).isNotNull();
+      verify(chain).doFilter(req, res);
+    }
+  }
+
+  @Test
+  @DisplayName(
       "WI-OC-04: Throwing header access is contained as RFC 7807 503 without invoking the filter"
           + " chain and without leaking MDC state")
   void throwingHeaderAccessReturns503WithoutChain() throws Exception {
@@ -58,6 +84,8 @@ class CorrelationIdFilterTest {
 
     assertThat(res.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
     assertThat(res.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(res.getHeader(org.springframework.http.HttpHeaders.CACHE_CONTROL))
+        .isEqualTo("no-store");
     assertThat(res.getContentAsString())
         .contains("\"status\":503")
         .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"")
