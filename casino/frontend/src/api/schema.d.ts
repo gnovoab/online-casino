@@ -436,9 +436,15 @@ export interface components {
              * @example 350
              */
             balanceAfter: number;
-            /** @description Game identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL */
+            /**
+             * @description Game identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL
+             * @example classic-3reel
+             */
             gameId?: string | null;
-            /** @description Game-side round identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL */
+            /**
+             * @description Game-side round identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL
+             * @example 0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f
+             */
             externalReferenceId?: string | null;
             /**
              * Format: date-time
