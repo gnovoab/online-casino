@@ -146,6 +146,28 @@ class LeagueSchedulerTest {
   }
 
   @Test
+  @DisplayName("isolates a failing claim and still progresses/releases remaining claims")
+  void isolatesFailingClaimAndProcessesOtherClaims() {
+    UUID failToken = UUID.randomUUID();
+    UUID okToken = UUID.randomUUID();
+    when(port.createFixtureIfAbsent(any()))
+        .thenReturn(new FixtureCreationResult(false, null, null));
+    when(port.claimDueMatches(NOW))
+        .thenReturn(
+            List.of(new LeaseClaim("vf-fail", failToken), new LeaseClaim("vf-ok", okToken)));
+    when(port.progress("vf-fail", failToken, NOW))
+        .thenThrow(new DataAccessResourceFailureException("lock timeout"));
+
+    scheduler.tick();
+
+    verify(port).progress("vf-fail", failToken, NOW);
+    verify(port).releaseLease("vf-fail", failToken);
+    verify(port).renewLease("vf-ok", okToken, NOW);
+    verify(port).progress("vf-ok", okToken, NOW);
+    verify(port).releaseLease("vf-ok", okToken);
+  }
+
+  @Test
   @DisplayName("cold start near kickoff skips the imminent slot and creates the next due slot")
   void skipsImminentSlotOnColdStart() {
     Instant coldStart = Instant.parse("2026-12-17T13:29:30Z");

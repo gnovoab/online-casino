@@ -101,7 +101,7 @@ class MatchServiceTest {
             matchSimulator,
             new SelectionOutcomeResolver(),
             new TraceHeadersFactory(null),
-            new SchedulerProperties(false, "engine-local", 90, 90, 30, 30, 60, 10),
+            new SchedulerProperties(false, "engine-local", 90, 90, 30, 30, 60, 10, 1000),
             new FixtureSchedule(90, 90));
   }
 
@@ -258,6 +258,7 @@ class MatchServiceTest {
     UUID token = UUID.randomUUID();
     when(matchRepository.claimDueMatches(
             eq(NOW),
+            eq(NOW.plusSeconds(5400)),
             eq(NOW.minusSeconds(30)),
             eq(NOW.minusSeconds(5400)),
             eq(10),
@@ -614,6 +615,8 @@ class MatchServiceTest {
   @Test
   @DisplayName("configured match duration aligns claim cutoff, settlement boundary, and simulation")
   void configuredDurationAlignsSimulationAndSettlement() {
+    SchedulerProperties shortProperties =
+        new SchedulerProperties(false, "engine-local", 45, 45, 30, 30, 60, 10, 1000);
     MatchService shortService =
         new MatchService(
             jdbcClient,
@@ -627,10 +630,12 @@ class MatchServiceTest {
             matchSimulator,
             new SelectionOutcomeResolver(),
             new TraceHeadersFactory(null),
-            new SchedulerProperties(false, "engine-local", 45, 90, 30, 30, 60, 10),
-            new FixtureSchedule(45, 45));
+            shortProperties,
+            new FixtureSchedule(
+                shortProperties.matchDurationMinutes(), shortProperties.fixtureLeadMinutes()));
     when(matchRepository.claimDueMatches(
             eq(NOW),
+            eq(NOW.plusSeconds(2700)),
             eq(NOW.minusSeconds(30)),
             eq(NOW.minusSeconds(2700)),
             eq(10),

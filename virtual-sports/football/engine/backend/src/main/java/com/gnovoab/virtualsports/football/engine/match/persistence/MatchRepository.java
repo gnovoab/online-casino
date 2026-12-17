@@ -181,6 +181,7 @@ public class MatchRepository {
    */
   public List<LeaseClaim> claimDueMatches(
       Instant now,
+      Instant creationCutoff,
       Instant oddsRefreshCutoff,
       Instant resultCutoff,
       int limit,
@@ -194,7 +195,7 @@ public class MatchRepository {
                 FROM matches
                 WHERE (lease_expires_at IS NULL OR lease_expires_at <= :now)
                   AND (
-                      state = 'SCHEDULED'
+                      (state = 'SCHEDULED' AND scheduled_kickoff <= :creationCutoff)
                       OR (state = 'PRE_MATCH' AND kickoff_at <= :now)
                       OR (state = 'PRE_MATCH' AND kickoff_at > :now AND updated_at <= :refreshCutoff)
                       OR (state = 'CLOSED' AND kickoff_at <= :resultCutoff)
@@ -212,6 +213,7 @@ public class MatchRepository {
             RETURNING m.series_id, m.lease_token
             """)
         .param("now", JdbcTimes.toDb(now))
+        .param("creationCutoff", JdbcTimes.toDb(creationCutoff))
         .param("refreshCutoff", JdbcTimes.toDb(oddsRefreshCutoff))
         .param("resultCutoff", JdbcTimes.toDb(resultCutoff))
         .param("limit", limit)

@@ -77,24 +77,36 @@ class PropertiesAndHelpersTest {
         .isInstanceOf(IllegalArgumentException.class);
 
     SchedulerProperties scheduler =
-        new SchedulerProperties(false, "engine-local", 90, 90, 30, 30, 60, 10);
+        new SchedulerProperties(false, "engine-local", 90, 90, 30, 30, 60, 10, 1000);
     assertThat(scheduler.matchDurationMinutes()).isEqualTo(90);
-    assertThatThrownBy(() -> new SchedulerProperties(false, " ", 90, 90, 30, 30, 60, 10))
+    assertThatThrownBy(() -> new SchedulerProperties(false, " ", 90, 90, 30, 30, 60, 10, 1000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 0, 90, 30, 30, 60, 10))
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 0, 90, 30, 30, 60, 10, 1000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 0, 30, 30, 60, 10))
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 0, 30, 30, 60, 10, 1000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 0, 30, 60, 10))
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 0, 30, 60, 10, 1000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 0, 60, 10))
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 0, 60, 10, 1000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 0, 10))
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 0, 10, 1000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 0))
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 0, 1000))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 101))
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 101, 1000))
         .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 60, 90, 30, 30, 60, 10, 1000))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("fixture-lead-minutes");
+    assertThat(
+            new SchedulerProperties(false, "r", 60, 60, 30, 30, 60, 10, 1000).fixtureLeadMinutes())
+        .isEqualTo(60);
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 10, 0))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 10, 10001))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(new SchedulerProperties(false, "r", 90, 90, 30, 30, 60, 10, 10000).pollIntervalMs())
+        .isEqualTo(10_000);
 
     OutboxRelayProperties relay = new OutboxRelayProperties(false, 100, 10000, 1000, 30000);
     assertThat(relay.batchSize()).isEqualTo(100);

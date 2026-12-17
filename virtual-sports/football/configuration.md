@@ -57,11 +57,11 @@ not create fixtures or publish events; enable both in a running feed deployment
 | `engine.scheduler.enabled` | `false` (`ENGINE_SCHEDULER_ENABLED`) | Enables the single-league scheduler |
 | `engine.scheduler.replica-id` | `engine-local` (`ENGINE_REPLICA_ID`) | Writer lease owner id (single-writer fencing) |
 | `engine.scheduler.match-duration-minutes` | `90` | Real-time match duration and deterministic simulation length/settlement cutoff |
-| `engine.scheduler.fixture-lead-minutes` | `90` | Fixture creation lead before kickoff |
+| `engine.scheduler.fixture-lead-minutes` | `90` | Fixture creation lead before kickoff (must be <= `match-duration-minutes`) |
 | `engine.scheduler.lease-ttl-seconds` | `30` | Match writer lease TTL |
 | `engine.scheduler.odds-refresh-seconds` | `30` | Pre-match ODDS refresh cadence |
 | `engine.scheduler.odds-validity-seconds` | `60` | Explicit `validUntil` grace on each ODDS snapshot |
-| `engine.scheduler.claim-batch-size` / `poll-interval-ms` | `10` / `1000` | Scheduler batch and poll cadence |
+| `engine.scheduler.claim-batch-size` / `poll-interval-ms` | `10` / `1000` | Scheduler batch and poll cadence (`poll-interval-ms` 1..10000; failure retries use capped exponential backoff capped at 30000 ms) |
 | `engine.relay.enabled` | `false` (`ENGINE_RELAY_ENABLED`) | Enables the single-threaded ordered outbox relay |
 | `engine.relay.batch-size` / `ack-timeout-ms` / `poll-interval-ms` | `100` / `10000` / `1000` | Ordered relay batch/ack/poll tuning |
 | `engine.relay.retry-initial-delay-ms` / `retry-max-delay-ms` | `1000` / `30000` | Capped exponential backoff after relay failures |

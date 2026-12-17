@@ -42,7 +42,6 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
-import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -437,9 +436,13 @@ class EngineFeedLifecycleIntegrationTest {
         "{\"traceparent\":\"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\"}",
         Timestamp.from(T1));
 
-    assertThatThrownBy(() -> scheduler.tick()).isInstanceOf(DataAccessException.class);
+    scheduler.tick();
 
     assertThat(lastSequenceNumber(seriesId)).isEqualTo(2L);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT lease_token FROM matches WHERE series_id = ?", UUID.class, seriesId))
+        .isNull();
     assertThat(
             Objects.requireNonNull(
                     jdbcTemplate.queryForObject(
@@ -458,6 +461,31 @@ class EngineFeedLifecycleIntegrationTest {
         "DELETE FROM outbox_events WHERE series_id = ? AND sequence_number = 3", seriesId);
     scheduler.tick();
     assertThat(outboxTypes(seriesId)).containsExactly("FIXTURE", "ODDS", "ODDS");
+  }
+
+  @Test
+  @DisplayName("claimDueMatches skips future SCHEDULED rows until their creation lead opens")
+  void claimDueMatchesRespectsCreationLeadWindow() {
+    UUID leagueId = UUID.randomUUID();
+    insertLeague(leagueId, "virtual-league-s1");
+    Instant futureKickoff = Instant.parse("2026-12-18T15:00:00Z");
+    jdbcTemplate.update(
+        "INSERT INTO matches (series_id, league_id, competition_id, competition_name,"
+            + " home_team, away_team, scheduled_kickoff, kickoff_at, state, rng_seed,"
+            + " created_at, updated_at) VALUES (?, ?, ?, ?, 'A', 'B', ?, ?, 'SCHEDULED', '7', ?, ?)",
+        "vf-future-001",
+        leagueId,
+        "virtual-league-s1",
+        "Virtual Soccer League — Slice 1",
+        Timestamp.from(futureKickoff),
+        Timestamp.from(futureKickoff),
+        Timestamp.from(T0),
+        Timestamp.from(T0));
+
+    assertThat(matchService.claimDueMatches(T0)).isEmpty();
+
+    List<LeaseClaim> claims = matchService.claimDueMatches(futureKickoff.minusSeconds(5400));
+    assertThat(claims).extracting(LeaseClaim::seriesId).contains("vf-future-001");
   }
 
   @Test

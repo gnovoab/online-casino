@@ -160,6 +160,7 @@ public class MatchService implements MatchSchedulingPort {
     return matchRepository
         .claimDueMatches(
             now,
+            now.plusSeconds(Math.multiplyExact(properties.fixtureLeadMinutes(), 60L)),
             refreshCutoff,
             resultCutoff,
             properties.claimBatchSize(),

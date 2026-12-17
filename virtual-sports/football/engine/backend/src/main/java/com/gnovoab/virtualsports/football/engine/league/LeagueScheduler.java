@@ -81,7 +81,11 @@ public class LeagueScheduler {
     }
     List<LeaseClaim> claims = matchSchedulingPort.claimDueMatches(now);
     for (LeaseClaim claim : claims) {
-      runWithLease(claim.seriesId(), claim.leaseToken(), now);
+      try {
+        runWithLease(claim.seriesId(), claim.leaseToken(), now);
+      } catch (DataAccessException ex) {
+        LOG.warn("Claim failed {} {}", claim.seriesId(), ex.getClass().getSimpleName());
+      }
     }
   }
 

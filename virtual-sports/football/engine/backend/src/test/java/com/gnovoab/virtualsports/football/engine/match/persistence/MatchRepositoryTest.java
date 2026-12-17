@@ -174,11 +174,13 @@ class MatchRepositoryTest {
     ResultSet rs = mock(ResultSet.class);
     when(rs.getString("series_id")).thenReturn(SERIES);
     when(rs.getString("lease_token")).thenReturn(token.toString());
-    MatchRepository repository = new MatchRepository(jdbcClient(statement));
+    JdbcClient jdbc = jdbcClient(statement);
+    MatchRepository repository = new MatchRepository(jdbc);
 
     List<MatchRepository.LeaseClaim> claims =
         repository.claimDueMatches(
             NOW,
+            NOW.plusSeconds(5400),
             NOW.minusSeconds(30),
             NOW.minusSeconds(5400),
             10,
@@ -188,6 +190,8 @@ class MatchRepositoryTest {
     assertThat(claims).containsExactly(claim);
     assertThat(invokeMapper(captor, rs)).isEqualTo(claim);
     verify(statement).param(eq("limit"), eq(10));
+    verify(statement).param("creationCutoff", db(NOW.plusSeconds(5400)));
+    verify(jdbc).sql(org.mockito.ArgumentMatchers.contains("scheduled_kickoff <= :creationCutoff"));
   }
 
   @Test
