@@ -1,5 +1,7 @@
 package com.gnovoab.casino.slot.config;
 
+import com.gnovoab.casino.slot.auth.PlayerJwtAuthenticationFilter;
+import com.gnovoab.casino.slot.auth.PlayerJwtVerifier;
 import com.gnovoab.casino.slot.shared.CorrelationIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -19,6 +21,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
@@ -27,7 +30,7 @@ import org.springframework.web.util.pattern.PathPatternParser;
 public class SecurityConfig {
 
   private static final String UNAUTHORIZED_PROBLEM_JSON =
-      "{\"type\":\"https://slot-engine.gnovoab.com/errors/unauthorized\","
+      "{\"type\":\"https://casino.gnovoab.com/errors/unauthorized\","
           + "\"title\":\"Unauthorized\","
           + "\"status\":401,"
           + "\"detail\":\"Missing, invalid, or expired authentication credentials.\","
@@ -61,14 +64,18 @@ public class SecurityConfig {
   }
 
   @Bean
-  public SecurityFilterChain securityFilterChain(HttpSecurity http, Environment env)
-      throws Exception {
+  public SecurityFilterChain securityFilterChain(
+      HttpSecurity http, Environment env, PlayerJwtVerifier playerJwtVerifier) throws Exception {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
+    // Constructed here, never @Component/@Service (prevents accidental auto-registration).
+    PlayerJwtAuthenticationFilter playerJwtFilter =
+        new PlayerJwtAuthenticationFilter(playerJwtVerifier);
     return http.csrf(AbstractHttpConfigurer::disable)
         .httpBasic(AbstractHttpConfigurer::disable)
         .formLogin(AbstractHttpConfigurer::disable)
         .logout(AbstractHttpConfigurer::disable)
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .addFilterBefore(playerJwtFilter, UsernamePasswordAuthenticationFilter.class)
         .exceptionHandling(ex ->
             ex.authenticationEntryPoint(
                     (request, response, authException) -> {
@@ -101,6 +108,7 @@ public class SecurityConfig {
                     "/swagger-ui.html")
                 .denyAll();
           }
+          auth.requestMatchers("/v1/slots/**").hasRole("PLAYER");
           auth.anyRequest().authenticated();
         })
         .build();
