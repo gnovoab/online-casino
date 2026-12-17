@@ -1,0 +1,204 @@
+# Slot Engine Backend (`casino-games/slot-engine/backend`)
+
+Walking-skeleton backend for the server-authoritative play-money slot engine (`slot-engine`).
+**Stack:** Java 21 / Spring Boot 4.2.0 / Gradle 9.9.3 / PostgreSQL 16 + Flyway
+
+## Quick Start
+
+### Prerequisites
+
+- **JDK 21** (Gradle toolchain targets `--release 21`; in IntelliJ set **Gradle JVM** to JDK 21)
+- **Docker** (Testcontainers PostgreSQL 16 integration tests and local Postgres)
+  - On macOS with Colima set `DOCKER_HOST` for your shell (never commit machine-specific paths):
+    ```bash
+    export DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"
+    export TESTCONTAINERS_RYUK_DISABLED=true
+    ```
+
+### Run Locally
+
+1. Start the slot-engine PostgreSQL database from `casino-games/slot-engine/`:
+   ```bash
+   cd casino-games/slot-engine
+   docker compose up -d postgres
+   ```
+   The compose stack provisions **only** the dedicated `slot_engine` database and its two roles
+   via `docker/postgres/init/01-slot-engine-bootstrap.sql`; it exposes port `5433` by default
+   (override with `SLOT_DB_PORT`) so it can coexist with `casino`'s PostgreSQL on `5432`.
+2. Start the backend from `casino-games/slot-engine/backend/`:
+   ```bash
+   ./gradlew bootRun
+   ```
+   `bootRun` activates the `dev` profile by default (colored logs, Swagger UI, OpenAPI docs,
+   Prometheus, health details). Flyway runs with the separate migration role before the app role
+   starts serving requests.
+
+**Local URLs (`dev` profile):**
+- [Swagger UI](http://localhost:8080/swagger-ui/index.html)
+- [OpenAPI JSON](http://localhost:8080/v3/api-docs) · [OpenAPI YAML](http://localhost:8080/v3/api-docs.yaml)
+- [Health Endpoint](http://localhost:8080/actuator/health)
+- [Service Info](http://localhost:8080/v1/slots/info)
+
+## Database Isolation & Least-Privilege Roles
+
+`slot-engine` owns a dedicated `slot_engine` PostgreSQL database, an independent Flyway history,
+and separate least-privilege roles (ADR-SL-01):
+
+| Role | Created by | Privileges |
+| --- | --- | --- |
+| `slot_engine_flyway` | Compose init / environment provisioning | Owns `slot_engine` and the `public` schema; runs Flyway DDL migrations |
+| `slot_engine_app` | Compose init / environment provisioning | Runtime login role; `CONNECT` on `slot_engine`, `USAGE` on `public`, and `SELECT/INSERT/UPDATE/DELETE` on `game_rounds` only. No DDL, no `flyway_schema_history` access, no connect grant on any other database |
+
+- The runtime datasource (`spring.datasource.*`, env `DB_URL`, `DB_USER`, `DB_PASSWORD`) connects
+  only as `slot_engine_app` to `slot_engine`.
+- Flyway (`spring.flyway.user`/`password`, env `FLYWAY_DB_USER`, `FLYWAY_DB_PASSWORD`) uses a
+  separate ephemeral connection as `slot_engine_flyway`; the runtime Hikari pool never holds DDL
+  credentials.
+- `V1__create_game_rounds.sql` creates the single owned table `game_rounds` and grants DML on that
+  table only to `slot_engine_app`. Deployed environments must provision the equivalent roles before
+  the first migration.
+- The local compose stack never creates or references a `casino` database, tables, or credentials.
+- Local-only default development credentials live in `docker-compose.yml`, the bootstrap SQL, and
+  `application-dev.yml`; deployments inject secrets via environment variables.
+
+### Verify Isolation Locally
+
+```bash
+cd casino-games/slot-engine
+docker compose up -d postgres
+
+# Runtime role and database identity
+docker compose exec postgres psql -U slot_engine_app -d slot_engine \
+  -c "SELECT current_database(), current_user"
+
+# Runtime role can DML the owned table
+docker compose exec postgres psql -U slot_engine_app -d slot_engine \
+  -c "SELECT count(*) FROM game_rounds"
+
+# Runtime role has no DDL or Flyway history access (both must fail)
+docker compose exec postgres psql -U slot_engine_app -d slot_engine \
+  -c "CREATE TABLE should_fail (id integer)"
+docker compose exec postgres psql -U slot_engine_app -d slot_engine \
+  -c "SELECT * FROM flyway_schema_history"
+
+# No casino database exists in the slot-engine stack (connection must fail)
+docker compose exec postgres psql -U slot_engine_app -d casino -c "SELECT 1"
+```
+
+`DatabaseIsolationIntegrationTest` repeats these guarantees against Testcontainers PostgreSQL 16,
+including creating a decoy `casino` database/table in the same instance and asserting
+`slot_engine_app` cannot connect to it; `FlywayMigrationIntegrationTest` verifies the migration role,
+`game_rounds` columns/constraints/indexes, and check-constraint rejection paths.
+
+### Configuration Variables
+
+| Variable | Purpose | Local dev default (`application-dev.yml`) |
+| --- | --- | --- |
+| `DB_URL` | Runtime JDBC URL | `jdbc:postgresql://localhost:5433/slot_engine` |
+| `DB_USER` | Runtime DB role | `slot_engine_app` |
+| `DB_PASSWORD` | Runtime DB password | `slot_engine_app_dev` |
+| `FLYWAY_DB_USER` | Migration DB role | `slot_engine_flyway` |
+| `FLYWAY_DB_PASSWORD` | Migration DB password | `slot_engine_flyway_dev` |
+| `SLOT_LOCK_TIMEOUT_MS` | PostgreSQL session `lock_timeout` | `5000` |
+
+## Architecture at a Glance
+
+Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
+
+| Package | Scaffold contents |
+| --- | --- |
+| `math` | `RngPort` (`int nextInt(int bound)`), production `SecureRandomRngAdapter`, pure-math package info |
+| `config` | `Clock` bean (UTC), security baseline, OpenAPI 3.1 config, Flyway runner, math/observability beans |
+| `shared` | `CorrelationIdFilter` (strict `X-Correlation-Id`, silent UUID fallback, MDC + echo), `SensitiveHeaderObservationFilter` |
+| `web` | `/v1/slots/info` service-info probe; actuator health/metrics |
+| `round`, `walletclient`, `auth` | Skeleton package-info modules for WI-SE-008/WI-SE-009 (no dead production code) |
+
+### Architectural Invariants (Enforced by `ArchitectureRulesTest`)
+
+1. **Injected UTC `Clock`:** production code must not call `Instant.now()`, `LocalDate.now()`, or
+   `LocalDateTime.now()`.
+2. **Centralized unbiased randomness:** production code must not call `Math.random()`,
+   `new Random()`, `ThreadLocalRandom`, or `SplittableRandom`; `SecureRandom` is only permitted
+   behind `RngPort` in `SecureRandomRngAdapter`.
+3. **Math purity:** `math` must not depend on Spring, JPA, servlet, or Jackson types.
+4. **Filter hygiene:** servlet filters are constructed in `SecurityConfig`, never annotated
+   `@Component`/`@Service`, and never call raw `getRequestURI()`.
+5. **Web layering:** `web` must not depend on repositories, persistence, or sweepers.
+6. **Non-vacuous rules:** every rule scope is asserted non-empty and each Clock/randomness/filter
+   rule has a negative fixture proving it fails on a real violation.
+
+## Profiles, Endpoints & Configuration
+
+| Endpoint | `dev` profile | Default (prod) |
+| --- | --- | --- |
+| `GET /actuator/health` | `200 UP` (with details) | `200 UP` (no details) |
+| `GET /actuator/health/liveness` | `200 UP` | `200 UP` |
+| `GET /actuator/health/readiness` | `200 UP` | `200 UP` |
+| `GET /v1/slots/info` | `200` service identity | `200` service identity |
+| `GET /v3/api-docs` | `200` OpenAPI 3.1 JSON | `403` (disabled) |
+| `GET /v3/api-docs.yaml` | `200` OpenAPI 3.1 YAML | `403` (disabled) |
+| `GET /swagger-ui/index.html` | `200` Swagger UI | `403` (disabled) |
+| `GET /actuator/prometheus` | `200` Prometheus metrics | Not exposed (`401` unauthenticated) |
+
+- `src/main/resources/application.yml` — base config (`ddl-auto: validate`, `open-in-view: false`,
+  ECS structured JSON logging, OpenTelemetry tracing, graceful shutdown, health-only actuator).
+- `src/main/resources/application-dev.yml` — enables Swagger UI, `/v3/api-docs` (OpenAPI 3.1),
+  Prometheus, health details, console trace/span logging, and local DB role credentials.
+- `src/main/resources/db/migration/V1__create_game_rounds.sql` — Flyway baseline for `game_rounds`
+  (architecture §5: columns, status/next_retry_at/lease/in-flight-marker checks, idempotency +
+  positive-allowlist active-round unique indexes, sweeper due-scan, stale-INITIATED and ownership
+  indexes, runtime DML grant).
+- `../docker-compose.yml` — local PostgreSQL 16 for `slot_engine` only.
+- `../docker/postgres/init/01-slot-engine-bootstrap.sql` — creates dedicated migration/runtime roles,
+  `slot_engine` database, schema ownership, and connection isolation.
+
+## Quality Gates & Testing
+
+Run the full verification suite (Docker required):
+
+```bash
+DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock" TESTCONTAINERS_RYUK_DISABLED=true \
+  ./gradlew spotlessApply check --no-build-cache
+```
+
+This runs:
+
+1. **Spotless** (`googleJavaFormat`, unused imports, trailing whitespace) — auto-fix with `./gradlew spotlessApply`.
+2. **Checkstyle** (`config/checkstyle/checkstyle.xml`, 0 warnings allowed).
+3. **Error Prone + NullAway** (compile-time bug and null-safety checks on `com.gnovoab.casino`).
+4. **Tests** (JUnit 5 + AssertJ + ArchUnit + Testcontainers PostgreSQL 16):
+   - `ObservabilityAndOpenApiTest` — dev health/probes, service info, correlation ID echo/fallback,
+     OpenAPI 3.1 JSON/YAML, Swagger UI, Prometheus, Clock/RngPort wiring.
+   - `OpenApiDisabledInProdTest` — docs return `403`, metrics unexposed, health minimal, ECS logging
+     and springdoc-disabled defaults outside `dev`.
+   - `LogTraceCorrelationTest` — `traceId`/`spanId` MDC propagation and dev console pattern.
+   - `FlywayMigrationIntegrationTest` — V1 applied by `slot_engine_flyway`; columns, indexes,
+     constraints, unique/partial-index behavior, and check-constraint rejection.
+   - `DatabaseIsolationIntegrationTest` — current database/user, DML-only grants, no DDL/Flyway
+     history access, and no access to a decoy `casino` database/table.
+   - `ArchitectureRulesTest` — Clock, RngPort/randomness, math purity, filter, and controller rules
+     with non-vacuous scope assertions and negative fixtures.
+   - Unit tests for `CorrelationIdFilter`, `SensitiveHeaderObservationFilter`,
+     `SecureRandomRngAdapter`, and `ServiceInfoController`.
+5. **JaCoCo** — 85% line / 80% branch on gated packages (`slot.math*`, `slot.shared*`, `slot.web*`)
+   with `verifyJacocoScope` failing if any include matches no measured lines.
+
+Mutation testing:
+
+```bash
+DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock" TESTCONTAINERS_RYUK_DISABLED=true \
+  ./gradlew pitest --no-build-cache
+```
+
+Targets gated production classes (`slot.math.*`, `slot.shared.*`, `slot.web.*`) with an 80%
+mutation threshold.
+
+## Dependency Management
+
+- Versions are centralized in `gradle/libs.versions.toml` (no dynamic `+` versions).
+- Dependency locking is enabled (`gradle.lockfile`, `settings-gradle.lockfile`). After adding or
+  upgrading dependencies, regenerate locks with:
+  ```bash
+  ./gradlew dependencies --write-locks
+  ```
+- Gradle Build Cache, Configuration Cache, and parallel execution are enabled in `gradle.properties`.

@@ -1,0 +1,360 @@
+package com.gnovoab.casino.slot;
+
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gnovoab.casino.slot.math.RngPort;
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchRule;
+import io.micrometer.observation.ObservationFilter;
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.random.RandomGenerator;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
+
+@DisplayName("Slot Engine Architecture & Harness Fitness Functions")
+class ArchitectureRulesTest {
+
+  private static final JavaClasses CLASSES =
+      new ClassFileImporter()
+          .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+          .importPackages("com.gnovoab.casino.slot");
+
+  private static final ArchRule NO_DIRECT_WALL_CLOCK_CALLS =
+      noClasses()
+          .that()
+          .resideInAPackage("..slot..")
+          .should()
+          .callMethod(Instant.class, "now")
+          .orShould()
+          .callMethod(LocalDate.class, "now")
+          .orShould()
+          .callMethod(LocalDate.class, "now", java.time.ZoneId.class)
+          .orShould()
+          .callMethod(LocalDateTime.class, "now")
+          .orShould()
+          .callMethod(LocalDateTime.class, "now", java.time.ZoneId.class)
+          .as(
+              "production code must read time through the injected java.time.Clock bean, not"
+                  + " Instant.now()/LocalDate.now()/LocalDateTime.now()")
+          .because("deterministic time is required for JWKS TTL, sweeper leases, and JWT expiry");
+
+  private static final ArchRule NO_FORBIDDEN_RANDOMNESS =
+      noClasses()
+          .that()
+          .resideInAPackage("..slot..")
+          .should()
+          .callMethod(Math.class, "random")
+          .orShould()
+          .callConstructor(Random.class)
+          .orShould()
+          .dependOnClassesThat()
+          .haveFullyQualifiedName("java.util.concurrent.ThreadLocalRandom")
+          .orShould()
+          .dependOnClassesThat()
+          .haveFullyQualifiedName("java.util.SplittableRandom")
+          .as(
+              "production math paths must draw randomness only through the unbiased RngPort;"
+                  + " Math.random/new Random/ThreadLocalRandom/SplittableRandom are forbidden")
+          .because("ADR-SL-09 requires unbiased, injectable, certified randomness");
+
+  private static final ArchRule SECURE_RANDOM_ONLY_IN_ADAPTER =
+      noClasses()
+          .that()
+          .resideInAPackage("..slot..")
+          .and()
+          .doNotHaveSimpleName("SecureRandomRngAdapter")
+          .should()
+          .dependOnClassesThat()
+          .haveFullyQualifiedName("java.security.SecureRandom")
+          .as("SecureRandom may only be used behind RngPort in SecureRandomRngAdapter")
+          .because("all production randomness must be injectable through RngPort");
+
+  private static final ArchRule NO_RAW_GET_REQUEST_URI_IN_SECURITY_OR_FILTERS =
+      noClasses()
+          .that()
+          .resideInAnyPackage("..config..", "..security..", "..filter..")
+          .or()
+          .areAssignableTo(Filter.class)
+          .should()
+          .callMethod(HttpServletRequest.class, "getRequestURI")
+          .as("security and servlet filter classes must not call raw request.getRequestURI()")
+          .because("raw getRequestURI() is undecoded and can bypass security guards");
+
+  private static final ArchRule FILTERS_CONSTRUCTED_IN_CONFIG_NOT_COMPONENT =
+      noClasses()
+          .that()
+          .areAssignableTo(Filter.class)
+          .should()
+          .beAnnotatedWith(Component.class)
+          .orShould()
+          .beAnnotatedWith(Service.class)
+          .as("servlet filters must be constructed in SecurityConfig, never @Component/@Service")
+          .because("avoids accidental servlet auto-registration (ADR-006 TM-H3)");
+
+  @Test
+  @DisplayName("Rule scopes must select real classes so no rule can pass vacuously")
+  void ruleScopesMustSelectRealClasses() {
+    for (String pkg : new String[] {"..math..", "..shared..", "..config..", "..web.."}) {
+      assertThat(CLASSES.that(resideInAPackage(pkg))).as("classes in %s", pkg).isNotEmpty();
+    }
+    assertThat(CLASSES.that(assignableTo(Filter.class))).as("servlet filter classes").isNotEmpty();
+    assertThat(CLASSES.that(assignableTo(ObservationFilter.class)))
+        .as("observation filter classes")
+        .isNotEmpty();
+    assertThat(CLASSES.that(assignableTo(RngPort.class)))
+        .as("RngPort implementations")
+        .isNotEmpty();
+  }
+
+  @Test
+  @DisplayName("RngPort exposes exactly the unbiased bounded nextInt(int) operation")
+  void rngPortContract() throws Exception {
+    assertThat(RngPort.class.getMethod("nextInt", int.class).getReturnType()).isEqualTo(int.class);
+  }
+
+  @Test
+  @DisplayName("failOnEmptyShould is live: a rule on an empty selection must fail")
+  void emptySelectionMustFailTheRule() {
+    assertThatThrownBy(() ->
+            noClasses()
+                .that()
+                .resideInAPackage("..nonexistent..")
+                .should()
+                .dependOnClassesThat()
+                .resideInAPackage("..web..")
+                .check(CLASSES))
+        .isInstanceOf(AssertionError.class);
+  }
+
+  @Test
+  @DisplayName("Controllers must not access repositories, persistence, or sweepers")
+  void controllersShouldNotAccessRepositoriesOrSweepers() {
+    noClasses()
+        .that()
+        .resideInAPackage("..web..")
+        .should()
+        .dependOnClassesThat()
+        .resideInAnyPackage("..repository..", "..persistence..", "..sweeper..")
+        .check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Math package stays free of Spring, JPA, servlet, and Jackson dependencies")
+  void mathPackageStaysPure() {
+    noClasses()
+        .that()
+        .resideInAPackage("..math..")
+        .should()
+        .dependOnClassesThat()
+        .resideInAnyPackage(
+            "org.springframework..",
+            "jakarta.persistence..",
+            "jakarta.servlet..",
+            "com.fasterxml.jackson..",
+            "tools.jackson..")
+        .check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Production code must use injected Clock instead of Instant.now/LocalDate.now")
+  void productionCodeMustUseInjectedClock() {
+    NO_DIRECT_WALL_CLOCK_CALLS.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Clock rule fails on a violating Instant.now() fixture")
+  void clockRuleIsEnforcedForInstantNow() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(InstantNowFixture.class);
+
+    assertThatThrownBy(() -> NO_DIRECT_WALL_CLOCK_CALLS.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("Instant.now");
+  }
+
+  @Test
+  @DisplayName("Clock rule fails on violating LocalDate.now() and LocalDateTime.now() fixtures")
+  void clockRuleIsEnforcedForLocalDateAndDateTime() {
+    JavaClasses dateFixture = new ClassFileImporter().importClasses(LocalDateNowFixture.class);
+    JavaClasses dateTimeFixture =
+        new ClassFileImporter().importClasses(LocalDateTimeNowFixture.class);
+
+    assertThatThrownBy(() -> NO_DIRECT_WALL_CLOCK_CALLS.check(dateFixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("LocalDate.now");
+    assertThatThrownBy(() -> NO_DIRECT_WALL_CLOCK_CALLS.check(dateTimeFixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("LocalDateTime.now");
+  }
+
+  @Test
+  @DisplayName("Production math paths must not use forbidden random sources")
+  void forbiddenRandomSourcesAreRejected() {
+    NO_FORBIDDEN_RANDOMNESS.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Randomness rule fails on each forbidden random fixture")
+  void randomnessRuleIsEnforced() {
+    for (Class<?> fixtureClass :
+        new Class<?>[] {
+          MathRandomFixture.class,
+          RandomConstructorFixture.class,
+          ThreadLocalRandomFixture.class,
+          SplittableRandomFixture.class
+        }) {
+      JavaClasses fixture = new ClassFileImporter().importClasses(fixtureClass);
+      assertThatThrownBy(() -> NO_FORBIDDEN_RANDOMNESS.check(fixture))
+          .as("fixture %s", fixtureClass.getSimpleName())
+          .isInstanceOf(AssertionError.class);
+    }
+  }
+
+  @Test
+  @DisplayName("Only the production SecureRandomRngAdapter may depend on SecureRandom")
+  void secureRandomIsCentralizedInRngAdapter() {
+    SECURE_RANDOM_ONLY_IN_ADAPTER.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("RngPort rule fails when SecureRandom is used outside the adapter")
+  void secureRandomRuleIsEnforced() {
+    JavaClasses fixture =
+        new ClassFileImporter().importClasses(SecureRandomOutsideAdapterFixture.class);
+
+    assertThatThrownBy(() -> SECURE_RANDOM_ONLY_IN_ADAPTER.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("SecureRandomRngAdapter");
+  }
+
+  @Test
+  @DisplayName("Security and filter classes must not call raw getRequestURI()")
+  void securityAndFiltersMustNotCallRawGetRequestUri() {
+    NO_RAW_GET_REQUEST_URI_IN_SECURITY_OR_FILTERS.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("getRequestURI() rule fails on a violating filter fixture")
+  void getRequestUriRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(ForbiddenUriFilterFixture.class);
+
+    assertThatThrownBy(() -> NO_RAW_GET_REQUEST_URI_IN_SECURITY_OR_FILTERS.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("getRequestURI");
+  }
+
+  @Test
+  @DisplayName("Servlet filters must not be @Component/@Service beans")
+  void filtersAreConstructedInConfig() {
+    FILTERS_CONSTRUCTED_IN_CONFIG_NOT_COMPONENT.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Filter annotation rule fails on a @Component filter fixture")
+  void filterAnnotationRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(ComponentFilterFixture.class);
+
+    assertThatThrownBy(() -> FILTERS_CONSTRUCTED_IN_CONFIG_NOT_COMPONENT.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("Component");
+  }
+
+  /** Test-only fixture proving the Clock rule rejects Instant.now(). */
+  static class InstantNowFixture {
+    Instant now() {
+      return Instant.now();
+    }
+  }
+
+  /** Test-only fixture proving the Clock rule rejects LocalDate.now(ZoneId). */
+  static class LocalDateNowFixture {
+    LocalDate today() {
+      return LocalDate.now(java.time.ZoneOffset.UTC);
+    }
+  }
+
+  /** Test-only fixture proving the Clock rule rejects LocalDateTime.now(ZoneId). */
+  static class LocalDateTimeNowFixture {
+    LocalDateTime now() {
+      return LocalDateTime.now(java.time.ZoneOffset.UTC);
+    }
+  }
+
+  /** Test-only fixture proving Math.random() is rejected. */
+  static class MathRandomFixture {
+    double value() {
+      return Math.random();
+    }
+  }
+
+  /** Test-only fixture proving new Random() is rejected. */
+  static class RandomConstructorFixture {
+    int value() {
+      return new Random().nextInt(10);
+    }
+  }
+
+  /** Test-only fixture proving ThreadLocalRandom usage is rejected. */
+  static class ThreadLocalRandomFixture {
+    int value() {
+      return ThreadLocalRandom.current().nextInt(10);
+    }
+  }
+
+  /** Test-only fixture proving SplittableRandom usage is rejected. */
+  static class SplittableRandomFixture {
+    int value() {
+      return new java.util.SplittableRandom().nextInt(10);
+    }
+  }
+
+  /** Test-only fixture proving SecureRandom outside the RngPort adapter is rejected. */
+  static class SecureRandomOutsideAdapterFixture {
+    RandomGenerator generator() {
+      return new SecureRandom();
+    }
+  }
+
+  /** Test-only fixture proving the filter @Component rule rejects auto-registered filters. */
+  @Component
+  static class ComponentFilterFixture implements Filter {
+    @Override
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+        throws IOException, ServletException {
+      chain.doFilter(request, response);
+    }
+  }
+
+  /** Test-only fixture proving the getRequestURI() rule rejects a real violation. */
+  static class ForbiddenUriFilterFixture implements Filter {
+
+    String rawUri(HttpServletRequest request) {
+      return request.getRequestURI();
+    }
+
+    @Override
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+        throws IOException, ServletException {
+      chain.doFilter(request, response);
+    }
+  }
+}
