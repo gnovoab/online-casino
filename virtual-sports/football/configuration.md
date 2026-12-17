@@ -56,7 +56,7 @@ not create fixtures or publish events; enable both in a running feed deployment
 | `engine.league.code` / `name` / `season` | `virtual-league-s1` / `Virtual Soccer League — Slice 1` / `2026` | Single active Slice 1 league definition |
 | `engine.scheduler.enabled` | `false` (`ENGINE_SCHEDULER_ENABLED`) | Enables the single-league scheduler |
 | `engine.scheduler.replica-id` | `engine-local` (`ENGINE_REPLICA_ID`) | Writer lease owner id (single-writer fencing) |
-| `engine.scheduler.match-duration-minutes` | `90` | Real-time match duration |
+| `engine.scheduler.match-duration-minutes` | `90` | Real-time match duration and deterministic simulation length/settlement cutoff |
 | `engine.scheduler.fixture-lead-minutes` | `90` | Fixture creation lead before kickoff |
 | `engine.scheduler.lease-ttl-seconds` | `30` | Match writer lease TTL |
 | `engine.scheduler.odds-refresh-seconds` | `30` | Pre-match ODDS refresh cadence |

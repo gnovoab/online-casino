@@ -612,6 +612,62 @@ class MatchServiceTest {
   }
 
   @Test
+  @DisplayName("configured match duration aligns claim cutoff, settlement boundary, and simulation")
+  void configuredDurationAlignsSimulationAndSettlement() {
+    MatchService shortService =
+        new MatchService(
+            jdbcClient,
+            matchRepository,
+            marketRepository,
+            selectionRepository,
+            selectionResultRepository,
+            outboxAppender,
+            oddsCalculator,
+            new OddsSnapshotFactory(),
+            matchSimulator,
+            new SelectionOutcomeResolver(),
+            new TraceHeadersFactory(null),
+            new SchedulerProperties(false, "engine-local", 45, 90, 30, 30, 60, 10),
+            new FixtureSchedule(45, 45));
+    when(matchRepository.claimDueMatches(
+            eq(NOW),
+            eq(NOW.minusSeconds(30)),
+            eq(NOW.minusSeconds(2700)),
+            eq(10),
+            eq("engine-local"),
+            eq(NOW.plusSeconds(30))))
+        .thenReturn(List.of(new MatchRepository.LeaseClaim(SERIES, LEASE)));
+    assertThat(shortService.claimDueMatches(NOW)).containsExactly(new LeaseClaim(SERIES, LEASE));
+
+    StoredMarket market = market();
+    List<StoredSelection> selections =
+        selections(
+            market.id(), new BigDecimal("2.10"), new BigDecimal("3.40"), new BigDecimal("3.25"));
+    stubFenceAndMatch(match(MatchState.CLOSED, NOW.minusSeconds(2700), NOW));
+    assertThat(shortService.progress(SERIES, LEASE, NOW.minusSeconds(1))).isFalse();
+
+    when(marketRepository.findBySeriesId(SERIES)).thenReturn(Optional.of(market));
+    when(selectionRepository.findByMarketIdOrdered(market.id())).thenReturn(selections);
+    when(selectionResultRepository.findBySeriesId(SERIES)).thenReturn(List.of());
+    when(matchSimulator.simulate(42L)).thenReturn(new MatchSimulationResult(1, 0, false));
+    SequenceAllocation allocation = new SequenceAllocation(3L, UUID.randomUUID());
+    when(outboxAppender.allocate(OutboxEventType.RESULT, SERIES, LEASE, NOW))
+        .thenReturn(allocation);
+    when(outboxAppender.appendAllocated(
+            eq(OutboxEventType.RESULT),
+            eq(SERIES),
+            eq(LEASE),
+            eq(NOW),
+            any(),
+            eq(allocation),
+            any()))
+        .thenReturn(outboxEvent(OutboxEventType.RESULT, 3));
+
+    assertThat(shortService.progress(SERIES, LEASE, NOW)).isTrue();
+    verify(matchSimulator).simulate(42L);
+  }
+
+  @Test
   @DisplayName("progress settled is a no-op and missing match after fence throws")
   void settledAndMissingMatch() {
     when(matchRepository.findBySeriesId(SERIES))

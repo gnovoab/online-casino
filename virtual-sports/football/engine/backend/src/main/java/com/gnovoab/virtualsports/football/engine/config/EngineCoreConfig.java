@@ -36,8 +36,8 @@ public class EngineCoreConfig {
   }
 
   @Bean
-  public MatchSimulator matchSimulator(RngFactory rngFactory) {
-    return new MatchSimulator(rngFactory);
+  public MatchSimulator matchSimulator(RngFactory rngFactory, SchedulerProperties properties) {
+    return new MatchSimulator(rngFactory, properties.matchDurationMinutes());
   }
 
   @Bean

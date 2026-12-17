@@ -67,6 +67,38 @@ class MatchSimulatorTest {
   }
 
   @Test
+  @DisplayName("configured match duration controls simulation tick count and rejects non-positive")
+  void configuredDurationControlsTickCount() {
+    int[] draws = {0};
+    RngPort counting =
+        new RngPort() {
+          @Override
+          public long nextLong() {
+            return 0L;
+          }
+
+          @Override
+          public int nextInt(int originInclusive, int boundExclusive) {
+            draws[0]++;
+            return 50_000;
+          }
+
+          @Override
+          public double nextDouble() {
+            return 0d;
+          }
+        };
+    assertThat(new MatchSimulator(seed -> counting, 45).simulate(1L))
+        .isEqualTo(new MatchSimulationResult(0, 0, false));
+    assertThat(draws[0]).isEqualTo(45);
+    assertThat(new MatchSimulator(seed -> counting).simulate(1L))
+        .isEqualTo(new MatchSimulationResult(0, 0, false));
+    assertThat(draws[0]).isEqualTo(135);
+    assertThatThrownBy(() -> new MatchSimulator(SeededRng::new, 0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   @DisplayName("SelectionOutcomeResolver maps all 1X2 codes for win/draw/loss/void")
   void resolvesOutcomes() {
     SelectionOutcomeResolver resolver = new SelectionOutcomeResolver();
