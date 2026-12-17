@@ -1,5 +1,7 @@
 import { useId } from "react";
+import { useNavigate } from "react-router-dom";
 import { Button } from "../../components/Button";
+import { safeReturnTo } from "../auth/returnTo";
 import type { GameCatalogItem } from "./useLobbyGames";
 
 const CATEGORY_LABELS = {
@@ -32,7 +34,10 @@ export function GameCard({
   onPlay: (game: GameCatalogItem) => void;
 }) {
   const hintId = `${useId().replace(/:/g, "")}-coming-soon-hint`;
+  const navigate = useNavigate();
   const comingSoon = game.status === "COMING_SOON";
+  const launchTarget = game.launchPath ? safeReturnTo(game.launchPath) : null;
+  const canLaunch = !comingSoon && launchTarget !== null && launchTarget !== "/";
   return (
     <article className="card lobby-card">
       <p className="lobby-card-eyebrow">{CATEGORY_LABELS[game.category]}</p>
@@ -59,7 +64,14 @@ export function GameCard({
           Play {game.name}
         </Button>
       ) : (
-        <Button type="button">Play {game.name}</Button>
+        <Button
+          type="button"
+          onClick={() => {
+            if (canLaunch) navigate(launchTarget);
+          }}
+        >
+          Play {game.name}
+        </Button>
       )}
     </article>
   );
