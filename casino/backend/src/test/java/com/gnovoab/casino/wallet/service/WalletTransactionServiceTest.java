@@ -66,6 +66,7 @@ class WalletTransactionServiceTest {
             walletRepository,
             ledgerEntryRepository,
             idempotencyRecordRepository,
+            mock(com.gnovoab.casino.wallet.service.SettlementConflictResolver.class),
             new WalletProperties(
                 new BigDecimal("10000.00"),
                 new BigDecimal("1000000.00"),

@@ -14,6 +14,7 @@ import com.gnovoab.casino.shared.web.CorrelationIdFilter;
 import com.gnovoab.casino.wallet.config.WalletProperties;
 import com.gnovoab.casino.wallet.domain.IdempotencyRecord;
 import com.gnovoab.casino.wallet.domain.LedgerEntry;
+import com.gnovoab.casino.wallet.domain.RefundReason;
 import com.gnovoab.casino.wallet.domain.TransactionPageResponse;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.Wallet;
@@ -45,6 +46,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -79,11 +81,15 @@ public class WalletTransactionService {
   private static final String METRIC_TRANSACTIONS = "casino.wallet.game_transactions.total";
   private static final String METRIC_DURATION = "casino.wallet.game_transactions.duration";
   private static final String METRIC_PAYOUT_ANOMALY = "casino.wallet.payout_anomaly.total";
+  private static final String METRIC_REFUND_ANOMALY = "casino.wallet.refund_anomaly.total";
   private static final String ANOMALY_WINDOW_EXPIRED = "window_expired";
   private static final String ANOMALY_WAGER_NOT_FOUND = "wager_not_found";
   private static final String ANOMALY_GAME_MISMATCH = "game_mismatch";
   private static final String ANOMALY_SELF_EXCLUDED_SETTLEMENT = "self_excluded_settlement";
   private static final String ANOMALY_HIGH_MULTIPLIER = "high_multiplier";
+  private static final String ANOMALY_SELF_EXCLUDED_REFUND = "self_excluded_refund";
+  private static final String ANOMALY_REFUND_EXCEEDS_WAGER = "refund_exceeds_wager";
+  private static final String ANOMALY_SETTLEMENT_CONFLICT = "settlement_conflict";
 
   // Boot 4 registers no ObjectMapper bean (JwtService precedent: own instance). JavaTimeModule
   // is required for Instant fields; timestamps stay ISO strings to mirror API wire format.
@@ -97,6 +103,7 @@ public class WalletTransactionService {
   private final WalletRepository walletRepository;
   private final LedgerEntryRepository ledgerEntryRepository;
   private final IdempotencyRecordRepository idempotencyRecordRepository;
+  private final SettlementConflictResolver settlementConflictResolver;
   private final WalletProperties walletProperties;
   private final Clock clock;
   private final MeterRegistry meterRegistry;
@@ -106,6 +113,7 @@ public class WalletTransactionService {
       WalletRepository walletRepository,
       LedgerEntryRepository ledgerEntryRepository,
       IdempotencyRecordRepository idempotencyRecordRepository,
+      SettlementConflictResolver settlementConflictResolver,
       WalletProperties walletProperties,
       Clock clock,
       MeterRegistry meterRegistry) {
@@ -113,6 +121,7 @@ public class WalletTransactionService {
     this.walletRepository = walletRepository;
     this.ledgerEntryRepository = ledgerEntryRepository;
     this.idempotencyRecordRepository = idempotencyRecordRepository;
+    this.settlementConflictResolver = settlementConflictResolver;
     this.walletProperties = walletProperties;
     this.clock = clock;
     this.meterRegistry = meterRegistry;
@@ -442,6 +451,25 @@ public class WalletTransactionService {
       return WalletTransactionResponse.fromLedgerEntry(entry);
     }
 
+    if (ledgerEntryRepository
+        .findByWalletIdAndExternalReferenceIdAndType(
+            wallet.getId(), externalReferenceId, TransactionType.REFUND)
+        .isPresent()) {
+      finish(
+          "PAYOUT",
+          "settlement_conflict",
+          gameId,
+          serviceId,
+          null,
+          null,
+          false,
+          TransactionType.PAYOUT,
+          externalReferenceId,
+          startedAt);
+      throw settlementConflict(
+          "External reference was already settled by a refund; payout is not allowed.");
+    }
+
     Optional<LedgerEntry> priorWager =
         ledgerEntryRepository.findByWalletIdAndExternalReferenceIdAndType(
             wallet.getId(), externalReferenceId, TransactionType.WAGER);
@@ -525,7 +553,32 @@ public class WalletTransactionService {
             externalReferenceId,
             gameId,
             now);
-    ledgerEntryRepository.save(entry);
+    try {
+      ledgerEntryRepository.saveAndFlush(entry);
+    } catch (DataIntegrityViolationException ex) {
+      Optional<LedgerEntry> existingSettlement =
+          settlementConflictResolver.findSettlement(wallet.getId(), externalReferenceId);
+      if (existingSettlement.isEmpty()) {
+        throw ex;
+      }
+      boolean sameType = existingSettlement.get().getType() == TransactionType.PAYOUT;
+      finish(
+          "PAYOUT",
+          sameType ? "external_reference_conflict" : "settlement_conflict",
+          gameId,
+          serviceId,
+          null,
+          null,
+          false,
+          TransactionType.PAYOUT,
+          externalReferenceId,
+          startedAt);
+      if (sameType) {
+        throw externalReferenceConflict();
+      }
+      throw settlementConflict(
+          "External reference was already settled by a refund; payout is not allowed.");
+    }
     WalletTransactionResponse response = WalletTransactionResponse.fromLedgerEntry(entry);
     saveOrRenewIdempotency(
         existing, wallet.getId(), idempotencyKey, requestHash, serializeResponse(response), now);
@@ -540,6 +593,166 @@ public class WalletTransactionService {
         TransactionType.PAYOUT,
         externalReferenceId,
         startedAt);
+    return response;
+  }
+
+  /**
+   * Internal game service refund credit (REFUND, ADR-007). Two-tier idempotency, mutual exclusion
+   * with PAYOUT, prior-WAGER cap, and bounded SELF_EXCLUDED window.
+   */
+  @Transactional
+  public WalletTransactionResponse refund(
+      UUID playerId,
+      String idempotencyKey,
+      BigDecimal amount,
+      String externalReferenceId,
+      String gameId,
+      RefundReason reason,
+      String serviceId) {
+    long startedAt = System.nanoTime();
+    String refundReason = reason.name();
+    RefundAudit audit =
+        new RefundAudit(gameId, serviceId, refundReason, externalReferenceId, startedAt);
+    Player player =
+        playerRepository
+            .findByIdForUpdate(playerId)
+            .orElseThrow(() -> {
+              finishRefund(audit, "player_not_found", null, null, false);
+              return playerNotFound(playerId);
+            });
+    Wallet wallet =
+        walletRepository
+            .findByPlayerIdForUpdate(playerId)
+            .orElseThrow(() -> invariantViolation(playerId));
+    Instant now = clock.instant();
+    BigDecimal normalizedAmount = amount.setScale(2, RoundingMode.UNNECESSARY);
+    String requestHash =
+        requestHash(
+            TransactionType.REFUND, normalizedAmount, gameId, externalReferenceId, refundReason);
+    IdempotencyRecord.Id recordId = new IdempotencyRecord.Id(wallet.getId(), idempotencyKey);
+    Optional<IdempotencyRecord> existing = idempotencyRecordRepository.findById(recordId);
+    if (existing.isPresent() && existing.get().getExpiresAt().isAfter(now)) {
+      if (!existing.get().getRequestHash().equals(requestHash)) {
+        finishRefund(audit, "idempotency_conflict", null, null, false);
+        throw idempotencyConflict();
+      }
+      WalletTransactionResponse replay = deserializeResponse(existing.get().getResponseBody());
+      finishRefund(
+          audit,
+          "replayed_idempotency_record",
+          replay.transactionId().toString(),
+          "idempotency_record",
+          false);
+      return replay;
+    }
+
+    Optional<LedgerEntry> existingRefund =
+        ledgerEntryRepository.findByWalletIdAndExternalReferenceIdAndType(
+            wallet.getId(), externalReferenceId, TransactionType.REFUND);
+    if (existingRefund.isPresent()) {
+      LedgerEntry entry = existingRefund.get();
+      String entryGameId = entry.getGameId();
+      if (entryGameId == null
+          || entry.getAmount().compareTo(normalizedAmount) != 0
+          || !entryGameId.equals(gameId)
+          || !refundReason.equals(entry.getRefundReason())) {
+        finishRefund(audit, "external_reference_conflict", null, null, false);
+        throw externalReferenceConflict();
+      }
+      finishRefund(
+          audit, "replayed_permanent", entry.getId().toString(), "permanent_ledger", false);
+      return WalletTransactionResponse.fromLedgerEntry(entry);
+    }
+
+    if (ledgerEntryRepository
+        .findByWalletIdAndExternalReferenceIdAndType(
+            wallet.getId(), externalReferenceId, TransactionType.PAYOUT)
+        .isPresent()) {
+      throw rejectRefund(
+          audit,
+          ANOMALY_SETTLEMENT_CONFLICT,
+          "settlement_conflict",
+          settlementConflict(
+              "External reference was already settled by a payout; refund is not allowed."));
+    }
+
+    boolean selfExcluded =
+        switch (player.getStatus()) {
+          case ACTIVE -> false;
+          case SELF_EXCLUDED -> true;
+        };
+
+    Optional<LedgerEntry> priorWager =
+        ledgerEntryRepository.findByWalletIdAndExternalReferenceIdAndType(
+            wallet.getId(), externalReferenceId, TransactionType.WAGER);
+    if (priorWager.isEmpty()) {
+      throw rejectRefund(audit, ANOMALY_WAGER_NOT_FOUND, "wager_not_found", wagerNotFound());
+    }
+    LedgerEntry wagerEntry = priorWager.get();
+    String wagerGameId = wagerEntry.getGameId();
+    if (wagerGameId == null || !wagerGameId.equals(gameId)) {
+      throw rejectRefund(audit, ANOMALY_GAME_MISMATCH, "game_mismatch", refundGameMismatch());
+    }
+    if (normalizedAmount.compareTo(wagerEntry.getAmount()) > 0) {
+      throw rejectRefund(
+          audit, ANOMALY_REFUND_EXCEEDS_WAGER, "refund_exceeds_wager", refundExceedsWager());
+    }
+    if (selfExcluded) {
+      Instant deadline =
+          wagerEntry
+              .getCreatedAt()
+              .plus(Duration.ofHours(walletProperties.selfExcludedPayoutWindowHours()));
+      if (now.isAfter(deadline)) {
+        throw rejectRefund(
+            audit, ANOMALY_WINDOW_EXPIRED, "refund_window_expired", refundWindowExpired());
+      }
+    }
+
+    wallet.applyCredit(normalizedAmount, now);
+    walletRepository.save(wallet);
+    LedgerEntry entry =
+        new LedgerEntry(
+            UUID.randomUUID(),
+            wallet.getId(),
+            TransactionType.REFUND,
+            normalizedAmount,
+            wallet.getBalance(),
+            idempotencyKey,
+            externalReferenceId,
+            gameId,
+            refundReason,
+            now);
+    try {
+      ledgerEntryRepository.saveAndFlush(entry);
+    } catch (DataIntegrityViolationException ex) {
+      Optional<LedgerEntry> existingSettlement =
+          settlementConflictResolver.findSettlement(wallet.getId(), externalReferenceId);
+      if (existingSettlement.isEmpty()) {
+        throw ex;
+      }
+      boolean sameType = existingSettlement.get().getType() == TransactionType.REFUND;
+      if (!sameType) {
+        incrementRefundAnomaly(ANOMALY_SETTLEMENT_CONFLICT, serviceId, gameId);
+      }
+      finishRefund(
+          audit,
+          sameType ? "external_reference_conflict" : "settlement_conflict",
+          null,
+          null,
+          false);
+      if (sameType) {
+        throw externalReferenceConflict();
+      }
+      throw settlementConflict(
+          "External reference was already settled by a payout; refund is not allowed.");
+    }
+    if (selfExcluded) {
+      incrementRefundAnomaly(ANOMALY_SELF_EXCLUDED_REFUND, serviceId, gameId);
+    }
+    WalletTransactionResponse response = WalletTransactionResponse.fromLedgerEntry(entry);
+    saveOrRenewIdempotency(
+        existing, wallet.getId(), idempotencyKey, requestHash, serializeResponse(response), now);
+    finishRefund(audit, "settled", entry.getId().toString(), null, selfExcluded);
     return response;
   }
 
@@ -671,6 +884,26 @@ public class WalletTransactionService {
     return sha256Hex(payload);
   }
 
+  /** Request hash for REFUND includes gameId, externalReferenceId, and internal reason. */
+  static String requestHash(
+      TransactionType type,
+      BigDecimal amount,
+      String gameId,
+      String externalReferenceId,
+      String refundReason) {
+    String payload =
+        type.name()
+            + "|"
+            + amount.setScale(2, RoundingMode.UNNECESSARY).toPlainString()
+            + "|"
+            + gameId
+            + "|"
+            + externalReferenceId
+            + "|"
+            + refundReason;
+    return sha256Hex(payload);
+  }
+
   private static String sha256Hex(String payload) {
     try {
       byte[] digest =
@@ -732,6 +965,59 @@ public class WalletTransactionService {
       TransactionType transactionType,
       String externalReferenceId,
       long startedAt) {
+    finishInternal(
+        operation,
+        outcome,
+        gameId,
+        serviceId,
+        transactionId,
+        replaySource,
+        settledWhileSelfExcluded,
+        transactionType,
+        externalReferenceId,
+        startedAt,
+        null);
+  }
+
+  private void finishRefund(
+      RefundAudit audit,
+      String outcome,
+      @Nullable String transactionId,
+      @Nullable String replaySource,
+      boolean settledWhileSelfExcluded) {
+    finishInternal(
+        "REFUND",
+        outcome,
+        audit.gameId(),
+        audit.serviceId(),
+        transactionId,
+        replaySource,
+        settledWhileSelfExcluded,
+        TransactionType.REFUND,
+        audit.externalReferenceId(),
+        audit.startedAt(),
+        audit.reason());
+  }
+
+  private CasinoException rejectRefund(
+      RefundAudit audit, String anomalyReason, String outcome, CasinoException ex) {
+    incrementRefundAnomaly(anomalyReason, audit.serviceId(), audit.gameId());
+    finishRefund(audit, outcome, null, null, false);
+    return ex;
+  }
+
+  private void finishInternal(
+      String operation,
+      String outcome,
+      @Nullable String gameId,
+      @Nullable String serviceId,
+      @Nullable String transactionId,
+      @Nullable String replaySource,
+      boolean settledWhileSelfExcluded,
+      TransactionType transactionType,
+      String externalReferenceId,
+      long startedAt,
+      @Nullable String refundReason) {
     String boundedGameId =
         gameId != null && GAME_ID_PATTERN.matcher(gameId).matches() ? gameId : "invalid";
     String boundedService =
@@ -761,6 +1047,9 @@ public class WalletTransactionService {
     audit.put("externalReferenceId", externalReferenceId);
     audit.put("transactionId", transactionId);
     audit.put("transactionType", transactionType.name());
+    if (refundReason != null) {
+      audit.put("refundReason", refundReason);
+    }
     audit.put("outcome", outcome);
     audit.put("replaySource", replaySource);
     audit.put("settledWhileSelfExcluded", settledWhileSelfExcluded);
@@ -775,7 +1064,16 @@ public class WalletTransactionService {
   }
 
   private void incrementPayoutAnomaly(String reason, String serviceId, String gameId) {
-    Counter.builder(METRIC_PAYOUT_ANOMALY)
+    incrementAnomaly(METRIC_PAYOUT_ANOMALY, reason, serviceId, gameId);
+  }
+
+  private void incrementRefundAnomaly(String reason, String serviceId, String gameId) {
+    incrementAnomaly(METRIC_REFUND_ANOMALY, reason, serviceId, gameId);
+  }
+
+  private void incrementAnomaly(
+      String metric, String reason, @Nullable String serviceId, @Nullable String gameId) {
+    Counter.builder(metric)
         .tags(
             "reason", reason,
             "caller_service",
@@ -882,6 +1180,38 @@ public class WalletTransactionService {
         "Payout Window Expired",
         "Payout settlement window for this self-excluded player's prior wager has expired.");
   }
+
+  private static CasinoException refundGameMismatch() {
+    return new CasinoException(
+        HttpStatus.CONFLICT,
+        "GAME_MISMATCH",
+        "Game Mismatch",
+        "Refund gameId does not match the prior settled wager for this externalReferenceId.");
+  }
+
+  private static CasinoException refundExceedsWager() {
+    return new CasinoException(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        "REFUND_EXCEEDS_WAGER",
+        "Refund Exceeds Wager",
+        "Refund amount exceeds the prior settled wager amount.");
+  }
+
+  private static CasinoException refundWindowExpired() {
+    return new CasinoException(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        "REFUND_WINDOW_EXPIRED",
+        "Refund Window Expired",
+        "Refund settlement window for this self-excluded player's prior wager has expired.");
+  }
+
+  private static CasinoException settlementConflict(String detail) {
+    return new CasinoException(
+        HttpStatus.CONFLICT, "SETTLEMENT_CONFLICT", "Settlement Conflict", detail);
+  }
+
+  private record RefundAudit(
+      String gameId, String serviceId, String reason, String externalReferenceId, long startedAt) {}
 
   private static CasinoException playerNotFound(UUID playerId) {
     LOG.debug("Player not found for internal wallet operation: playerId={}", playerId);

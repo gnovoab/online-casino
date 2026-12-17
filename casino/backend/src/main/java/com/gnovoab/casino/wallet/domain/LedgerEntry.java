@@ -43,6 +43,10 @@ public class LedgerEntry {
   @org.jspecify.annotations.Nullable
   private String gameId;
 
+  @Column(name = "refund_reason", length = 24)
+  @org.jspecify.annotations.Nullable
+  private String refundReason;
+
   @Column(name = "created_at", nullable = false)
   private Instant createdAt;
 
@@ -70,6 +74,30 @@ public class LedgerEntry {
       @org.jspecify.annotations.Nullable String externalReferenceId,
       @org.jspecify.annotations.Nullable String gameId,
       Instant createdAt) {
+    this(
+        id,
+        walletId,
+        type,
+        amount,
+        balanceAfter,
+        idempotencyKey,
+        externalReferenceId,
+        gameId,
+        null,
+        createdAt);
+  }
+
+  public LedgerEntry(
+      UUID id,
+      UUID walletId,
+      TransactionType type,
+      BigDecimal amount,
+      BigDecimal balanceAfter,
+      String idempotencyKey,
+      @org.jspecify.annotations.Nullable String externalReferenceId,
+      @org.jspecify.annotations.Nullable String gameId,
+      @org.jspecify.annotations.Nullable String refundReason,
+      Instant createdAt) {
     this.id = id;
     this.walletId = walletId;
     this.type = type;
@@ -78,6 +106,7 @@ public class LedgerEntry {
     this.idempotencyKey = idempotencyKey;
     this.externalReferenceId = externalReferenceId;
     this.gameId = gameId;
+    this.refundReason = refundReason;
     this.createdAt = createdAt;
   }
 
@@ -111,6 +140,10 @@ public class LedgerEntry {
 
   public @org.jspecify.annotations.Nullable String getGameId() {
     return gameId;
+  }
+
+  public @org.jspecify.annotations.Nullable String getRefundReason() {
+    return refundReason;
   }
 
   public Instant getCreatedAt() {

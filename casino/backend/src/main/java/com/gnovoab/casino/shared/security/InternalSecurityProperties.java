@@ -27,6 +27,7 @@ public record InternalSecurityProperties(
     @DefaultValue("600") int wagerRateLimitPerMinute,
     @DefaultValue("600") int payoutRateLimitPerMinute,
     @DefaultValue("600") int lookupRateLimitPerMinute,
+    @DefaultValue("600") int refundRateLimitPerMinute,
     @DefaultValue("8192") int maxBodyBytes,
     @DefaultValue("0.60") double bulkheadMaxPoolRatio,
     @Nullable Map<String, ClientConfig> clients) {
@@ -85,7 +86,8 @@ public record InternalSecurityProperties(
     }
     if (wagerRateLimitPerMinute <= 0
         || payoutRateLimitPerMinute <= 0
-        || lookupRateLimitPerMinute <= 0) {
+        || lookupRateLimitPerMinute <= 0
+        || refundRateLimitPerMinute <= 0) {
       throw new IllegalStateException(
           "casino.security.internal-services rate limits must be positive");
     }

@@ -39,7 +39,7 @@ class InternalRateLimitFilterTest {
 
   @BeforeEach
   void setUp() {
-    properties = properties(2, 2, 2, 0.60);
+    properties = properties(2, 2, 2, 2, 0.60);
     filter = new InternalRateLimitFilter(properties, CLOCK, 10);
     setPrincipal("slot-engine");
   }
@@ -50,7 +50,8 @@ class InternalRateLimitFilterTest {
   }
 
   @Test
-  @DisplayName("Separate per-service WAGER, PAYOUT, and LOOKUP budgets return 429 + Retry-After")
+  @DisplayName(
+      "Separate per-service WAGER, PAYOUT, REFUND, and LOOKUP budgets return 429 + Retry-After")
   void separatePerServiceBudgets() throws Exception {
     String playerId = UUID.randomUUID().toString();
     for (int i = 0; i < 2; i++) {
@@ -61,6 +62,10 @@ class InternalRateLimitFilterTest {
     assertPasses("POST", "/v1/internal/wallets/" + playerId + "/payouts", 2);
     assertPasses("POST", "/v1/internal/wallets/" + playerId + "/payouts", 2);
     assertRateLimited("POST", "/v1/internal/wallets/" + playerId + "/payouts");
+    // REFUND budget for same serviceId is unaffected.
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/refunds", 2);
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/refunds", 2);
+    assertRateLimited("POST", "/v1/internal/wallets/" + playerId + "/refunds");
     // LOOKUP budget for same serviceId is unaffected.
     assertPasses(
         "GET",
@@ -112,7 +117,7 @@ class InternalRateLimitFilterTest {
   @DisplayName("Semaphore bulkhead returns 503 when saturated, then recovers after release")
   void bulkheadReturns503WhenSaturated() throws Exception {
     InternalRateLimitFilter singlePermit =
-        new InternalRateLimitFilter(properties(10, 10, 10, 0.60), CLOCK, 1);
+        new InternalRateLimitFilter(properties(10, 10, 10, 10, 0.60), CLOCK, 1);
     String wagerPath = "/v1/internal/wallets/" + UUID.randomUUID() + "/wagers";
     AtomicInteger secondStatus = new AtomicInteger();
 
@@ -166,6 +171,16 @@ class InternalRateLimitFilterTest {
     verify(chain, never()).doFilter(any(), any());
   }
 
+  @Test
+  @DisplayName("REFUND budget uses configured refund limit independently of other budgets")
+  void refundUsesDedicatedConfiguredBudget() throws Exception {
+    filter = new InternalRateLimitFilter(properties(10, 10, 10, 1, 0.60), CLOCK, 10);
+    String playerId = UUID.randomUUID().toString();
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/refunds", 1);
+    assertRateLimited("POST", "/v1/internal/wallets/" + playerId + "/refunds");
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/wagers", 10);
+  }
+
   private static MockHttpServletRequest request(String method, String pathAndQuery) {
     int queryIndex = pathAndQuery.indexOf('?');
     String path = queryIndex >= 0 ? pathAndQuery.substring(0, queryIndex) : pathAndQuery;
@@ -177,7 +192,7 @@ class InternalRateLimitFilterTest {
   }
 
   private static InternalSecurityProperties properties(
-      int wagerLimit, int payoutLimit, int lookupLimit, double poolRatio) {
+      int wagerLimit, int payoutLimit, int lookupLimit, int refundLimit, double poolRatio) {
     return new InternalSecurityProperties(
         true,
         "casino-wallet-internal",
@@ -187,6 +202,7 @@ class InternalRateLimitFilterTest {
         wagerLimit,
         payoutLimit,
         lookupLimit,
+        refundLimit,
         8192,
         poolRatio,
         Map.of());

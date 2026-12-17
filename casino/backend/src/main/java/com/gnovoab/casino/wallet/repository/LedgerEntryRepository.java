@@ -2,6 +2,8 @@ package com.gnovoab.casino.wallet.repository;
 
 import com.gnovoab.casino.wallet.domain.LedgerEntry;
 import com.gnovoab.casino.wallet.domain.TransactionType;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -23,4 +25,12 @@ public interface LedgerEntryRepository
       @Param("walletId") UUID walletId,
       @Param("externalReferenceId") String externalReferenceId,
       @Param("type") TransactionType type);
+
+  /** Finds all settlement rows (PAYOUT/REFUND) for deterministic conflict re-resolution. */
+  @Query(
+      "SELECT le FROM LedgerEntry le WHERE le.walletId = :walletId AND le.externalReferenceId = :externalReferenceId AND le.type IN :types")
+  List<LedgerEntry> findByWalletIdAndExternalReferenceIdAndTypeIn(
+      @Param("walletId") UUID walletId,
+      @Param("externalReferenceId") String externalReferenceId,
+      @Param("types") Collection<TransactionType> types);
 }

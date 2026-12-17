@@ -78,13 +78,13 @@ class V3WalletGameContractMigrationIntegrationTest {
   }
 
   @Test
-  @DisplayName("Flyway applies V1 through V3 and records version 3 in schema history")
+  @DisplayName("Flyway applies V1 through V3 and records V3 in schema history")
   void flywayAppliesV3() {
-    String version =
+    Integer v3Count =
         jdbcTemplate.queryForObject(
-            "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank DESC LIMIT 1",
-            String.class);
-    assertThat(version).isEqualTo("3");
+            "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '3' AND success = true",
+            Integer.class);
+    assertThat(v3Count).isEqualTo(1);
   }
 
   @Test

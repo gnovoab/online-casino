@@ -24,7 +24,7 @@ public final class InternalWalletTestSupport {
     InternalSecurityTestTokens.registerTestKey(registry);
     registry.add(
         "casino.security.internal-services.clients.slot-engine.allowed-game-ids",
-        () -> "classic-3reel,fruit-5reel");
+        () -> "classic-3reel,fruit-5reel,virtual-football");
   }
 
   public static final class MutableClock extends Clock {

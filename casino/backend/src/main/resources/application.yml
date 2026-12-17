@@ -83,6 +83,7 @@ casino:
       wager-rate-limit-per-minute: 600
       payout-rate-limit-per-minute: 600
       lookup-rate-limit-per-minute: 600
+      refund-rate-limit-per-minute: 600
       max-body-bytes: 8192
       bulkhead-max-pool-ratio: 0.60
       clients:

@@ -262,6 +262,50 @@ class WalletHistoryGameTransactionsIntegrationTest {
         .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
   }
 
+  @Test
+  @DisplayName("REFUND history entry is filterable, includes game metadata, and hides refundReason")
+  void refundHistoryVisibleAndFilterable() throws Exception {
+    Player player = savePlayer();
+    Wallet wallet = walletRepository.findByPlayerId(player.getId()).orElseThrow();
+    String token = jwtService.issueAccessToken(player.getId(), player.getUsername());
+    InternalWalletTestSupport.CLOCK.setInstant(InternalWalletTestSupport.BASE.plusSeconds(1));
+    mockMvc
+        .perform(
+            internalMutation(
+                player.getId(), "wagers", "wager:round-refund", "2.50", "round-refund"))
+        .andExpect(status().isOk());
+    InternalWalletTestSupport.CLOCK.setInstant(InternalWalletTestSupport.BASE.plusSeconds(2));
+    mockMvc
+        .perform(
+            post("/v1/internal/wallets/" + player.getId() + "/refunds")
+                .header(
+                    HttpHeaders.AUTHORIZATION,
+                    "Bearer "
+                        + InternalSecurityTestTokens.validServiceToken(
+                            InternalWalletTestSupport.CLOCK.instant()))
+                .header("Idempotency-Key", "refund:round-refund")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"amount\":2.50,\"gameId\":\"classic-3reel\",\"externalReferenceId\":\"round-refund\",\"reason\":\"VOID\"}"))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(
+            get("/v1/wallets/me/transactions")
+                .param("type", "REFUND")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalItems").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("REFUND"))
+        .andExpect(jsonPath("$.items[0].amount").value(2.50))
+        .andExpect(jsonPath("$.items[0].balanceAfter").value(100.00))
+        .andExpect(jsonPath("$.items[0].gameId").value("classic-3reel"))
+        .andExpect(jsonPath("$.items[0].externalReferenceId").value("round-refund"))
+        .andExpect(jsonPath("$.items[0].refundReason").doesNotExist());
+    assertThat(walletRepository.findById(wallet.getId()).orElseThrow().getBalance())
+        .isEqualByComparingTo("100.00");
+  }
+
   private List<String> historyTypes(String token, String query) throws Exception {
     MvcResult result =
         mockMvc

@@ -26,6 +26,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
     properties = {
       "casino.security.internal-services.wager-rate-limit-per-minute=2",
       "casino.security.internal-services.payout-rate-limit-per-minute=2",
+      "casino.security.internal-services.refund-rate-limit-per-minute=2",
       "casino.security.internal-services.lookup-rate-limit-per-minute=2"
     })
 @AutoConfigureMockMvc
@@ -82,6 +83,44 @@ class InternalRateLimitIntegrationTest {
             post("/v1/internal/wallets/" + playerId + "/payouts")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .header("Idempotency-Key", "payout:round-001")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string("RateLimit-Limit", "2"))
+        .andExpect(jsonPath("$.errorCode").value("GAME_ACCESS_DENIED"));
+
+    // REFUND budget is isolated: two requests allowed, third 429, PAYOUT remains open.
+    String refundBody =
+        "{\"amount\":2.50,\"gameId\":\"blackjack\",\"externalReferenceId\":\"round-001\",\"reason\":\"VOID\"}";
+    for (int i = 0; i < 2; i++) {
+      mockMvc
+          .perform(
+              post("/v1/internal/wallets/" + playerId + "/refunds")
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                  .header("Idempotency-Key", "refund:round-001")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(refundBody))
+          .andExpect(status().isForbidden())
+          .andExpect(header().string("RateLimit-Limit", "2"))
+          .andExpect(jsonPath("$.errorCode").value("GAME_ACCESS_DENIED"));
+    }
+    mockMvc
+        .perform(
+            post("/v1/internal/wallets/" + playerId + "/refunds")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .header("Idempotency-Key", "refund:round-001")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(refundBody))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+        .andExpect(header().string("RateLimit-Remaining", "0"))
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(jsonPath("$.errorCode").value("RATE_LIMIT_EXCEEDED"));
+    mockMvc
+        .perform(
+            post("/v1/internal/wallets/" + playerId + "/payouts")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .header("Idempotency-Key", "payout:round-002")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body))
         .andExpect(status().isForbidden())
