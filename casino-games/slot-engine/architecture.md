@@ -2,7 +2,7 @@
 
 **Role:** Software Architect (`agents/02-design/architect.md`)
 **Work item:** `ai-task-board#107` (`WI-SE-002`, Todo/P0/architect), parent `ai-task-board#104`
-**Status:** Review fixes applied 2026-12-17 (H1–H3, M1–M3, L1–L3, CR-1, CR-2 from the #107 review); ready
+**Status:** Review fixes applied 2026-12-17 (H1–H3, M1–M3, L1–L3, CR-1, CR-2, and iteration-2 follow-ups from the #107 review); ready
 for Security Reviewer + Principal Developer gate. Per the brief for #107, the
 Security/Principal zero-Critical/High gate is applied **by reviewers**; this document does
 not claim that gate has passed. §17 lists the resolved review findings separately from the
@@ -150,9 +150,9 @@ slice must publish events to parties other than `casino`.
 | Dependency | Slow | Down | Stale/error |
 | --- | --- | --- | --- |
 | `casino` JWKS (`GET /.well-known/jwks.json`) | Serve from cache within `max-age` | No cached key → fail closed `503`; cached key → keep verifying (§7) | Unknown `kid` → ≤1 refresh/30s, then `401` |
-| `casino` `POST .../wagers` (`wallet-wager`) | Bounded retries (3s read); ambiguous timeout or exhausted `502`/`504` or unverified proxy `503`/`429` → `WAGER_UNKNOWN`, never blind `FAILED` | Verified casino RFC 7807 pre-commit reject, connect-refused, or circuit-open-before-send → `FAILED` + `503` (never spin) | `429` → honor `Retry-After`; `4xx` business → no breaker trip (§9) |
+| `casino` `POST .../wagers` (`wallet-wager`) | Bounded retries (3s read); ambiguous timeout or exhausted `502`/`504` or unverified proxy `503`/`429`, or a sticky `possiblyCommitted` flag from any earlier ambiguous attempt → `WAGER_UNKNOWN`, never blind `FAILED` | Verified casino RFC 7807 pre-commit reject / connect-refused / circuit-open-before-send → `FAILED` + `503` (never spin) **only when every attempt in the retry chain was verified pre-commit or never sent** | `429` → honor `Retry-After`; `4xx` business → no breaker trip (§9) |
 | `casino` `POST .../payouts` (`wallet-payout`) | Keep `PAYOUT_PENDING`, return committed outcome `200`, sweeper settles async | Same degraded-async path; 1h WARN, 20h halt → `RECONCILIATION_REQUIRED` | Non-retryable `422`/`409` → halt retries → `RECONCILIATION_REQUIRED` + ERROR |
-| `casino` `GET .../ledger-entries` (`wallet-lookup`) | Keep `WAGER_UNKNOWN`, backoff-retry | Keep `WAGER_UNKNOWN`, backoff-retry (never re-POST `WAGER`) | `404` → `FAILED`; `200` → resolve/settle; also recovers stale `INITIATED` (§9, §10) |
+| `casino` `GET .../ledger-entries` (`wallet-lookup`) | Keep `WAGER_UNKNOWN`, backoff-retry | Keep `WAGER_UNKNOWN`, backoff-retry (never re-POST `WAGER`) | `404` → `FAILED` with `WAGER_NOT_COMMITTED`/503 replay (stale-`INITIATED` only after confirmation window); `200` → resolve/settle; also recovers stale `INITIATED` (§9, §10) |
 | `slot_engine` PostgreSQL | Pool pressure → fail fast `503` (no HTTP started, no round half-committed beyond `INITIATED` if already persisted) | Service unavailable; no wager/payout calls issued without persisted intent; an abandoned `INITIATED` row is recovered by the sweeper after its in-flight grace expires (§10) | `CHECK`/unique violations are the correctness backstop (§5) |
 
 ## 5. Data Architecture — dedicated `slot_engine` PostgreSQL & `game_rounds`
@@ -333,18 +333,19 @@ like validation).
 - **Consequences:** Slice 6 is an explicit enum + index + schema migration slice, not a flag flip.
 
 ```text
-INITIATED ──(verified casino RFC 7807 pre-commit reject / connect refused / circuit open before send)──► FAILED
-    ├──(WAGER read timeout / reset / exhausted 502·504 / unverified proxy 503·429)──► WAGER_UNKNOWN
+INITIATED ──(every WAGER attempt verified casino RFC 7807 pre-commit reject or never sent; possiblyCommitted=false)──► FAILED
+    ├──(any attempt ambiguous: possiblyCommitted=true / timeout / reset / 502·504 / unverified proxy 503·429)──► WAGER_UNKNOWN
     ├──(WAGER 200 + single-commit RNG, totalWin==0)─────────────────────────────────► SETTLED
     ├──(WAGER 200 + single-commit RNG, totalWin>0)──────────────────────────────────► PAYOUT_PENDING ──(PAYOUT 200)──► SETTLED
     └──(sweeper stale-INITIATED claim after sync grace expires, read-only lookup)
              lookup FOUND (amount/game match) + single-commit RNG totalWin==0 ──────► SETTLED
              lookup FOUND + single-commit RNG totalWin>0 ───────────────────────────► PAYOUT_PENDING
-             lookup NOT_FOUND ─────────────────────────────────────────────────────► FAILED
+             lookup NOT_FOUND (pre-confirmation) ───────────────────────────────────► WAGER_UNKNOWN (confirm wait)
              lookup transient ─────────────────────────────────────────────────────► WAGER_UNKNOWN (backoff)
+             confirmation NOT_FOUND at/after :wagerConfirmationWindow ─────────────► FAILED (WAGER_NOT_COMMITTED/503)
 WAGER_UNKNOWN ──(lookup FOUND + single-commit RNG totalWin==0)──► SETTLED
     ├──(lookup FOUND + single-commit RNG totalWin>0)─────────────► PAYOUT_PENDING ──(PAYOUT 200)──► SETTLED
-    ├──(lookup NOT_FOUND)────────────────────────────────────────► FAILED
+    ├──(lookup NOT_FOUND, sender fenced)─────────────────────────► FAILED (WAGER_NOT_COMMITTED/503)
     └──(unresolved at 20h from created_at)───────────────────────► RECONCILIATION_REQUIRED
 PAYOUT_PENDING ──(verified 422 PAYOUT_WINDOW_EXPIRED / non-retryable 409·422)──► RECONCILIATION_REQUIRED
 PAYOUT_PENDING ──(unresolved at 20h from created_at)────────────────────────────► RECONCILIATION_REQUIRED
@@ -353,7 +354,13 @@ PAYOUT_PENDING ──(unresolved at 20h from created_at)────────
 Every transition out of `INITIATED`/`WAGER_UNKNOWN` is a guarded update; every entry into
 `WAGER_UNKNOWN`/`PAYOUT_PENDING` sets `next_retry_at` atomically. An `INITIATED` row is never
 terminal: if the request handler crashes after TX1 commits, the in-flight marker (`locked_until`)
-expires and the sweeper resolves it through the read-only lookup (H1, §10).
+expires and the sweeper resolves it through the read-only lookup (H1, §10). The sync handler
+re-checks its `INITIATED` lease (`status='INITIATED' AND lease_token=:syncToken AND
+locked_until > :now`) before every `WAGER` send/retry and aborts without sending if revoked; a
+stale-`INITIATED` lookup `404` therefore first moves to `WAGER_UNKNOWN` with a
+`:wagerConfirmationWindow` due time and only a confirmation `404` afterwards transitions to
+`FAILED` (H1 residual). Reconciliation-derived `FAILED` stores
+`failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` (§8.2 case 4, §10).
 
 ### ADR-SL-04: Lookup-before-conflict + positive-allowlist active index
 
@@ -694,7 +701,11 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
   budgets (600 req/min per operation per ADR-006). Claims cover **two arms**: (1) due
   `WAGER_UNKNOWN`/`PAYOUT_PENDING` rows whose status-checked `next_retry_at ≤ :now` and whose
   lease is free/expired; (2) **stale `INITIATED` rows** whose TX1 in-flight marker
-  `locked_until ≤ :now` has expired (sync grace elapsed — H1). Claim is two short transactions;
+  `locked_until ≤ :now` has expired (sync grace elapsed — H1). Arm 2 is NULL-safe
+  (`locked_until IS NULL OR locked_until <= :now`) and the §5 DDL adds
+  `CHECK (status <> 'INITIATED' OR (locked_until IS NOT NULL AND lease_owner IS NOT NULL AND
+  lease_token IS NOT NULL))` as a DB backstop so an `INITIATED` row can never be unclaimable or
+  missing its in-flight marker (L4). Claim is two short transactions;
   a global `next_retry_at IS NULL` row can no longer exist because entry into
   `WAGER_UNKNOWN`/`PAYOUT_PENDING` always initializes it and the §5 `CHECK` enforces it (H3),
   while `(next_retry_at IS NULL OR next_retry_at <= :now)` is kept as defense-in-depth. Both
@@ -710,12 +721,15 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
     AND (locked_until IS NULL OR locked_until <= :now)
   ORDER BY next_retry_at, id LIMIT :batch
   FOR UPDATE SKIP LOCKED;
-  -- Arm 2: stale INITIATED rows (synchronous in-flight grace expired; crash recovery)
+  -- Arm 2: stale INITIATED rows (synchronous in-flight grace expired; crash recovery).
+  -- NULL-safe predicate; the INITIATED-marker CHECK forbids NULL for INITIATED, and this
+  -- predicate treats any legacy/defensive NULL as claimable rather than never-claimable.
   SELECT id FROM game_rounds
-  WHERE status = 'INITIATED' AND locked_until <= :now
+  WHERE status = 'INITIATED' AND (locked_until IS NULL OR locked_until <= :now)
   ORDER BY locked_until, id LIMIT :batch
   FOR UPDATE SKIP LOCKED;
-  -- one fresh fencing token per claimed row; lease_owner is diagnostics only
+  -- one fresh fencing token per claimed row; lease_owner is diagnostics only.
+  -- Minting a new lease_token revokes the original handler's INITIATED lease (H1 residual).
   UPDATE game_rounds
   SET locked_until = :now + :lease, lease_owner = :replicaId,
       lease_token = gen_random_uuid(), updated_at = :now
@@ -724,7 +738,10 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
   -- HTTP phase (no tx open), per claimed row:
   --   INITIATED or WAGER_UNKNOWN -> read-only GET ledger-entries (§9.1 LOOKUP); never re-POST WAGER
   --      200 (amount+game match) -> single-commit RNG (§ADR-SL-05) guarded by lease_token + status
-  --      404 LEDGER_ENTRY_NOT_FOUND -> guarded FAILED; transient -> guarded WAGER_UNKNOWN + backoff
+  --      404 LEDGER_ENTRY_NOT_FOUND on stale INITIATED -> guarded WAGER_UNKNOWN with
+  --          next_retry_at = :now + :wagerConfirmationWindow (NOT FAILED; confirmation required)
+  --      404 on WAGER_UNKNOWN whose sender is fenced -> guarded FAILED + synthetic failure payload
+  --      transient -> guarded WAGER_UNKNOWN + backoff
   --   PAYOUT_PENDING -> re-POST payouts with deterministic key; 200 -> guarded SETTLED;
   --      transient -> guarded backoff + lease release; non-retryable -> guarded RECONCILIATION_REQUIRED
   -- TX-B guarded finish: EVERY transition predicates expected status + the row's current
@@ -739,18 +756,21 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
   SET next_retry_at = :nextRetry, locked_until = NULL, lease_owner = NULL, lease_token = NULL,
       attempt_count = attempt_count + 1, updated_at = :now
   WHERE id = :id AND status IN ('WAGER_UNKNOWN','PAYOUT_PENDING') AND lease_token = :leaseToken;
-  -- stale INITIATED + transient lookup -> WAGER_UNKNOWN
+  -- stale INITIATED + lookup 404 (confirmation wait) or transient lookup -> WAGER_UNKNOWN
+  -- :nextRetry = :now + :wagerConfirmationWindow for a 404, else :now + backoff(attempt_count)
   UPDATE game_rounds
   SET status = 'WAGER_UNKNOWN', next_retry_at = :nextRetry,
       locked_until = NULL, lease_owner = NULL, lease_token = NULL,
       attempt_count = attempt_count + 1, updated_at = :now
   WHERE id = :id AND status = 'INITIATED' AND lease_token = :leaseToken;
-  -- lookup 404 -> FAILED
+  -- confirmation lookup 404 (or WAGER_UNKNOWN lookup 404) -> FAILED with synthetic replay payload
+  -- (stale-INITIATED 404 only reaches here after its :wagerConfirmationWindow confirmation wait)
   UPDATE game_rounds
-  SET status = 'FAILED', next_retry_at = NULL,
+  SET status = 'FAILED', failure_code = 'WAGER_NOT_COMMITTED', failure_http_status = 503,
+      next_retry_at = NULL,
       locked_until = NULL, lease_owner = NULL, lease_token = NULL,
       attempt_count = attempt_count + 1, updated_at = :now
-  WHERE id = :id AND status IN ('INITIATED','WAGER_UNKNOWN') AND lease_token = :leaseToken;
+  WHERE id = :id AND status = 'WAGER_UNKNOWN' AND lease_token = :leaseToken;
   -- non-retryable PAYOUT error or 20h halt -> RECONCILIATION_REQUIRED
   UPDATE game_rounds
   SET status = 'RECONCILIATION_REQUIRED', next_retry_at = NULL,
@@ -760,24 +780,34 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
     AND lease_token = :leaseToken;
   ```
 
-  **Guarded-write rule (M1, CR-2):** every TX-B write carries both the expected `status` and the
-  row's current fencing token `lease_token = :leaseToken` (from the claim `RETURNING`; `lease_owner`
-  is diagnostics only and never appears in a guard) and sets all fields owned by that transition
-  (`balance_after_payout_minor`/`settled_at` only on settle; `next_retry_at` on every retryable
-  entry/release, `:now + backoff(attempt_count)` starting at `30s`, cleared on terminal
-  statuses). A finish affecting 0 rows means the lease was lost, the row was re-claimed (possibly
-  by the same replica, which then holds a different `lease_token`), or another worker already
-  resolved the row: the worker **re-reads the persisted row and returns its state**; it never
-  performs an unguarded or status-omitting fallback write. The sync request path follows the
-  identical rule: single-commit creating `PAYOUT_PENDING` sets the creator's lease
-  (`lease_owner = :handlerId`, `lease_token = :syncToken`, `locked_until = next_retry_at =
-  :now + :syncPayoutGrace`), its
-  `200`/transient/non-retryable writes are guarded on `status='PAYOUT_PENDING'` and
-  `lease_token = :syncToken` (0 rows ⇒ re-read and return persisted state), and a transient
-  write releases the lease with `next_retry_at = :now + 30s`. Consequently a sweeper cannot
-  claim a freshly created `PAYOUT_PENDING` row while the synchronous request is still completing
-  `PAYOUT`, and an expired-lease race can never regress `SETTLED → PAYOUT_PENDING` or settle
-  without storing `balance_after_payout_minor`/`settled_at`.
+  **Guarded-write rule (M1, CR-2, H1 residual):** every TX-B write carries both the expected
+  `status` and the row's current fencing token `lease_token = :leaseToken` (from the claim
+  `RETURNING`; `lease_owner` is diagnostics only and never appears in a guard) and sets all fields
+  owned by that transition (`balance_after_payout_minor`/`settled_at` only on settle;
+  `failure_code`/`failure_http_status` on reconciliation-derived `FAILED`; `next_retry_at` on
+  every retryable entry/release, `:now + backoff(attempt_count)` starting at `30s`, cleared on
+  terminal statuses). A finish affecting 0 rows means the lease was lost, the row was re-claimed
+  (possibly by the same replica, which then holds a different `lease_token`), or another worker
+  already resolved the row: the worker **re-reads the persisted row and returns its state**; it
+  never performs an unguarded or status-omitting fallback write. The sync request path follows the
+  identical rule: before sending `WAGER` and before each retry attempt it performs the short
+  guarded lease check `status='INITIATED' AND lease_token=:syncToken AND locked_until > :now`;
+  if the check fails it sends nothing further, stops retries and re-reads/reconciles persisted
+  state. A stale-`INITIATED` claim overwrites `lease_token`, revoking the handler, so a handler
+  resuming after grace expiry cannot send a late `WAGER`/debit. A stale-`INITIATED` lookup `404`
+  therefore moves to guarded `WAGER_UNKNOWN` with `next_retry_at = :now +
+  :wagerConfirmationWindow`; only a confirmation `404` at/after that due time (sender fenced,
+  revocation window elapsed) transitions to `FAILED` (synthetic `WAGER_NOT_COMMITTED`/503). A
+  normal `WAGER_UNKNOWN` `404` (sender already exhausted/fenced) transitions directly to `FAILED`
+  with the same synthetic payload. Single-commit creating `PAYOUT_PENDING` sets the creator's
+  lease (`lease_owner = :handlerId`, `lease_token = :syncToken`, `locked_until = next_retry_at =
+  :now + :syncPayoutGrace`), its `200`/transient/non-retryable writes are guarded on
+  `status='PAYOUT_PENDING'` and `lease_token = :syncToken` (0 rows ⇒ re-read and return persisted
+  state), and a transient write releases the lease with `next_retry_at = :now + 30s`.
+  Consequently a sweeper cannot claim a freshly created `PAYOUT_PENDING` row while the synchronous
+  request is still completing `PAYOUT`, and an expired-lease race can never regress
+  `SETTLED → PAYOUT_PENDING` or settle without storing
+  `balance_after_payout_minor`/`settled_at`.
 
   **Caller-to-token mapping (CR-2):** the sync request path passes `:leaseToken = :syncToken`
   (minted at TX1 and carried through the single-commit creator lease into its guarded
@@ -793,7 +823,10 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
   (sync `WAGER` ≤ ~4×(1s + 3s) + backoff < 20s); `syncPayoutGrace = 60s` for the creator lease
   on `PAYOUT_PENDING` (sync `PAYOUT` ≤ ~4×(1s + 6s) + backoff < 35s). `:leaseGrace` is the
   creator's grace for that row (`:syncPayoutGrace` on the sync path; `:lease` when the sweeper's
-  single-commit creates `PAYOUT_PENDING`). Lease tokens are never reused: every acquisition
+  single-commit creates `PAYOUT_PENDING`). `:wagerConfirmationWindow = 60s` is the stale-`INITIATED`
+  confirmation wait after revocation (exceeds the client single-attempt timeout 1s+3s plus
+  casino's 5s `lock_timeout` plus margin; any request sent before revocation is bounded by that
+  budget). Lease tokens are never reused: every acquisition
   (TX1 in-flight marker, single-commit creator lease, sweeper claim) mints a fresh UUID — claims
   via DB `gen_random_uuid()` (PostgreSQL 13+ built-in), which is lease infrastructure and never
   an `RngPort` draw. Tests manipulate injected `Clock` to expire leases deterministically.
@@ -832,14 +865,24 @@ always fires before casino's 48h window and the 24h idempotency purge; permanent
   (Testcontainers + `Clock` manipulation); ops burden is two alerts (WARN/hour-stuck,
   ERROR/20h-halt). Deterministic tests required in addition to CONC-RND-1…8: (a) crash after the
   `INITIATED` commit **before** any `WAGER` send (grace expires via `Clock` → sweeper stale claim →
-  lookup `404` → `FAILED`, lock released, no debit); (b) crash after the `INITIATED` commit
-  **after** casino committed `WAGER` `200` (stale claim → lookup `200` → single-commit RNG once
-  with entry `balanceAfter`, no duplicate `POST wagers`); (c) sync-vs-sweeper race on a
-  `PAYOUT_PENDING` row created by single-commit (sweeper skips while sync lease is live; after a
-  simulated expired lease a stale finish affects 0 rows, never regressing `SETTLED`→`PAYOUT_PENDING`
-  and never settling without `balance_after_payout_minor`); (d) escalation thresholds anchored to
-  `created_at` via injected `Clock`; (e) same-replica re-claim after lease expiry — the re-claim
-  mints a new `lease_token`, so the stale worker's TX-B/single-commit affects 0 rows (CR-2).
+  lookup `404` → guarded `WAGER_UNKNOWN` with confirmation due time, NO immediate `FAILED`; after
+  `:wagerConfirmationWindow` a confirmation lookup `404` → guarded `FAILED` with
+  `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503`, lock released, no debit);
+  (a2) same-key replay of that lookup-404 `FAILED` round returns the persisted fixed RFC 7807
+  `503 SERVICE_UNAVAILABLE` replay without re-WAGER/RNG/debit (§8.2 case 4); (b) crash after the
+  `INITIATED` commit **after** casino committed `WAGER` `200` (stale claim → lookup `200` →
+  single-commit RNG once with entry `balanceAfter`, no duplicate `POST wagers`); (c) sync-vs-sweeper
+  race on a `PAYOUT_PENDING` row created by single-commit (sweeper skips while sync lease is live;
+  after a simulated expired lease a stale finish affects 0 rows, never regressing
+  `SETTLED`→`PAYOUT_PENDING` and never settling without `balance_after_payout_minor`); (d)
+  escalation thresholds anchored to `created_at` via injected `Clock`; (e) same-replica re-claim
+  after lease expiry — the re-claim mints a new `lease_token`, so the stale worker's
+  TX-B/single-commit affects 0 rows (CR-2); (f) **resumed stale handler:** a handler pauses past
+  grace expiry while the sweeper claims/revokes the `INITIATED` row (new `lease_token`), then the
+  handler resumes and attempts `WAGER` — its pre-send lease check fails, it sends NO `WAGER`/debit
+  and re-reads/reconciles persisted state; (g) sticky ambiguity chain: attempt 1 times out after
+  casino committed `WAGER`, attempt 2 gets verified `429`/`503` or connect-refused → `WAGER_UNKNOWN`
+  (never `FAILED`) and lookup `200` reconciles via single-commit RNG (§9.1, ADR-SL-06).
 
 ## 11. Math Architecture (REQ-MT-001…003)
 
@@ -1088,17 +1131,25 @@ single-commit transition (no free-standing credit endpoint).
 Covered normatively in §4 (degradation), §9.1 (error mapping), §10 (sweeper) and lifecycle
 CONC-RND-1…8. The money/lock invariants every failure path must preserve:
 
-1. **No spin without a confirmed wager** (verified pre-commit reject or never-sent ⇒ `FAILED`, RNG
-   never invoked — AC-RND-12). Only provably pre-commit rejections may map to `FAILED`; ambiguous
-   outcomes, exhausted `502`/`504`, or unverified proxy `503`/`429` are `WAGER_UNKNOWN` and
-   reconcile read-only (§9.1, H2).
+1. **No spin without a confirmed wager** (every `WAGER` attempt verified pre-commit reject or
+   provably never sent ⇒ `FAILED`, RNG never invoked — AC-RND-12). Only when EVERY attempt in the
+   `wallet-wager` retry chain was a verified pre-commit rejection or never sent may the round map
+   to `FAILED`; the sticky `possiblyCommitted` flag set by any ambiguous attempt (outcome lost,
+   `502`/`504`, unverified proxy `503`/`429`/body) forces `WAGER_UNKNOWN` at exhaustion even if a
+   later attempt got verified `429`/`503` or connect-refused, and reconciles read-only (§9.1,
+   ADR-SL-06, H2 residual). No debited round is ever marked `FAILED`: a stale-`INITIATED` lookup
+   `404` moves to `WAGER_UNKNOWN` confirmation wait before any `FAILED` transition (H1 residual).
 2. **No outcome change after the single commit** (guarded update; replays read persisted state — AC-RND-14).
 3. **No fabricated balance** (`balanceAfterPayout` stays `null` until casino confirms — AC-RND-15).
 4. **Every persisted state is recoverable and fenced** — a crash after the `INITIATED` commit leaves
-   the row claimable after its in-flight grace via read-only lookup (§10, H1); every entry into
+   the row claimable after its in-flight grace via read-only lookup (§10, H1); the sync handler
+   checks its `INITIATED` lease before every `WAGER` send/retry and aborts without sending if the
+   row was reclaimed/revoked (H1 residual); every entry into
    `WAGER_UNKNOWN`/`PAYOUT_PENDING` carries a status-checked non-null `next_retry_at` (H3, CR-1),
    so the sweeper due-scan (`next_retry_at <= :now`, deterministic `(next_retry_at, id)` order)
-   always sees synchronously created rows and failed sweeps reschedule them via backoff; and
+   always sees synchronously created rows and failed sweeps reschedule them via backoff; every
+   `INITIATED` row is DB-enforced to carry its in-flight marker and Arm-2 claim is NULL-safe (L4);
+   reconciliation-derived `FAILED` carries `WAGER_NOT_COMMITTED`/503 for §8.2 case 4 replay; and
    every transition/finish write is guarded by expected `status` plus the row's per-acquisition
    `lease_token` fence (M1, CR-2) — `lease_owner` is diagnostics only, so even a same-replica
    re-claim after lease expiry fences the stale worker.
@@ -1130,10 +1181,10 @@ escalation/terminal transitions).
 
 | Slice | Delivers (this design's sections) |
 | --- | --- |
-| WI-SE-006 scaffold | §3 packages/rules, §5 `slot_engine` DB + Flyway `V1` (status-checked `next_retry_at`, deterministic due-scan/stale-`INITIATED` indexes, `lease_token` fencing column + lease CHECK), runtime role, `Clock` bean, ArchUnit Clock/RngPort/filter rules, quality gates |
+| WI-SE-006 scaffold | §3 packages/rules, §5 `slot_engine` DB + Flyway `V1` (status-checked `next_retry_at`, deterministic due-scan/stale-`INITIATED` indexes, `lease_token` fencing column + lease CHECK, `INITIATED` in-flight-marker CHECK, synthetic failure payload columns), runtime role, `Clock` bean, ArchUnit Clock/RngPort/filter rules, quality gates |
 | WI-SE-007 math | §11 artifacts (incl. paytable `scope`, WILD/SCATTER validation), loader/validator (both `check` + startup, including gate 6 worst-case overflow + negative fixtures), kernel with WILD substitution/SCATTER payout, `RngPort`, golden spins incl. WILD/SCATTER fixtures, `./gradlew verifySlotMath` |
 | WI-SE-008 rounds+auth | §6 routes (incl. POST `404 GAME_NOT_FOUND` catalog check), §7 JWKS auth, §5 schema indexes, §8.2 decision table + creation race handling |
-| WI-SE-009 saga+sweeper | §7 Service-JWT minter + startup validation, §9 three resilience clients + error mapping (verified-RFC-7807-only `FAILED`), §8.3/8.4 saga + guarded sync finish writes, §10 sweeper (stale-`INITIATED` recovery, `lease_token`-guarded TX-B, per-claim fencing token, `created_at` escalation) + deterministic crash-after-`INITIATED`, sync-vs-sweeper race, and same-replica re-claim stale-fence tests |
+| WI-SE-009 saga+sweeper | §7 Service-JWT minter + startup validation, §9 three resilience clients + error mapping (sticky `possiblyCommitted` retry chain; every-attempt-verified-only `FAILED`), §8.3/8.4 saga + pre-send/retry `INITIATED` lease check + guarded sync finish writes, §10 sweeper (stale-`INITIATED` recovery with confirmation window, `lease_token`-guarded TX-B, per-claim fencing token, `created_at` escalation, synthetic `WAGER_NOT_COMMITTED`/503 replay payload) + deterministic tests for crash-after-`INITIATED` pre/post-WAGER and confirmation 404, lookup-404 FAILED same-key replay, resumed stale-handler no-send/no-debit, sticky-ambiguity retry chain (timeout-after-commit then verified 429/503/connect-refused → `WAGER_UNKNOWN` reconciled via lookup), sync-vs-sweeper race, and same-replica re-claim stale-fence |
 
 Dependencies not resolved by this document: WI-SE-003 wire contract (see T-1/T-3/T-8),
 WI-SE-005 ceremony artifacts (REQ-MT-004), Slice 0 implementation of ADR-006 incl. the read-only
@@ -1141,17 +1192,44 @@ lookup addendum (WI-SE-001) for live integration tests.
 
 ## 17. Open Tensions, Assumptions & Review Gates
 
-**Resolved in this revision (2026-12-17 review fixes — H1–H3, M1–M3, L1–L3, CR-1, CR-2 — no longer open findings):**
+**Resolved in this revision (2026-12-17 review fixes — H1–H3, M1–M3, L1–L3, CR-1, CR-2, plus
+iteration-2 follow-ups — no longer open findings):**
 
 - **H1 Stale-`INITIATED` crash recovery:** TX1 now writes an in-flight marker (`lease_owner =
   :handlerId`, `lease_token = :syncToken`, `locked_until = :now + :syncWagerGrace`); the sweeper
   claims abandoned `INITIATED` rows after the grace expires and resolves them via the read-only
-  lookup (`200` → single-commit RNG with amount/game cross-check; `404` → `FAILED`; transient →
-  `WAGER_UNKNOWN` with backoff). See ADR-SL-02, §8.3, §10, §5.
+  lookup (`200` → single-commit RNG with amount/game cross-check; `404` → guarded `WAGER_UNKNOWN`
+  with `:wagerConfirmationWindow` due time, then confirmation `404` at/after the window →
+  `FAILED` with synthetic `WAGER_NOT_COMMITTED`/503; transient → `WAGER_UNKNOWN` with backoff).
+  See ADR-SL-02, §8.3, §10, §5.
+- **H1 residual — stale-`INITIATED` sender fencing & confirmation:** the sync handler now checks
+  `status='INITIATED' AND lease_token=:syncToken AND locked_until > :now` immediately before
+  every `WAGER` send and before each retry attempt, aborting without sending and stopping retries
+  if the lease was reclaimed/revoked; stale-`INITIATED` lookup `404` never transitions straight to
+  `FAILED` and requires a confirmation `404` after `:wagerConfirmationWindow` (sender provably
+  fenced/live impossible). Deterministic test covers a resumed handler after grace expiry sending
+  no `WAGER`/debit. See §5, ADR-SL-02, §8.3, §9.1, §10, §14.
 - **H2 `WAGER` error mapping:** only a verified casino RFC 7807 pre-commit rejection (recognized
   `errorCode`; required for `503`/`429`) or connect-refused/circuit-open-before-send maps to
   `FAILED`; retries-exhausted `502`/`504` and unverified proxy `503`/`429` map to `WAGER_UNKNOWN`
   and reconcile read-only. See §4, §9.1, ADR-SL-06, §14.
+- **H2 residual — sticky `possiblyCommitted` across the `wallet-wager` retry chain:** any attempt
+  whose outcome is ambiguous (timeout, reset, `502`/`504`, unverified `503`/`429`/body, sent
+  attempt without recognized pre-commit `errorCode`) sets a sticky flag never cleared by later
+  attempts; at exhaustion a set flag forces `WAGER_UNKNOWN` even if the final attempt was verified
+  `429`/`503` or connect-refused, and `FAILED` is allowed only when every attempt was verified
+  pre-commit or provably never sent. Deterministic test: attempt 1 timeout after commit, attempt 2
+  verified `429`/`503`/connect-refused → `WAGER_UNKNOWN`, reconciled via lookup, never `FAILED`.
+  See §4, §9.1, ADR-SL-06, ADR-SL-07, §14.
+- **Reconciliation-derived `FAILED` replay payload:** lookup `404` (including confirmation path)
+  now stores synthetic `failure_code='WAGER_NOT_COMMITTED'`, `failure_http_status=503` in the
+  guarded SQL update; §8.2 case 4 defines same-key replay as the fixed RFC 7807
+  `503 SERVICE_UNAVAILABLE` outcome with zero re-execution/debit, and a replay test is required.
+  See §5, §8.2, §9.1, §10, §16.
+- **L4 `INITIATED` in-flight marker DB backstop & NULL-safe Arm-2 claim:** §5 DDL adds
+  `CHECK (status <> 'INITIATED' OR (locked_until IS NOT NULL AND lease_owner IS NOT NULL AND
+  lease_token IS NOT NULL))`; §10 Arm-2 claim uses `(locked_until IS NULL OR locked_until <= :now)`
+  as defense-in-depth. See §5, §10.
 - **H3 `next_retry_at` initialization:** atomically set on every entry into
   `WAGER_UNKNOWN`/`PAYOUT_PENDING`, included in the single-commit update and WAGER_UNKNOWN
   transitions, and status-checked `NOT NULL`/`NULL` (claim predicate also tolerates `NULL` for
@@ -1247,7 +1325,8 @@ slot-engine relies on it and adds no compensating control.
 **Review gates:** Security Reviewer + Principal Developer zero-Critical/High review of this
 document (brief for #107) → WI-SE-003 locks T-1/T-3/T-8 in `openapi.yaml` → build slices (§16)
 remain gated on #103. Known self-check result: every REQ-SL-001…005 and REQ-MT-001…003 invariant
-in §2.1 is addressed; the 2026-12-17 review findings H1–H3, M1–M3, and L1–L3 are resolved above,
-and the remaining T-1…T-10 tensions are the author's currently open (non-critical/non-high) items
-between ADR-006 + REQ-SL-002 + lifecycle/math specs and this design — this list is not claimed to
-be exhaustive beyond what has been reviewed.
+in §2.1 is addressed; the 2026-12-17 review findings and iteration-2 follow-ups (H1–H3, H1/H2
+residuals, M1–M3, L1–L3, CR-1/CR-2, reconciliation `FAILED` replay payload, `INITIATED` marker DB
+backstop) are resolved above, and the remaining T-1…T-10 tensions are the author's currently open
+(non-critical/non-high) items between ADR-006 + REQ-SL-002 + lifecycle/math specs and this design
+— this list is not claimed to be exhaustive beyond what has been reviewed.
