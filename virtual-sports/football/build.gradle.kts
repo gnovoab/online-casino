@@ -92,6 +92,14 @@ subprojects {
         add("testImplementation", catalog.archunit)
         add("testImplementation", catalog.wiremock.standalone)
         add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
+
+        // kafka-clients pulls lz4-java and snappy-java transitively at versions flagged by the
+        // Trivy HIGH scan (CVE-2026-106451, CVE-2026-108106, CVE-2026-93451). Constrain both
+        // modules to patched releases for every football module's runtime classpath.
+        constraints {
+            add("implementation", catalog.lz4.java)
+            add("implementation", catalog.snappy.java)
+        }
     }
 
     tasks.withType<JavaCompile>().configureEach {

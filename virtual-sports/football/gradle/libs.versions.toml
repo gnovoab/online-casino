@@ -12,6 +12,8 @@ resilience4j = "2.3.0"
 archunit = "1.5.1"
 wiremock = "3.12.0"
 testcontainers = "1.20.6"
+lz4 = "1.11.4"
+snappy = "1.1.10.9"
 
 [libraries]
 springdoc-openapi-starter-webmvc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc-ui", version.ref = "springdoc" }
@@ -24,6 +26,8 @@ wiremock-standalone = { module = "org.wiremock:wiremock-standalone", version.ref
 testcontainers-postgresql = { module = "org.testcontainers:postgresql", version.ref = "testcontainers" }
 testcontainers-kafka = { module = "org.testcontainers:kafka", version.ref = "testcontainers" }
 testcontainers-junit-jupiter = { module = "org.testcontainers:junit-jupiter", version.ref = "testcontainers" }
+lz4-java = { module = "at.yawk.lz4:lz4-java", version.ref = "lz4" }
+snappy-java = { module = "org.xerial.snappy:snappy-java", version.ref = "snappy" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "springBoot" }
