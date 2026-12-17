@@ -207,7 +207,7 @@ public final class JwksDocument {
     private @Nullable String e;
 
     private boolean usable() {
-      if (kty == null || kid == null || n == null || e == null) {
+      if (kty == null) {
         throw new IllegalArgumentException("JWKS key entry is missing required fields");
       }
       if (!"RSA".equals(kty)) {
@@ -216,7 +216,13 @@ public final class JwksDocument {
       if (use != null && !"sig".equals(use)) {
         return false;
       }
-      return alg == null || "RS256".equals(alg);
+      if (alg != null && !"RS256".equals(alg)) {
+        return false;
+      }
+      if (kid == null || n == null || e == null) {
+        throw new IllegalArgumentException("JWKS key entry is missing required fields");
+      }
+      return true;
     }
   }
 }

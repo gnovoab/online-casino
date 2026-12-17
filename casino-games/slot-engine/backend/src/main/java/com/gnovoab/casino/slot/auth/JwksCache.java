@@ -29,6 +29,7 @@ public final class JwksCache {
 
   private volatile @Nullable Snapshot snapshot;
   private @Nullable Instant lastFetchAt;
+  private boolean lastRefreshSucceeded;
 
   public JwksCache(
       JwksFetcher fetcher,
@@ -88,6 +89,10 @@ public final class JwksCache {
 
   private JwksKeyLookup unknownKidLookupLocked(Snapshot current, String kid, Instant now) {
     if (lastFetchAt != null && now.isBefore(lastFetchAt.plus(unknownKidCooldown))) {
+      if (!lastRefreshSucceeded) {
+        metrics.recordJwksOutcome(UNAVAILABLE);
+        return new JwksKeyLookup.Unavailable();
+      }
       metrics.recordJwksOutcome(UNKNOWN_KID);
       return new JwksKeyLookup.Unknown();
     }
@@ -105,6 +110,12 @@ public final class JwksCache {
 
   private JwksKeyLookup dueRefreshLookupLocked(
       @Nullable Snapshot current, String kid, Instant now) {
+    if (lastFetchAt != null
+        && !lastRefreshSucceeded
+        && now.isBefore(lastFetchAt.plus(unknownKidCooldown))) {
+      metrics.recordJwksOutcome(UNAVAILABLE);
+      return new JwksKeyLookup.Unavailable();
+    }
     Snapshot refreshed = refreshLocked(current, now);
     if (refreshed == null) {
       return new JwksKeyLookup.Unavailable();
@@ -128,6 +139,7 @@ public final class JwksCache {
       Duration ttl = ttl(found.maxAgeSeconds());
       Snapshot updated = new Snapshot(Map.copyOf(found.keys()), found.etag(), now.plus(ttl));
       snapshot = updated;
+      lastRefreshSucceeded = true;
       metrics.recordJwksOutcome(REFRESH);
       return updated;
     }
@@ -136,9 +148,11 @@ public final class JwksCache {
       String etag = notModified.etag() != null ? notModified.etag() : current.etag;
       Snapshot updated = new Snapshot(current.keys, etag, now.plus(ttl));
       snapshot = updated;
+      lastRefreshSucceeded = true;
       metrics.recordJwksOutcome(REFRESH);
       return updated;
     }
+    lastRefreshSucceeded = false;
     metrics.recordJwksOutcome(UNAVAILABLE);
     return null;
   }

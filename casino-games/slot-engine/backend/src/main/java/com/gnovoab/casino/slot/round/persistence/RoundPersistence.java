@@ -5,6 +5,7 @@ import com.gnovoab.casino.slot.round.RoundStatus;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -53,7 +54,7 @@ public final class RoundPersistence {
       UUID leaseToken) {
     for (int attempt = 0; attempt < MAX_CREATION_ATTEMPTS; attempt++) {
       try {
-        RoundCreationDecision decision =
+        return Objects.requireNonNull(
             transactionTemplate.execute(status ->
                 createOrLookupInTransaction(
                     playerId,
@@ -65,10 +66,8 @@ public final class RoundPersistence {
                     now,
                     lockedUntil,
                     leaseOwner,
-                    leaseToken));
-        if (decision != null) {
-          return decision;
-        }
+                    leaseToken)),
+            "Round creation transaction returned no decision");
       } catch (DataIntegrityViolationException ex) {
         // Concurrent creator won the idempotency or active-round unique index; re-run the decision.
       }

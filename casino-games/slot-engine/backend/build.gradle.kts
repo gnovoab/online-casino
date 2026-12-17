@@ -109,13 +109,17 @@ tasks.jacocoTestReport {
 
 // Single source of truth for the packages the coverage gate measures. Both the verification
 // rule and verifyJacocoScope read this list, so they cannot drift apart.
-// Gating is intentionally limited to feature/logic packages (math, shared, web), mirroring the
-// casino/backend convention of gating domain packages rather than Spring config wiring classes
-// (SecurityConfig/FlywayConfig/etc.), which are exercised by integration tests. verifyJacocoScope
-// and the pitest threshold keep both gates non-vacuous.
+// Gating is intentionally limited to feature/logic packages (auth, math, round, shared,
+// walletclient, web), mirroring the casino/backend convention of gating domain packages rather
+// than Spring config wiring classes (SecurityConfig/FlywayConfig/AuthConfig/RoundConfig/etc.),
+// which are exercised by integration tests. verifyJacocoScope and the pitest threshold keep both
+// gates non-vacuous.
 val gatedPackageIncludes = listOf(
+    "com.gnovoab.casino.slot.auth*",
     "com.gnovoab.casino.slot.math*",
+    "com.gnovoab.casino.slot.round*",
     "com.gnovoab.casino.slot.shared*",
+    "com.gnovoab.casino.slot.walletclient*",
     "com.gnovoab.casino.slot.web*"
 )
 
@@ -194,8 +198,11 @@ pitest {
     // Same intentional scope as gatedPackageIncludes: feature/logic packages only, not config wiring.
     targetClasses.set(
         listOf(
+            "com.gnovoab.casino.slot.auth.*",
             "com.gnovoab.casino.slot.math.*",
+            "com.gnovoab.casino.slot.round.*",
             "com.gnovoab.casino.slot.shared.*",
+            "com.gnovoab.casino.slot.walletclient.*",
             "com.gnovoab.casino.slot.web.*"
         )
     )

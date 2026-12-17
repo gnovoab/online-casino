@@ -115,18 +115,34 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 | `SLOT_LOCK_TIMEOUT_MS` | PostgreSQL session `lock_timeout` | `5000` |
 | `SLOT_MATH_MAX_WAGER_MINOR_UNITS` | Effective per-service max wager ceiling (minor units, `<= 1,000,000` global; keep in sync with casino, TENSION T-6) | `1000000` |
 | `SLOT_MATH_MAX_PAYOUT_MINOR_UNITS` | Effective per-service max payout ceiling (minor units, `<= 100,000,000` global; keep in sync with casino, TENSION T-6) | `100000000` |
+| `SLOT_AUTH_ISSUER` | Pinned player JWT `iss` (exact match) | `https://casino.gnovoab.com` |
+| `SLOT_AUTH_AUDIENCE` | Player JWT `aud` (single string, exact match) | `casino-api` |
+| `SLOT_JWKS_URL` | `casino` JWKS endpoint consumed by the verifier | `http://localhost:8080/.well-known/jwks.json` |
+| `SLOT_JWKS_CONNECT_TIMEOUT_MS` | JWKS HTTP connect timeout | `1000` |
+| `SLOT_JWKS_READ_TIMEOUT_MS` | JWKS HTTP request/read timeout | `2000` |
+| `SLOT_JWKS_MAX_AGE_SECONDS` | Fallback JWKS cache TTL when `Cache-Control` has no `max-age` | `300` |
+| `SLOT_JWKS_UNKNOWN_KID_COOLDOWN_SECONDS` | Minimum interval between bounded unknown-`kid`/failed-cache refreshes | `30` |
+| `SLOT_AUTH_MAX_TOKEN_LENGTH` | Maximum accepted raw Bearer token length | `8192` |
+| `SLOT_JWKS_STARTUP_PREFETCH` | Best-effort JWKS warmup at startup | `true` |
+| `SLOT_SYNC_WAGER_GRACE_SECONDS` | `INITIATED` in-flight lease/grace before stale sweeper recovery | `120` |
+| `SLOT_SYNC_PAYOUT_GRACE_SECONDS` | Creator lease grace written on `PAYOUT_PENDING` | `60` |
+| `SLOT_INITIAL_WAGER_BACKOFF_SECONDS` | Initial retry/backoff due time for unresolved rounds | `30` |
+| `SLOT_POLL_RETRY_AFTER_SECONDS` | `Retry-After` value for `202`/`ROUND_IN_PROGRESS` polling | `2` |
+| `SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE` | Per-verified-player `POST /rounds` fixed-window limit | `120` |
 
 ## Architecture at a Glance
 
 Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 
-| Package | Scaffold contents |
+| Package | Contents |
 | --- | --- |
 | `math` | `RngPort`, production `SecureRandomRngAdapter`; `math.kernel` pure exact-integer evaluator & immutable records; `math.config` strict loaders, canonical `mathHash`, fail-fast validator gates 1–8, catalogs and verification report I/O |
-| `config` | `Clock` bean (UTC), security baseline, OpenAPI 3.1 config, Flyway runner, math/observability beans |
-| `shared` | `CorrelationIdFilter` (strict `X-Correlation-Id`, silent UUID fallback, MDC + echo), `SensitiveHeaderObservationFilter` |
-| `web` | Dev-only `/v1/slots/info` temporary scaffold probe; actuator health/metrics |
-| `round`, `walletclient`, `auth` | Skeleton package-info modules for WI-SE-008/WI-SE-009 (no dead production code) |
+| `auth` | Stateless RS256 player JWT verification (`PlayerJwtVerifier`), strict JWKS parser (`JwksDocument`), conditional ETag/max-age in-memory `JwksCache` with bounded unknown-`kid` refresh, `HttpJwksFetcher`, and `PlayerJwtAuthenticationFilter` (`ROLE_PLAYER`, 401/503 fail-closed) |
+| `round` | `RoundService` (config, create/replay/read, lookup-before-conflict decision table, synchronous saga), strict `SpinRequestParser`, canonical request hash, per-player `PlayerRateLimiter`, response mapping/`StepJsonCodec`; `round.persistence` exclusive `game_rounds` owner (`RoundPersistence` guarded SQL + `GameRoundEntity`/`GameRoundRepository`) |
+| `walletclient` | `WalletPort` typed outcomes (`wager`/`payout`) and fail-closed Slice 1 `UnconfiguredWalletPort` placeholder; the real per-service Service-JWT HTTP client, resilience policies, and `lookupWager` land in WI-SE-009 (#114) |
+| `config` | `Clock` bean (UTC), security/JWK/round/rate-limit properties and beans, OpenAPI 3.1 config, Flyway runner, math/observability beans |
+| `shared` | `CorrelationIdFilter` (strict `X-Correlation-Id`, silent UUID fallback, MDC + echo), `SensitiveHeaderObservationFilter`, `ApiErrorCode`/`ApiException` RFC 7807 model, bounded `SlotMetrics`, `TracePropagation` |
+| `web` | Public REQ-SL-001 `SlotApiController` routes, `web.error.ApiExceptionHandler` (`application/problem+json`, retry/rate-limit headers), dev-only `/v1/slots/info` probe; actuator health/metrics |
 
 ### Architectural Invariants (Enforced by `ArchitectureRulesTest`)
 
@@ -138,25 +154,36 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 3. **Math kernel purity:** `math.kernel` must not depend on Spring, JPA, servlet, or Jackson types; `math.config` may use Jackson but not Spring/JPA/servlet.
 4. **Filter hygiene:** servlet filters are constructed in `SecurityConfig`, never annotated
    `@Component`/`@Service`, and never call raw `getRequestURI()`.
-5. **Web layering:** `web` must not depend on repositories, persistence, or sweepers.
-6. **Non-vacuous rules:** every rule scope is asserted non-empty and each Clock/randomness/filter
-   rule has a negative fixture proving it fails on a real violation.
+5. **Web layering:** `web` must not depend on repositories, persistence, sweepers, wallet clients,
+   JPA, JDBC, or transaction APIs.
+6. **Round/auth/walletclient layering:** `round` must not call HTTP clients directly (wallet calls
+   go through `WalletPort`, and no DB transaction spans a remote call); `auth` stays independent of
+   `round`/`walletclient`/JPA; `walletclient` stays independent of `round`/`auth`/`web`/JPA.
+7. **Non-vacuous rules:** every rule scope is asserted non-empty and each Clock/randomness/filter
+   and web/round layering rule has a negative fixture proving it fails on a real violation.
 
 ## Profiles, Endpoints & Configuration
 
-| Endpoint | `dev` profile | Default (prod) |
+| Endpoint | Auth | Response contract (`dev` and prod) |
 | --- | --- | --- |
-| `GET /actuator/health` | `200 UP` (with details) | `200 UP` (no details) |
-| `GET /actuator/health/liveness` | `200 UP` | `200 UP` |
-| `GET /actuator/health/readiness` | `200 UP` | `200 UP` |
-| `GET /v1/slots/info` | `200` service identity (temporary scaffold probe) | `401` (probe not loaded; outside §6 contract) |
-| `GET /v3/api-docs` | `200` OpenAPI 3.1 JSON | `403` (disabled) |
-| `GET /v3/api-docs.yaml` | `200` OpenAPI 3.1 YAML | `403` (disabled) |
-| `GET /swagger-ui/index.html` | `200` Swagger UI | `403` (disabled) |
-| `GET /actuator/prometheus` | `200` Prometheus metrics | Not exposed (`401` unauthenticated) |
+| `GET /v1/slots/{gameId}/config` | Player RS256 JWT | `200` active config JSON (`Cache-Control: private, max-age=60`); `400 VALIDATION_ERROR`; `404 GAME_NOT_FOUND`; `401 UNAUTHORIZED`; `503 SERVICE_UNAVAILABLE` (JWKS unavailable, fail closed) |
+| `POST /v1/slots/{gameId}/rounds` | Player RS256 JWT + `Idempotency-Key` | `200` `SETTLED`/`PAYOUT_PENDING`/`RECONCILIATION_REQUIRED` or verbatim replay; `202` `WAGER_UNKNOWN`; `400 VALIDATION_ERROR`; `401`; `403 SELF_EXCLUDED`; `404 GAME_NOT_FOUND`; `409 IDEMPOTENCY_KEY_CONFLICT`/`ROUND_IN_PROGRESS`/`ACTIVE_ROUND_IN_PROGRESS`; `422 INSUFFICIENT_FUNDS`; `429 RATE_LIMIT_EXCEEDED` (+ `Retry-After`, `RateLimit-*`); `503 WAGER_NOT_COMMITTED`/`SERVICE_UNAVAILABLE` |
+| `GET /v1/slots/{gameId}/rounds/latest` | Player RS256 JWT | `200` most recent round (any status); `204` when none; `404 GAME_NOT_FOUND`; `401`; `503` |
+| `GET /v1/slots/{gameId}/rounds/{roundId}` | Player RS256 JWT | `200` ownership-scoped round; `400` invalid UUID; `404 ROUND_NOT_FOUND` (non-owned/missing/wrong game); `401`; `503` |
+| `GET /v1/slots/info` | dev: none; prod: JWT required | `200` service identity in `dev` (temporary scaffold probe); `401` in prod (probe not loaded; outside §6 contract) |
+| `GET /actuator/health` | none | `200 UP` (`dev`: with details; prod: no details) |
+| `GET /actuator/health/liveness` | none | `200 UP` |
+| `GET /actuator/health/readiness` | none | `200 UP` |
+| `GET /v3/api-docs`, `/v3/api-docs.yaml`, `/swagger-ui/index.html` | dev: none; prod: blocked | `200` in `dev`; `403` in prod (disabled) |
+| `GET /actuator/prometheus` | dev: none; prod: not exposed | `200` Prometheus metrics in `dev`; `401` unauthenticated outside `dev` |
+
+All `/v1/slots/**` responses echo validated `X-Correlation-Id`; errors are RFC 7807
+`application/problem+json` with `errorCode`, `Cache-Control: no-store`, and no tokens/PII.
 
 - `src/main/resources/application.yml` — base config (`ddl-auto: validate`, `open-in-view: false`,
-  ECS structured JSON logging, OpenTelemetry tracing, graceful shutdown, health-only actuator).
+  ECS structured JSON logging, OpenTelemetry tracing, graceful shutdown, health-only actuator,
+  `slot.auth` issuer/audience/JWKS/cache bounds, `slot.rounds` lease/grace/retry timings, and
+  `slot.rate-limit.post-rounds-per-minute`).
 - `src/main/resources/application-dev.yml` — enables Swagger UI, `/v3/api-docs` (OpenAPI 3.1),
   Prometheus, health details, console trace/span logging, and local DB role credentials.
 - `src/main/resources/db/migration/V1__create_game_rounds.sql` — Flyway baseline for `game_rounds`
@@ -193,13 +220,29 @@ This runs:
      constraints, unique/partial-index behavior, and check-constraint rejection.
    - `DatabaseIsolationIntegrationTest` — current database/user, DML-only grants, no DDL/Flyway
      history access, and no access to a decoy `casino` database/table.
-   - `ArchitectureRulesTest` — Clock, RngPort/randomness, math purity, filter, and controller rules
-     with non-vacuous scope assertions and negative fixtures.
-   - Unit tests for `CorrelationIdFilter`, `SensitiveHeaderObservationFilter`,
-     `SecureRandomRngAdapter`, and `ServiceInfoController`.
-5. **JaCoCo** — 85% line / 80% branch on gated feature/logic packages (`slot.math*`,
-   `slot.shared*`, `slot.web*`) with `verifyJacocoScope` failing if any include matches no measured
-   lines. Spring config wiring classes (`config`: `SecurityConfig`, `FlywayConfig`, etc.) are
+   - `SlotApiIntegrationTest` — MockMvc + Testcontainers PostgreSQL + local JWKS server covering
+     AC-RND-3..11 and CONC-RND-1..3: config/unknown-game 404, pre-persistence validation, full
+     idempotency matrix (settled/pending/reconciliation replay, hash mismatch, `FAILED` mappings
+     including synthetic `WAGER_NOT_COMMITTED`, in-flight `ROUND_IN_PROGRESS` with
+     `roundId`/`roundStatus`/`Retry-After`, active-round conflict, terminal/reconciliation release),
+     ownership-scoped round reads/204 latest, 401 auth failures and bounded unknown-`kid` refresh,
+     120/min rate limit with headers, Cache-Control/correlation/no-PII logs/bounded metrics,
+     persistence guards/entity mapping, and latch-synchronized concurrency scenarios.
+   - `AuthJwksOutageIntegrationTest` — fail-closed `503 SERVICE_UNAVAILABLE` on unreachable JWKS
+     with zero DB/wallet side effects; missing/malformed tokens still `401`; correlation fallback.
+   - `ArchitectureRulesTest` — Clock, RngPort/randomness, math purity, filter, auth/round/walletclient
+     layering, and controller-purity rules with non-vacuous scope assertions and negative fixtures.
+   - Unit tests for auth (`HttpJwksFetcher`, `JwksCache`, `JwksDocument`,
+     `JwksPlayerJwtVerifier`, `PlayerJwtAuthenticationFilter`), round
+     (`RoundService`, `SpinRequestParser`, `PlayerRateLimiter`, `RoundResponseMapper`,
+     `StepJsonCodec`, `CanonicalRequestHash`, `RoundPersistence`), web (`SlotApiController`, `ApiExceptionHandler`),
+     shared (`CorrelationIdFilter`, `SensitiveHeaderObservationFilter`, `SlotMetrics`,
+     `MicrometerTracePropagation`, `ApiException`), walletclient, `SecureRandomRngAdapter`, and
+     `ServiceInfoController`.
+5. **JaCoCo** — 85% line / 80% branch on gated feature/logic packages (`slot.auth*`, `slot.math*`,
+   `slot.round*` incl. `round.persistence`, `slot.shared*`, `slot.walletclient*`, `slot.web*`) with
+   `verifyJacocoScope` failing if any include matches no measured lines. Spring config wiring
+   classes (`config`: `SecurityConfig`, `AuthConfig`, `RoundConfig`, `FlywayConfig`, etc.) are
    exercised by integration tests but intentionally excluded from coverage/mutation gating,
    mirroring the `casino/backend` domain-package gate convention.
 
@@ -209,8 +252,9 @@ Mutation testing:
 ./gradlew pitest --no-build-cache
 ```
 
-Targets the same gated production feature/logic classes (`slot.math.*`, `slot.shared.*`,
-`slot.web.*`) with an 80% mutation threshold.
+Targets the same gated production feature/logic classes (`slot.auth.*`, `slot.math.*`,
+`slot.round.*`, `slot.shared.*`, `slot.walletclient.*`, `slot.web.*`) with an 80% mutation
+threshold.
 
 ### Math Certification (`./gradlew verifySlotMath`)
 

@@ -7,6 +7,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,6 +26,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public final class PlayerJwtAuthenticationFilter extends OncePerRequestFilter {
 
   public static final String ROLE_PLAYER = "ROLE_PLAYER";
+  private static final Logger LOG = LoggerFactory.getLogger(PlayerJwtAuthenticationFilter.class);
   private static final String BEARER_PREFIX = "Bearer ";
 
   private final PlayerJwtVerifier verifier;
@@ -46,7 +49,13 @@ public final class PlayerJwtAuthenticationFilter extends OncePerRequestFilter {
       return;
     }
     String token = authorization.substring(BEARER_PREFIX.length());
-    PlayerVerificationResult result = verifier.verify(token);
+    PlayerVerificationResult result;
+    try {
+      result = verifier.verify(token);
+    } catch (RuntimeException ex) {
+      LOG.warn("Player token verification failed unexpectedly: {}", ex.getClass().getName());
+      result = PlayerVerificationResult.Unavailable.INSTANCE;
+    }
     if (result instanceof PlayerVerificationResult.Rejected) {
       writeProblem(response, ApiErrorCode.UNAUTHORIZED);
       return;

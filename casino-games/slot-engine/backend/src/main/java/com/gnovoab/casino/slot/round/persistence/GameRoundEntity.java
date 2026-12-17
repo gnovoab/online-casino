@@ -34,6 +34,7 @@ public class GameRoundEntity {
   @Column(name = "client_idempotency_key", nullable = false, length = 128, updatable = false)
   private String clientIdempotencyKey;
 
+  @JdbcTypeCode(SqlTypes.CHAR)
   @Column(name = "request_hash", nullable = false, columnDefinition = "char(64)", updatable = false)
   private String requestHash;
 
@@ -59,6 +60,7 @@ public class GameRoundEntity {
   @Nullable
   private String mathVersion;
 
+  @JdbcTypeCode(SqlTypes.CHAR)
   @Column(name = "math_hash", columnDefinition = "char(64)")
   @Nullable
   private String mathHash;
