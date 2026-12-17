@@ -411,8 +411,15 @@ export interface components {
              */
             amount: number;
         };
-        /** @enum {string} */
-        TransactionType: "DEPOSIT" | "WITHDRAWAL";
+        /**
+         * @description Wallet ledger transaction type. Additive `REFUND` (`ADR-007`) is a
+         *     positive-amount stake-return credit (voided selection or rejected-wager
+         *     refund), never a winning `PAYOUT`; internal `refundReason` is not
+         *     exposed. `WAGER`/`PAYOUT` history values remain scheduled with Slice
+         *     S0-C per ADR-006.
+         * @enum {string}
+         */
+        TransactionType: "DEPOSIT" | "WITHDRAWAL" | "REFUND";
         WalletTransactionResponse: {
             /** Format: uuid */
             transactionId: string;
@@ -958,6 +965,7 @@ export interface operations {
     listMyTransactions: {
         parameters: {
             query?: {
+                /** @description Optional transaction type filter. Accepts `DEPOSIT`, `WITHDRAWAL`, or `REFUND` (additive ADR-007 stake-return credit type; `?type=REFUND` returns positive-amount refund items with `gameId`/`externalReferenceId` populated and no internal `refundReason`). */
                 type?: components["schemas"]["TransactionType"];
                 /** @description Inclusive start timestamp (ISO-8601 UTC) */
                 from?: string;

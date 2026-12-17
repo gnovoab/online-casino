@@ -1,11 +1,14 @@
 openapi: 3.1.0
 info:
   title: Online Casino — Core Platform API (Phase 1)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Play-money core platform API for `online-casino` covering Player registration,
     authentication, profile, Wallet balance, idempotent deposits/withdrawals,
     and paginated transaction history. No real money or payment rails.
+    Additive `REFUND` transaction-history type (`ADR-007`) is supported as a
+    stake-return credit (`?type=REFUND`); `refundReason` is internal-only and
+    not exposed on player-facing responses.
 
 servers:
   - url: http://localhost:8080
@@ -426,6 +429,7 @@ paths:
         - name: type
           in: query
           required: false
+          description: Optional transaction type filter. Accepts `DEPOSIT`, `WITHDRAWAL`, or `REFUND` (additive ADR-007 stake-return credit type; `?type=REFUND` returns positive-amount refund items with `gameId`/`externalReferenceId` populated and no internal `refundReason`).
           schema:
             $ref: '#/components/schemas/TransactionType'
         - name: from
@@ -800,7 +804,13 @@ components:
 
     TransactionType:
       type: string
-      enum: [DEPOSIT, WITHDRAWAL]
+      enum: [DEPOSIT, WITHDRAWAL, REFUND]
+      description: |
+        Wallet ledger transaction type. Additive `REFUND` (`ADR-007`) is a
+        positive-amount stake-return credit (voided selection or rejected-wager
+        refund), never a winning `PAYOUT`; internal `refundReason` is not
+        exposed. `WAGER`/`PAYOUT` history values remain scheduled with Slice
+        S0-C per ADR-006.
 
     WalletTransactionResponse:
       type: object
