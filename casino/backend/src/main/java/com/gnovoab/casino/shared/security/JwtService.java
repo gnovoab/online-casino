@@ -2,37 +2,60 @@ package com.gnovoab.casino.shared.security;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
+/**
+ * RS256 JWT service with precomputed JWKS for player access-token public key discovery ({@code GET
+ * /.well-known/jwks.json}, ADR-006 D2).
+ *
+ * <p>Startup validates keypair modulus parity and key strength, then computes an immutable {@link
+ * JwksResponse} and deterministic {@link #jwksETag} derived from the RFC 7638 JWK thumbprint of the
+ * active RSA public key. The same {@code kid} is emitted in the JWS header of every issued access
+ * token for seamless key rotation.
+ */
 @Service
 public class JwtService {
 
   private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
   private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
   private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+  private static final String JWK_THUMBPRINT_ALG = "SHA-256";
+  private static final BigInteger MIN_RSA_EXPONENT = BigInteger.valueOf(65537);
+  private static final int MIN_RSA_MODULUS_BITS = 2048;
+  private static final Pattern KEY_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
 
   private final JwtProperties properties;
   private final Clock clock;
   private final ObjectMapper objectMapper = new ObjectMapper();
   private final PrivateKey privateKey;
   private final PublicKey publicKey;
+  private final String kid;
+  private final JwksResponse jwksResponse;
+  private final String jwksETag;
 
   public JwtService(JwtProperties properties, Clock clock) {
     this.properties = properties;
@@ -40,13 +63,22 @@ public class JwtService {
     KeyPair keyPair = loadOrGenerateKeyPair(properties);
     this.privateKey = keyPair.getPrivate();
     this.publicKey = keyPair.getPublic();
+
+    validateKeyPair();
+    this.kid = computeKid();
+    this.jwksResponse = buildJwksResponse();
+    this.jwksETag = "\"" + kid + "\"";
   }
 
+  /**
+   * Issues a short-lived RS256 access token for an authenticated player. The JWS header includes
+   * {@code "kid"} matching the precomputed JWK thumbprint.
+   */
   public String issueAccessToken(UUID playerId, String username) {
     Instant now = clock.instant();
     Instant exp = now.plusSeconds(properties.effectiveAccessTokenTtlSeconds());
 
-    Map<String, Object> header = Map.of("alg", "RS256", "typ", "JWT");
+    Map<String, Object> header = Map.of("alg", "RS256", "typ", "JWT", "kid", kid);
     Map<String, Object> claims = new LinkedHashMap<>();
     claims.put("iss", properties.effectiveIssuer());
     claims.put("aud", properties.effectiveAudience());
@@ -93,8 +125,11 @@ public class JwtService {
       }
 
       Map<String, Object> claims = objectMapper.readValue(URL_DECODER.decode(parts[1]), MAP_TYPE);
-      if (!properties.effectiveIssuer().equals(claims.get("iss"))
-          || !properties.effectiveAudience().equals(claims.get("aud"))) {
+      String expectedIssuer = properties.effectiveIssuer();
+      String expectedAudience = properties.effectiveAudience();
+      String actualIssuer = String.valueOf(claims.get("iss"));
+      String actualAudience = String.valueOf(claims.get("aud"));
+      if (!expectedIssuer.equals(actualIssuer) || !expectedAudience.equals(actualAudience)) {
         return Optional.empty();
       }
 
@@ -102,7 +137,8 @@ public class JwtService {
       if (!(expObj instanceof Number expNum)) {
         return Optional.empty();
       }
-      if (clock.instant().getEpochSecond() >= expNum.longValue()) {
+      long nowEpoch = clock.instant().getEpochSecond();
+      if (nowEpoch >= expNum.longValue()) {
         return Optional.empty();
       }
 
@@ -123,6 +159,71 @@ public class JwtService {
 
   public long refreshTokenTtlDays() {
     return properties.effectiveRefreshTokenTtlDays();
+  }
+
+  /** Returns the precomputed immutable JWKS response for {@code GET /.well-known/jwks.json}. */
+  public JwksResponse getJwksResponse() {
+    return jwksResponse;
+  }
+
+  /** Returns the precomputed ETag value (quoted kid) for conditional requests. */
+  public String getJwksETag() {
+    return jwksETag;
+  }
+
+  /** Returns the active key ID (RFC 7638 thumbprint or configured override). */
+  public String getKid() {
+    return kid;
+  }
+
+  private String computeKid() {
+    String configuredKeyId = properties.keyId();
+    if (configuredKeyId != null && !configuredKeyId.isBlank()) {
+      if (!KEY_ID_PATTERN.matcher(configuredKeyId).matches()) {
+        throw new IllegalStateException(
+            "Configured JWT key id is invalid (expected ^[A-Za-z0-9_-]{1,128}$)");
+      }
+      return configuredKeyId;
+    }
+    if (!(publicKey instanceof RSAPublicKey rsaPublicKey)) {
+      throw new IllegalStateException(
+          "Public key is not an RSAPublicKey; cannot compute RFC 7638 thumbprint");
+    }
+    try {
+      // RFC 7638: JWK Thumbprint = Base64URL(SHA-256(canonical JWK))
+      // Canonical JWK for RSA: {"e":"...","kty":"RSA","n":"..."} with lexicographic key order
+      String n = RsaJwk.encodeBase64UrlUnsigned(rsaPublicKey.getModulus());
+      String e = RsaJwk.encodeBase64UrlUnsigned(rsaPublicKey.getPublicExponent());
+      String canonicalJwk = "{\"e\":\"" + e + "\",\"kty\":\"RSA\",\"n\":\"" + n + "\"}";
+      MessageDigest digest = MessageDigest.getInstance(JWK_THUMBPRINT_ALG);
+      byte[] hash = digest.digest(canonicalJwk.getBytes(StandardCharsets.UTF_8));
+      return URL_ENCODER.encodeToString(hash);
+    } catch (NoSuchAlgorithmException ex) {
+      throw new IllegalStateException("SHA-256 algorithm not available for JWK thumbprint", ex);
+    }
+  }
+
+  private JwksResponse buildJwksResponse() {
+    if (!(publicKey instanceof RSAPublicKey rsaPublicKey)) {
+      throw new IllegalStateException("Public key is not an RSAPublicKey; cannot build JWKS");
+    }
+    return new JwksResponse(List.of(RsaJwk.fromPublicKey(rsaPublicKey, kid)));
+  }
+
+  private void validateKeyPair() {
+    if (!(privateKey instanceof RSAPrivateKey rsaPrivate)
+        || !(publicKey instanceof RSAPublicKey rsaPublic)) {
+      throw new IllegalStateException("Key pair must be RSA keys");
+    }
+    if (!rsaPrivate.getModulus().equals(rsaPublic.getModulus())) {
+      throw new IllegalStateException("Private and public key moduli do not match");
+    }
+    if (rsaPublic.getModulus().bitLength() < MIN_RSA_MODULUS_BITS) {
+      throw new IllegalStateException("RSA modulus must be at least 2048 bits");
+    }
+    if (rsaPublic.getPublicExponent().compareTo(MIN_RSA_EXPONENT) < 0) {
+      throw new IllegalStateException("RSA public exponent must be at least 65537");
+    }
   }
 
   private static KeyPair loadOrGenerateKeyPair(JwtProperties props) {

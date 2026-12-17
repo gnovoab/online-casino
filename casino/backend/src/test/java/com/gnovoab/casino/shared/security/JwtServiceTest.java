@@ -16,7 +16,7 @@ class JwtServiceTest {
   @Test
   @DisplayName("refuses to start without configured RSA keys unless ephemeral keys are allowed")
   void missingKeysRejectedOutsideDev() {
-    JwtProperties props = new JwtProperties(null, null, 0, 0, "", "", false);
+    JwtProperties props = new JwtProperties(null, null, 0, 0, "", "", false, null);
 
     assertThatThrownBy(() -> new JwtService(props, CLOCK))
         .isInstanceOf(IllegalStateException.class)
@@ -26,7 +26,7 @@ class JwtServiceTest {
   @Test
   @DisplayName("issues and verifies an RS256 access token with dev ephemeral keys")
   void ephemeralKeysRoundTrip() {
-    JwtProperties props = new JwtProperties(null, null, 0, 0, null, null, true);
+    JwtProperties props = new JwtProperties(null, null, 0, 0, null, null, true, null);
     JwtService service = new JwtService(props, CLOCK);
     UUID playerId = UUID.randomUUID();
 
@@ -39,7 +39,7 @@ class JwtServiceTest {
   @Test
   @DisplayName("rejects a token signed by a different key pair")
   void tokenFromAnotherInstanceIsRejected() {
-    JwtProperties props = new JwtProperties(null, null, 0, 0, null, null, true);
+    JwtProperties props = new JwtProperties(null, null, 0, 0, null, null, true, null);
     String foreign = new JwtService(props, CLOCK).issueAccessToken(UUID.randomUUID(), "other");
     JwtService verifier = new JwtService(props, CLOCK);
 

@@ -59,7 +59,8 @@ class RouteDenyByDefaultSecurityTest {
           new RouteKey(HttpMethod.POST, "/v1/auth/login"),
           new RouteKey(HttpMethod.POST, "/v1/auth/refresh"),
           new RouteKey(HttpMethod.POST, "/v1/auth/logout"),
-          new RouteKey(HttpMethod.GET, "/v1/lobby/games"));
+          new RouteKey(HttpMethod.GET, "/v1/lobby/games"),
+          new RouteKey(HttpMethod.GET, "/.well-known/jwks.json"));
 
   @Container @ServiceConnection
   static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");

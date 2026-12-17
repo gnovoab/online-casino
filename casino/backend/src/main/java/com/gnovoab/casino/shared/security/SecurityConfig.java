@@ -126,6 +126,8 @@ public class SecurityConfig {
         .authorizeHttpRequests(auth -> {
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
           auth.requestMatchers(HttpMethod.GET, "/v1/lobby/games").permitAll();
+          // ADR-006 §3.1 (D2): public JWKS discovery (GET-only; non-GET fails closed 401/405).
+          auth.requestMatchers(HttpMethod.GET, "/.well-known/jwks.json").permitAll();
           auth.requestMatchers(
                   HttpMethod.POST,
                   "/v1/auth/register",

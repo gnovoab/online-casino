@@ -16,7 +16,7 @@ class RefreshCookieSupportTest {
 
   @BeforeEach
   void setUp() {
-    JwtProperties jwtProperties = new JwtProperties(null, null, 900L, 7L, null, null, true);
+    JwtProperties jwtProperties = new JwtProperties(null, null, 900L, 7L, null, null, true, null);
     cookieSupport = new RefreshCookieSupport(jwtProperties);
   }
 

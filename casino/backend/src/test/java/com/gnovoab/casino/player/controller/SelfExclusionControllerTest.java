@@ -31,7 +31,7 @@ class SelfExclusionControllerTest {
   void setUp() {
     selfExclusionService = mock(SelfExclusionService.class);
     RefreshCookieSupport refreshCookieSupport =
-        new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true));
+        new RefreshCookieSupport(new JwtProperties(null, null, 900L, 7L, null, null, true, null));
     controller = new SelfExclusionController(selfExclusionService, refreshCookieSupport);
   }
 
