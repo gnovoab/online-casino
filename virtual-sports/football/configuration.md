@@ -15,6 +15,11 @@ Both services use `spring.jpa.hibernate.ddl-auto=validate` and HikariCP
 `connection-init-sql: SET lock_timeout = '${FOOTBALL_LOCK_TIMEOUT_MS:5000}ms'`. Local Compose
 exposes PostgreSQL on host port `5433`; tests use Testcontainers PostgreSQL + Kafka.
 
+RFC 7807 problem `type` URIs use `football.errors.problem-type-base-uri`
+(`${FOOTBALL_ERROR_TYPE_BASE_URI:<module default>}`) appended with the lowercased error code:
+Engine defaults to `https://engine.gnovoab.com/errors` and Sportsbook defaults to
+`https://online-casino.gnovoab.com/errors`.
+
 ## Kafka Topics (JSON Schema `schemaVersion = 1`, `BACKWARD_TRANSITIVE`)
 
 | Topic | Key | Partitions (default) | Cleanup / retention | Provisioned by |

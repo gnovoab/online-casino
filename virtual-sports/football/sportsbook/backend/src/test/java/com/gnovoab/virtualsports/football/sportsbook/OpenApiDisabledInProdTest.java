@@ -70,11 +70,19 @@ class OpenApiDisabledInProdTest {
         .perform(get("/v1/matches"))
         .andExpect(status().isUnauthorized())
         .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(
+            jsonPath("$.type").value("https://online-casino.gnovoab.com/errors/unauthorized"))
+        .andExpect(jsonPath("$.title").value("Unauthorized"))
         .andExpect(jsonPath("$.status").value(401))
+        .andExpect(
+            jsonPath("$.detail").value("Missing, invalid, or expired authentication credentials."))
         .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
     mockMvc
         .perform(get("/unmapped-route"))
         .andExpect(status().isUnauthorized())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(
+            jsonPath("$.type").value("https://online-casino.gnovoab.com/errors/unauthorized"))
         .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
   }
 }

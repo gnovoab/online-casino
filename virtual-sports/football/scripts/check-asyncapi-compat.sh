@@ -15,8 +15,13 @@ fi
 npx --yes "@asyncapi/cli@${ASYNCAPI_CLI_VERSION}" validate "$ASYNCAPI_FILE"
 
 BASE_REF="${ASYNCAPI_BASE_REF:-}"
-if [[ -n "$BASE_REF" ]] && git -C "$ROOT" rev-parse --verify "$BASE_REF^{commit}" >/dev/null 2>&1; then
+if [[ -z "$BASE_REF" ]]; then
+  echo "ASYNCAPI_BASE_REF is not set (non-PR run or unset); skipped differential diff."
+elif ! git -C "$ROOT" rev-parse --verify "$BASE_REF^{commit}" >/dev/null 2>&1; then
+  echo "No valid ASYNCAPI_BASE_REF commit (${BASE_REF}); skipped differential diff."
+else
   BASE_FILE="$(mktemp)"
+  trap 'rm -f "$BASE_FILE"' EXIT
   if git -C "$ROOT" show "$BASE_REF:virtual-sports/football/asyncapi.yaml" >"$BASE_FILE" 2>/dev/null; then
     echo "Checking BACKWARD_TRANSITIVE compatibility against $BASE_REF"
     # The CLI exits non-zero when it detects breaking changes.
@@ -24,7 +29,4 @@ if [[ -n "$BASE_REF" ]] && git -C "$ROOT" rev-parse --verify "$BASE_REF^{commit}
   else
     echo "No base asyncapi.yaml at $BASE_REF (first introduction); skipping diff."
   fi
-  rm -f "$BASE_FILE"
-else
-  echo "No valid ASYNCAPI_BASE_REF commit (${BASE_REF:-unset}); skipped differential diff."
 fi

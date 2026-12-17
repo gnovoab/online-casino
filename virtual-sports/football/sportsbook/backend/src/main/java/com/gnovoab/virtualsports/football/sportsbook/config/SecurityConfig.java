@@ -2,13 +2,16 @@ package com.gnovoab.virtualsports.football.sportsbook.config;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.net.URI;
 import java.util.List;
+import java.util.Locale;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.server.PathContainer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -17,9 +20,12 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
+import tools.jackson.databind.json.JsonMapper;
 
 @Configuration
 public class SecurityConfig {
+
+  static final String DEFAULT_PROBLEM_TYPE_BASE_URI = "https://online-casino.gnovoab.com/errors";
 
   private static final List<PathPattern> API_DOCS_PATTERNS =
       List.of(
@@ -31,9 +37,11 @@ public class SecurityConfig {
           PathPatternParser.defaultInstance.parse("/swagger-ui.html"));
 
   @Bean
-  public SecurityFilterChain securityFilterChain(HttpSecurity http, Environment env)
-      throws Exception {
+  public SecurityFilterChain securityFilterChain(
+      HttpSecurity http, Environment env, JsonMapper jsonMapper) throws Exception {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
+    String problemTypeBaseUri =
+        env.getProperty("football.errors.problem-type-base-uri", DEFAULT_PROBLEM_TYPE_BASE_URI);
     return http.csrf(AbstractHttpConfigurer::disable)
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .exceptionHandling(ex ->
@@ -44,6 +52,8 @@ public class SecurityConfig {
               }
               writeProblem(
                   response,
+                  jsonMapper,
+                  problemTypeBaseUri,
                   HttpStatus.UNAUTHORIZED,
                   "Unauthorized",
                   "Missing, invalid, or expired authentication credentials.",
@@ -76,27 +86,20 @@ public class SecurityConfig {
 
   private static void writeProblem(
       HttpServletResponse response,
+      JsonMapper jsonMapper,
+      String problemTypeBaseUri,
       HttpStatus status,
       String title,
       String detail,
       String errorCode)
       throws java.io.IOException {
+    ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+    problem.setTitle(title);
+    problem.setType(URI.create(problemTypeBaseUri + "/" + errorCode.toLowerCase(Locale.ROOT)));
+    problem.setProperty("errorCode", errorCode);
     response.setStatus(status.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-    response
-        .getWriter()
-        .write(
-            "{\"type\":\"https://online-casino.gnovoab.com/errors/"
-                + errorCode.toLowerCase(java.util.Locale.ROOT)
-                + "\",\"title\":\""
-                + title
-                + "\",\"status\":"
-                + status.value()
-                + ",\"detail\":\""
-                + detail
-                + "\",\"errorCode\":\""
-                + errorCode
-                + "\"}");
+    response.getWriter().write(jsonMapper.writeValueAsString(problem));
   }
 
   /**

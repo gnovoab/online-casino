@@ -104,7 +104,7 @@ jobs:
           node-version: "22"
       - name: Validate AsyncAPI and BACKWARD_TRANSITIVE compatibility
         env:
-          ASYNCAPI_BASE_REF: origin/${{ github.base_ref }}
+          ASYNCAPI_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
         run: bash virtual-sports/football/scripts/check-asyncapi-compat.sh
 
   football-security:

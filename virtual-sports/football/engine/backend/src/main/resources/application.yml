@@ -62,6 +62,8 @@ springdoc:
     enabled: false
 
 football:
+  errors:
+    problem-type-base-uri: ${FOOTBALL_ERROR_TYPE_BASE_URI:https://engine.gnovoab.com/errors}
   kafka:
     topics:
       auto-create: ${KAFKA_TOPICS_AUTO_CREATE:false}

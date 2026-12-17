@@ -102,16 +102,22 @@ Configuration. `bootRun` activates `dev` by default.
 2. **Checkstyle** (`config/checkstyle/checkstyle.xml`, 0 warnings allowed).
 3. **Error Prone + NullAway** on main and test sources (`com.gnovoab.virtualsports.football`).
 4. **Tests** (JUnit 5 + AssertJ + Testcontainers PostgreSQL/Kafka + ArchUnit):
-   - `ArchitectureRulesTest` — Engine outbox-only Kafka boundary (`REQ-FB-006`), injected
-     `Clock`/`RngPort` rules (`REQ-FB-028`), operator-agnostic boundary, layering/read-only
-     Snapshot rules; Sportsbook zero-HTTP-in-TX, deterministic `Clock`/no-RNG, feed HTTP
-     boundary, filter hygiene and controller layering. Violation fixtures prove enforcement.
+   - `ArchitectureRulesTest` — Engine outbox-only Kafka boundary (`REQ-FB-006`), zero
+     HTTP/Kafka-in-`@Transactional` (class- and method-level) rule, injected
+     `Clock` (Instant/LocalDate/LocalDateTime/OffsetDateTime/ZonedDateTime) and broadened
+     `RngPort` rules outside `simulation` (`REQ-FB-028`), operator-agnostic boundary,
+     layering/read-only Snapshot rules; Sportsbook zero-HTTP/Kafka-in-`@Transactional`
+     (class- and method-level), deterministic `Clock`/no-RNG, feed HTTP boundary, filter
+     hygiene and controller layering. Violation fixtures prove enforcement.
    - `ObservabilityAndOpenApiTest` (dev) — health/liveness/readiness, OpenAPI JSON/YAML, Swagger
-     UI, Prometheus metrics.
+     UI, Prometheus metrics, and `/actuator/metrics` still `401` (only `health` + `prometheus`
+     exposed in dev).
    - `OpenApiDisabledInProdTest` — docs `403`, metrics `401`/leak-free, minimal health,
-     deny-by-default `401` outside dev.
+     deny-by-default `401` outside dev, RFC 7807 problem `type`/serialized body.
    - `SmokeIntegrationTest` — full context + Flyway `V1` schema + `lock_timeout=5s` proven on
      every pooled Hikari connection.
+   - `FlywaySeparateRolesIntegrationTest` — Flyway DDL role owns migration tables; DML-only
+     runtime role cannot `CREATE TABLE`.
    - `KafkaTopicProvisioningIntegrationTest` — Testcontainers Kafka + expected topic
      partitions/cleanup/retention.
 5. **JaCoCo** — 85% line / 80% branch with non-vacuous `verifyJacocoScope` over scaffold
@@ -119,12 +125,13 @@ Configuration. `bootRun` activates `dev` by default.
    widen the gated package list.
 
 Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%, reports under
-`build/reports/pitest/`). **Skeleton note:** Engine `simulation.*` is non-vacuous; Sportsbook
-business target packages are intentionally empty until `#129`, so `failWhenNoMutations=false`
-is set and must be removed in the first feature slice that adds code to those packages.
-ArchUnit rules whose target packages do not exist yet (controllers, snapshot, feed, quarantine)
-use `allowEmptyShould(true)` with violation-fixture proof and must drop that once real classes
-exist.
+`build/reports/pitest/`). **Skeleton note:** Engine `simulation.*` is non-vacuous and keeps
+`failWhenNoMutations=true`; Sportsbook business target packages are intentionally empty until
+`#129`, so only Sportsbook keeps `failWhenNoMutations=false` and must flip it in the first
+feature slice that adds code to those packages. ArchUnit rules whose target packages do not
+exist yet (controllers, snapshot, feed, quarantine, transactional classes) use
+`allowEmptyShould(true)` with a `#129` note and violation-fixture proof and must drop that once
+real classes exist.
 
 AsyncAPI schema compatibility (`BACKWARD_TRANSITIVE`) runs in
 `football-ci.yml` via `scripts/check-asyncapi-compat.sh`, which validates `asyncapi.yaml` and

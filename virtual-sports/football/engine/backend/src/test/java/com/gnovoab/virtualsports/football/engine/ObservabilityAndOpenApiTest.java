@@ -99,4 +99,10 @@ class ObservabilityAndOpenApiTest {
         .contains("http_server_requests_seconds_count")
         .contains("hikaricp_connections_active");
   }
+
+  @Test
+  @DisplayName("GET /actuator/metrics is not anonymously exposed under dev profile")
+  void actuatorMetricsIsNotPermittedInDev() throws Exception {
+    mockMvc.perform(get("/actuator/metrics")).andExpect(status().isUnauthorized());
+  }
 }

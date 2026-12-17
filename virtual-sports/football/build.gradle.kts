@@ -223,9 +223,9 @@ subprojects {
 
     extensions.configure<PitestPluginExtension> {
         junit5PluginVersion.set("1.2.1")
-        // Business packages are intentionally empty until the #129 feature slices. Keeping the
-        // empty target set explicit with failWhenNoMutations=false lets the gate be wired now;
-        // remove failWhenNoMutations in the first feature slice that adds code to these packages.
+        // Engine simulation.* has real mutation targets. Sportsbook business packages are
+        // intentionally empty until the #129 feature slices, so only Sportsbook keeps
+        // failWhenNoMutations=false as an explicit temporary gate-wiring allowance.
         targetClasses.set(
             listOf(
                 "$basePackage.league.*",
@@ -243,7 +243,7 @@ subprojects {
             ))
         excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
         mutationThreshold.set(80)
-        failWhenNoMutations.set(false)
+        failWhenNoMutations.set(name == "engine")
         outputFormats.set(listOf("HTML", "XML"))
     }
 
