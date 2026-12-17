@@ -134,7 +134,15 @@ subprojects {
 
     val gatedPackageIncludes =
         if (name == "engine") {
-            listOf("$basePackage.config", "$basePackage.simulation")
+            listOf(
+                "$basePackage.config",
+                "$basePackage.league",
+                "$basePackage.match",
+                "$basePackage.odds",
+                "$basePackage.outbox",
+                "$basePackage.snapshot",
+                "$basePackage.simulation",
+            )
         } else {
             listOf("$basePackage.config")
         }

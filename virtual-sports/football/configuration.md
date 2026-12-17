@@ -42,7 +42,27 @@ off by default (`KAFKA_ADMIN_AUTO_CREATE=false`, `KAFKA_TOPICS_AUTO_CREATE=false
 | `engine.snapshot.audience` | `virtual-football-engine-snapshot` | Required single-string `aud` |
 | `engine.snapshot.max-token-ttl-seconds` | `60` (hard cap 300) | Reader Service JWT max `exp - iat` |
 | `engine.snapshot.rate-limit-per-minute` | `120` | Per-reader default rate limit |
-| `engine.snapshot.readers.virtual-football-sportsbook.public-keys` | `${SNAPSHOT_READER_VIRTUAL_FOOTBALL_SPORTSBOOK_PUBLIC_KEYS:}` | Multi-`kid` public key set; no private key on Engine |
+| `engine.snapshot.readers.virtual-football-sportsbook.public-keys` | `${SNAPSHOT_READER_VIRTUAL_FOOTBALL_SPORTSBOOK_PUBLIC_KEYS:}` | JSON object mapping `kid` → PEM SPKI RSA public key (≥2048-bit); no private key on Engine. Startup fails when a reader is enabled with an invalid/missing key |
+
+## Engine Feed Scheduler & Ordered Relay (`Slice 1`)
+
+The single-league scheduler and ordered outbox relay are opt-in so a bare scaffold/test context does
+not create fixtures or publish events; enable both in a running feed deployment
+(`ENGINE_SCHEDULER_ENABLED=true`, `ENGINE_RELAY_ENABLED=true`).
+
+| Property | Default | Purpose |
+| --- | --- | --- |
+| `engine.league.code` / `name` / `season` | `virtual-league-s1` / `Virtual Soccer League — Slice 1` / `2026` | Single active Slice 1 league definition |
+| `engine.scheduler.enabled` | `false` (`ENGINE_SCHEDULER_ENABLED`) | Enables the single-league scheduler |
+| `engine.scheduler.replica-id` | `engine-local` (`ENGINE_REPLICA_ID`) | Writer lease owner id (single-writer fencing) |
+| `engine.scheduler.match-duration-minutes` | `90` | Real-time match duration |
+| `engine.scheduler.fixture-lead-minutes` | `90` | Fixture creation lead before kickoff |
+| `engine.scheduler.lease-ttl-seconds` | `30` | Match writer lease TTL |
+| `engine.scheduler.odds-refresh-seconds` | `30` | Pre-match ODDS refresh cadence |
+| `engine.scheduler.odds-validity-seconds` | `60` | Explicit `validUntil` grace on each ODDS snapshot |
+| `engine.scheduler.claim-batch-size` / `poll-interval-ms` | `10` / `1000` | Scheduler batch and poll cadence |
+| `engine.relay.enabled` | `false` (`ENGINE_RELAY_ENABLED`) | Enables the single-threaded ordered outbox relay |
+| `engine.relay.batch-size` / `ack-timeout-ms` / `poll-interval-ms` | `100` / `10000` / `1000` | Ordered relay batch/ack/poll tuning |
 
 ## Sportsbook Auth and Wallet Client
 
