@@ -1,0 +1,273 @@
+{
+  "schemaVersion": 1,
+  "mathModelId": "classic-3reel",
+  "version": "1.0.0",
+  "mechanicType": "FIXED_PAYLINES",
+  "targetRtpBps": 9600,
+  "provenance": {
+    "referenceUrls": [
+      "http://easy.vegas/games/slots/par-sheets",
+      "Harrigan & Dixon, PAR Sheets, Probabilities, and Slot Machine Play, Journal of Gambling Issues 23 (2009) - academic structural reference only",
+      "https://github.com/search?q=slot+math+rtp+simulator+reelstrips - open-source simulator structural reference search only",
+      "workspace:projects/docu/Math Models/4/ - internal catalog consulted for structural understanding only; no files or text copied"
+    ],
+    "license": "Original clean-room content authored for this repository. Structural references were consulted for general PAR-sheet and probability concepts only; no tables, reel strips, paytables, code, or prose were copied, and no unknown-license or copyleft material was incorporated.",
+    "originality": "All symbol IDs, labels, reel strips, paylines, paytable credits, PAR sheet, and names in classic-3reel v1.0.0 are original clean-room creations. No commercial PAR sheet, legacy catalog JSON, trademarked mechanic name, or branded asset was copied."
+  },
+  "board": {
+    "defaultReelHeights": [
+      3,
+      3,
+      3
+    ]
+  },
+  "symbols": [
+    {
+      "id": "SEVEN",
+      "label": "Seven",
+      "role": "REGULAR"
+    },
+    {
+      "id": "BELL",
+      "label": "Bell",
+      "role": "REGULAR"
+    },
+    {
+      "id": "BAR",
+      "label": "Bar",
+      "role": "REGULAR"
+    },
+    {
+      "id": "MELON",
+      "label": "Melon",
+      "role": "REGULAR"
+    },
+    {
+      "id": "LEMON",
+      "label": "Lemon",
+      "role": "REGULAR"
+    },
+    {
+      "id": "ORANGE",
+      "label": "Orange",
+      "role": "REGULAR"
+    },
+    {
+      "id": "CHERRY",
+      "label": "Cherry",
+      "role": "REGULAR"
+    }
+  ],
+  "evaluation": {
+    "mode": "PAYLINES_LEFT_TO_RIGHT",
+    "costInCredits": 5,
+    "paylines": [
+      {
+        "id": "LINE_1",
+        "rows": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "id": "LINE_2",
+        "rows": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "id": "LINE_3",
+        "rows": [
+          2,
+          2,
+          2
+        ]
+      },
+      {
+        "id": "LINE_4",
+        "rows": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "id": "LINE_5",
+        "rows": [
+          2,
+          1,
+          0
+        ]
+      }
+    ]
+  },
+  "paytable": [
+    {
+      "symbolId": "NOPE",
+      "matchCount": 3,
+      "scope": "PAYLINE",
+      "payInCredits": 400
+    },
+    {
+      "symbolId": "BELL",
+      "matchCount": 3,
+      "scope": "PAYLINE",
+      "payInCredits": 250
+    },
+    {
+      "symbolId": "BAR",
+      "matchCount": 3,
+      "scope": "PAYLINE",
+      "payInCredits": 50
+    },
+    {
+      "symbolId": "MELON",
+      "matchCount": 3,
+      "scope": "PAYLINE",
+      "payInCredits": 30
+    },
+    {
+      "symbolId": "LEMON",
+      "matchCount": 3,
+      "scope": "PAYLINE",
+      "payInCredits": 20
+    },
+    {
+      "symbolId": "CHERRY",
+      "matchCount": 3,
+      "scope": "PAYLINE",
+      "payInCredits": 10
+    },
+    {
+      "symbolId": "CHERRY",
+      "matchCount": 2,
+      "scope": "PAYLINE",
+      "payInCredits": 5
+    },
+    {
+      "symbolId": "ORANGE",
+      "matchCount": 3,
+      "scope": "PAYLINE",
+      "payInCredits": 5
+    }
+  ],
+  "reelSets": [
+    {
+      "reelSetId": "BASE",
+      "mode": "BASE",
+      "reels": [
+        [
+          "MELON",
+          "BAR",
+          "ORANGE",
+          "ORANGE",
+          "CHERRY",
+          "BELL",
+          "ORANGE",
+          "SEVEN",
+          "CHERRY",
+          "ORANGE",
+          "MELON",
+          "CHERRY",
+          "CHERRY",
+          "BAR",
+          "CHERRY",
+          "CHERRY",
+          "CHERRY",
+          "LEMON",
+          "ORANGE",
+          "BAR",
+          "SEVEN",
+          "BELL",
+          "MELON",
+          "LEMON",
+          "MELON",
+          "BELL",
+          "LEMON",
+          "CHERRY",
+          "LEMON",
+          "BAR",
+          "ORANGE",
+          "LEMON"
+        ],
+        [
+          "BAR",
+          "ORANGE",
+          "BAR",
+          "CHERRY",
+          "ORANGE",
+          "LEMON",
+          "SEVEN",
+          "SEVEN",
+          "MELON",
+          "BAR",
+          "LEMON",
+          "BELL",
+          "LEMON",
+          "ORANGE",
+          "BELL",
+          "BELL",
+          "CHERRY",
+          "MELON",
+          "CHERRY",
+          "CHERRY",
+          "MELON",
+          "ORANGE",
+          "CHERRY",
+          "LEMON",
+          "BAR",
+          "MELON",
+          "CHERRY",
+          "ORANGE",
+          "LEMON",
+          "CHERRY",
+          "CHERRY",
+          "ORANGE"
+        ],
+        [
+          "CHERRY",
+          "CHERRY",
+          "SEVEN",
+          "ORANGE",
+          "MELON",
+          "CHERRY",
+          "CHERRY",
+          "MELON",
+          "BELL",
+          "CHERRY",
+          "LEMON",
+          "MELON",
+          "CHERRY",
+          "ORANGE",
+          "ORANGE",
+          "BAR",
+          "ORANGE",
+          "BAR",
+          "LEMON",
+          "SEVEN",
+          "CHERRY",
+          "BELL",
+          "ORANGE",
+          "BELL",
+          "LEMON",
+          "BAR",
+          "LEMON",
+          "LEMON",
+          "CHERRY",
+          "ORANGE",
+          "MELON",
+          "BAR"
+        ]
+      ]
+    }
+  ],
+  "weightedTables": [],
+  "features": [],
+  "maxFeatureSpins": 0,
+  "maxRespins": 0,
+  "maxStepsPerRound": 7,
+  "maxWinCapInCredits": 500
+}

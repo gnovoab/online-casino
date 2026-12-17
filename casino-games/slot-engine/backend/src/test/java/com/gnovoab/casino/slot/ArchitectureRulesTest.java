@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.casino.slot.math.RngPort;
+import com.gnovoab.casino.slot.math.config.ConfigPurityFixture;
+import com.gnovoab.casino.slot.math.kernel.KernelPurityFixture;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -114,7 +116,10 @@ class ArchitectureRulesTest {
   @Test
   @DisplayName("Rule scopes must select real classes so no rule can pass vacuously")
   void ruleScopesMustSelectRealClasses() {
-    for (String pkg : new String[] {"..math..", "..shared..", "..config..", "..web.."}) {
+    for (String pkg :
+        new String[] {
+          "..math..", "..math.kernel..", "..math.config..", "..shared..", "..config..", "..web.."
+        }) {
       assertThat(CLASSES.that(resideInAPackage(pkg))).as("classes in %s", pkg).isNotEmpty();
     }
     assertThat(CLASSES.that(assignableTo(Filter.class))).as("servlet filter classes").isNotEmpty();
@@ -158,21 +163,59 @@ class ArchitectureRulesTest {
         .check(CLASSES);
   }
 
+  private static final ArchRule MATH_KERNEL_PURITY =
+      noClasses()
+          .that()
+          .resideInAPackage("..math.kernel..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              "org.springframework..",
+              "jakarta.persistence..",
+              "jakarta.servlet..",
+              "com.fasterxml.jackson..",
+              "tools.jackson..")
+          .as("math.kernel must stay pure: no Spring, JPA, servlet, or Jackson dependencies")
+          .because("the exact-integer kernel consumes validated records and is framework-free");
+
+  private static final ArchRule MATH_CONFIG_NO_SPRING =
+      noClasses()
+          .that()
+          .resideInAPackage("..math.config..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage("org.springframework..", "jakarta.persistence..", "jakarta.servlet..")
+          .as("math.config may use Jackson but must not depend on Spring, JPA, or servlet types")
+          .because("only config wiring owns framework integration");
+
   @Test
-  @DisplayName("Math package stays free of Spring, JPA, servlet, and Jackson dependencies")
-  void mathPackageStaysPure() {
-    noClasses()
-        .that()
-        .resideInAPackage("..math..")
-        .should()
-        .dependOnClassesThat()
-        .resideInAnyPackage(
-            "org.springframework..",
-            "jakarta.persistence..",
-            "jakarta.servlet..",
-            "com.fasterxml.jackson..",
-            "tools.jackson..")
-        .check(CLASSES);
+  @DisplayName("Math kernel stays free of Spring, JPA, servlet, and Jackson dependencies")
+  void mathKernelStaysPure() {
+    MATH_KERNEL_PURITY.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Kernel purity rule fails on a Jackson-dependent fixture")
+  void kernelPurityRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(KernelPurityFixture.class);
+    assertThatThrownBy(() -> MATH_KERNEL_PURITY.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("math.kernel");
+  }
+
+  @Test
+  @DisplayName("Math config may use Jackson but not Spring, JPA, or servlet types")
+  void mathConfigHasNoSpringDependencies() {
+    MATH_CONFIG_NO_SPRING.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Config purity rule fails on a Spring-dependent fixture")
+  void configPurityRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(ConfigPurityFixture.class);
+    assertThatThrownBy(() -> MATH_CONFIG_NO_SPRING.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("math.config");
   }
 
   @Test

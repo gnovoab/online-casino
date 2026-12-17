@@ -1,0 +1,17 @@
+{
+  "mathModelId": "classic-3reel",
+  "mathVersion": "1.0.0",
+  "mathHash": "16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58",
+  "verificationMode": "EXACT_COMBINATORIAL_AND_DETERMINISTIC_SHARDED_MONTE_CARLO",
+  "seed": 2026121701,
+  "spinCount": 10000000,
+  "shardCount": 8,
+  "exactRtpBps": 9597.47314453125,
+  "observedRtp": 0.5,
+  "stdDev": 22.793709805280574,
+  "hitFreq": 0.2900223,
+  "maxObservedWinCredits": 500,
+  "ci95Low": 0.9555519624590637,
+  "ci95High": 0.9612030375409363,
+  "status": "PASSED"
+}

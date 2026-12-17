@@ -1,4 +1,19 @@
+import java.lang.reflect.InvocationTargetException
+import java.net.URLClassLoader
+import java.nio.file.Path
 import net.ltgt.gradle.errorprone.errorprone
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 
 plugins {
     java
@@ -187,6 +202,102 @@ pitest {
     excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
     mutationThreshold.set(80)
     outputFormats.set(listOf("HTML", "XML"))
+}
+
+// Cacheable deterministic math certification: exact combinatorial proof (when stop space <= 10M)
+// plus sharded 10,000,000-spin Monte Carlo against the production evaluator. Candidate reports are
+// written to build/verification and compared byte-for-byte with the committed reports under
+// src/main/resources/slots/verification so runtime/startup validation reads the certified checksum
+// and an edited immutable pack is never silently re-certified. The full 10M run is intentionally
+// kept out of ./gradlew check. For a brand-new SemVer report, opt in explicitly with
+// -Pslot.math.verify.allowNewReport=true to generate a candidate under build/verification.
+@CacheableTask
+abstract class VerifySlotMathTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val gamesDir: DirectoryProperty
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val mathDir: DirectoryProperty
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val committedVerificationDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val verificationDir: DirectoryProperty
+
+    @get:Classpath
+    abstract val toolClasspath: ConfigurableFileCollection
+
+    @get:Input
+    abstract val seed: Property<Long>
+
+    @get:Input
+    abstract val spinCount: Property<Long>
+
+    @get:Input
+    abstract val shardCount: Property<Int>
+
+    @get:Input
+    abstract val allowNewReport: Property<Boolean>
+
+    @TaskAction
+    fun runVerification() {
+        val urls = toolClasspath.files.map { it.toURI().toURL() }.toTypedArray()
+        URLClassLoader(urls, javaClass.classLoader).use { loader ->
+            val main =
+                loader.loadClass(
+                    "com.gnovoab.casino.slot.math.verify.SlotMathVerificationMain"
+                )
+            val method =
+                main.getMethod(
+                    "run",
+                    Path::class.java,
+                    Path::class.java,
+                    Path::class.java,
+                    Path::class.java,
+                    Long::class.javaPrimitiveType,
+                    Long::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType
+                )
+            try {
+                method.invoke(
+                    null,
+                    gamesDir.get().asFile.toPath(),
+                    mathDir.get().asFile.toPath(),
+                    verificationDir.get().asFile.toPath(),
+                    committedVerificationDir.get().asFile.toPath(),
+                    seed.get(),
+                    spinCount.get(),
+                    shardCount.get(),
+                    allowNewReport.get()
+                )
+            } catch (ex: InvocationTargetException) {
+                throw ex.targetException
+            }
+        }
+    }
+}
+
+tasks.register<VerifySlotMathTask>("verifySlotMath") {
+    group = "verification"
+    description = "Certifies slot Math Packs with exact proof + deterministic sharded Monte Carlo"
+    dependsOn(tasks.testClasses, tasks.processResources)
+    val resourcesDir = layout.projectDirectory.dir("src/main/resources")
+    gamesDir.set(resourcesDir.dir("slots/games"))
+    mathDir.set(resourcesDir.dir("slots/math"))
+    committedVerificationDir.set(resourcesDir.dir("slots/verification"))
+    verificationDir.set(layout.buildDirectory.dir("verification"))
+    toolClasspath.from(sourceSets.test.get().runtimeClasspath)
+    seed.set(2026121701L)
+    spinCount.set(10_000_000L)
+    shardCount.set(8)
+    allowNewReport.set(
+        providers.gradleProperty("slot.math.verify.allowNewReport").map { it.toBoolean() }.orElse(false)
+    )
 }
 
 tasks.named<Jar>("jar") {
