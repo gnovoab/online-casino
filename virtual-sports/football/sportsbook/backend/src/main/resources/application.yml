@@ -85,7 +85,56 @@ football:
       payout-per-minute: ${FOOTBALL_WALLET_PAYOUT_RATE_PER_MINUTE:480}
       refund-per-minute: ${FOOTBALL_WALLET_REFUND_RATE_PER_MINUTE:480}
       lookup-per-minute: ${FOOTBALL_WALLET_LOOKUP_RATE_PER_MINUTE:480}
+    timeouts:
+      connect: ${FOOTBALL_WALLET_CONNECT_TIMEOUT:1s}
+      wager-read: ${FOOTBALL_WALLET_WAGER_READ_TIMEOUT:3s}
+      async-read: ${FOOTBALL_WALLET_ASYNC_READ_TIMEOUT:6s}
+    retry:
+      max-attempts: ${FOOTBALL_WALLET_WAGER_MAX_ATTEMPTS:4}
+      base-backoff: ${FOOTBALL_WALLET_RETRY_BASE_BACKOFF:200ms}
+      max-backoff: ${FOOTBALL_WALLET_RETRY_MAX_BACKOFF:2s}
+    in-flight-grace: ${FOOTBALL_WALLET_IN_FLIGHT_GRACE:60s}
+    finalize-window: ${FOOTBALL_BET_FINALIZE_WINDOW:10m}
+    service-jwt:
+      issuer: virtual-football
+      subject: virtual-football
+      audience: casino-wallet-internal
+      kid: ${FOOTBALL_SERVICE_JWT_KID:virtual-football-2026-01}
+      private-key: ${FOOTBALL_SERVICE_JWT_PRIVATE_KEY:}
+      ttl: ${FOOTBALL_SERVICE_JWT_TTL:60s}
   auth:
     jwks-uri: ${CASINO_JWKS_URI:http://localhost:8080/.well-known/jwks.json}
     issuer: ${CASINO_JWT_ISSUER:https://casino.gnovoab.com}
     audience: casino-api
+    connect-timeout: ${CASINO_JWKS_CONNECT_TIMEOUT:1s}
+    read-timeout: ${CASINO_JWKS_READ_TIMEOUT:2s}
+    jwks-max-age: ${CASINO_JWKS_MAX_AGE:300s}
+    unknown-kid-refresh-interval: ${CASINO_JWKS_UNKNOWN_KID_INTERVAL:30s}
+    max-token-bytes: 4096
+    clock-skew: ${CASINO_JWT_CLOCK_SKEW:0s}
+  settlement:
+    batch-size: ${FOOTBALL_SETTLEMENT_BATCH_SIZE:20}
+    worker-concurrency: ${FOOTBALL_SETTLEMENT_WORKER_CONCURRENCY:4}
+    lease-ttl: ${FOOTBALL_SETTLEMENT_LEASE_TTL:60s}
+    poll-interval-ms: ${FOOTBALL_SETTLEMENT_POLL_INTERVAL_MS:1000}
+    retry-base-backoff: ${FOOTBALL_SETTLEMENT_RETRY_BASE_BACKOFF:5s}
+    retry-max-backoff: ${FOOTBALL_SETTLEMENT_RETRY_MAX_BACKOFF:900s}
+    warn-after: ${FOOTBALL_SETTLEMENT_WARN_AFTER:1h}
+    halt-before: ${FOOTBALL_SETTLEMENT_HALT_BEFORE:20h}
+    reconcile-backoff: ${FOOTBALL_RECONCILE_BACKOFF:30s,1m,2m,5m,15m}
+    reconcile-lease-ttl: ${FOOTBALL_RECONCILE_LEASE_TTL:60s}
+    reconcile-batch-size: ${FOOTBALL_RECONCILE_BATCH_SIZE:20}
+  feed:
+    topic: ${FOOTBALL_FEED_TOPIC:vs.soccer.match-events.v1}
+    dlq-topic: ${FOOTBALL_FEED_DLQ_TOPIC:vs.soccer.sportsbook.dlq.v1}
+    dlq-relay-batch-size: ${FOOTBALL_DLQ_RELAY_BATCH_SIZE:50}
+    dlq-relay-poll-interval-ms: ${FOOTBALL_DLQ_RELAY_POLL_INTERVAL_MS:1000}
+    replay-poll-interval-ms: ${FOOTBALL_REPLAY_POLL_INTERVAL_MS:2000}
+    replay-batch-size: ${FOOTBALL_REPLAY_BATCH_SIZE:10}
+    replay-lease-ttl: ${FOOTBALL_REPLAY_LEASE_TTL:60s}
+    snapshot-base-url: ${ENGINE_SNAPSHOT_BASE_URL:http://localhost:8081}
+    snapshot-enabled: ${ENGINE_SNAPSHOT_CLIENT_ENABLED:false}
+    snapshot-bearer-token: ${ENGINE_SNAPSHOT_READER_TOKEN:}
+  rate-limits:
+    placement-per-minute: ${FOOTBALL_RATE_LIMIT_PLACEMENT_PER_MINUTE:30}
+    reads-per-minute: ${FOOTBALL_RATE_LIMIT_READS_PER_MINUTE:120}

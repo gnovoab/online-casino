@@ -30,10 +30,16 @@ integration tests; on macOS Colima export `DOCKER_HOST` and
 (ECS JSON logs, Swagger/OpenAPI `403`). Use the Gradle `bootRun` task or set **Active profiles**
 to `dev` in the Run Configuration.
 
-Scaffold includes: `Clock` bean, baseline Flyway `V1` schema (`matches`, `market_selections`,
-`selection_results`, `bets`, `settlement_outbox`, `processed_feed_messages`,
-`quarantine_buffer`), Kafka consumer/DLQ producer baseline + DLQ topic provisioning config for
-`vs.soccer.sportsbook.dlq.v1`, deny-by-default stateless security baseline, wallet/auth/rate-cap
-configuration placeholders (ADR-006/ADR-007), health/metrics/OpenAPI logging/tracing baseline,
-and ArchUnit zero-HTTP-in-TX/`Clock`/no-RNG/feed/wallet-boundary/filter rules. No placement,
-settlement, or consumer business handlers yet.
+Slice 1 implementation includes: additive Flyway `V2` read-model display names and replay lease
+columns; player RS256 JWT verification via cached `casino` JWKS + Service JWT minting/HTTP wallet
+clients (separate per-operation pacers/clients below casino budgets); idempotent ordered Kafka
+consumer (`processed_feed_messages`, monotonic sequence fencing, zero HTTP in `poll()`); local read
+model + fail-closed precedence lattice/TTL; per-`seriesId` deterministic poison quarantine,
+`(partition, offset)` ordered buffer, durable DLQ alert relay (`quarantine.dlq` only) and fenced
+`A4` ops replay worker; two-phase single-bet placement (`PENDING_WAGER` → ADR-006 `/wagers` →
+`FOR SHARE` finalize barrier → `OPEN`/`REJECTED_REFUND_PENDING`), client idempotency, honest
+`POST/GET /v1/bets` Player API; `WAGER_UNKNOWN`/stale-`PENDING_WAGER` sweeper reconciled only
+through read-only `GET /ledger-entries`; and the rate-paced `settlement_outbox` dispatcher
+(ADR-006 `/payouts`, ADR-007 `/refunds` with `VOID`/`REJECTED_WAGER`, zero calls for `LOST`,
+1h WARN / <20h halt bounds). Refund end-to-end integration depends on the `casino` ADR-007 refund
+implementation (`#139`).

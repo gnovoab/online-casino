@@ -137,7 +137,18 @@ subprojects {
             // Engine root bootstrap class plus every Engine production package/subpackage.
             listOf("$basePackage", "$basePackage.*")
         } else {
-            listOf("$basePackage.config")
+            listOf(
+                "$basePackage.auth",
+                "$basePackage.bet",
+                "$basePackage.config",
+                "$basePackage.feed",
+                "$basePackage.quarantine",
+                "$basePackage.readmodel",
+                "$basePackage.settlement",
+                "$basePackage.shared",
+                "$basePackage.walletclient",
+                "$basePackage.web",
+            )
         }
 
     val verifyJacocoScope = tasks.register("verifyJacocoScope") {
@@ -241,9 +252,8 @@ subprojects {
 
     extensions.configure<PitestPluginExtension> {
         junit5PluginVersion.set("1.2.1")
-        // Engine mutates every production package; Sportsbook business packages are intended
-        // to arrive with the #129 feature slices, so only Sportsbook keeps
-        // failWhenNoMutations=false as an explicit temporary gate-wiring allowance.
+        // Engine mutates every production package; Sportsbook Slice 1 targets contain real
+        // code and both modules enforce non-vacuous mutation gates.
         val pitestTargets =
             if (name == "engine") {
                 listOf("$basePackage.*")
@@ -266,7 +276,7 @@ subprojects {
         targetClasses.set(pitestTargets)
         excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
         mutationThreshold.set(80)
-        failWhenNoMutations.set(name == "engine")
+        failWhenNoMutations.set(true)
         outputFormats.set(listOf("HTML", "XML"))
     }
 

@@ -1,6 +1,6 @@
 # GET /v1/bets/{betId}
 
-- **Status:** Planned
+- **Status:** Implemented (Slice 1)
 - **OpenAPI:** `../../openapi-sportsbook-player.yaml`
 - **Architecture:** `../../architecture.md` (§6.2, §6.4, §6.7)
 - **Auth:** casino player RS256 JWT (`aud=casino-api`, verified locally via cached JWKS; `sub` = playerId)
