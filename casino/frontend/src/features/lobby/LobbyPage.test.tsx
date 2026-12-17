@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "../../auth/AuthProvider";
 import { setStoredSession } from "../../auth/sessionStore";
@@ -463,5 +463,97 @@ describe("LobbyPage", () => {
     expect(
       await screen.findByRole("heading", { level: 2, name: "Hi-Lo Card Game" }),
     ).toBeInTheDocument();
+  });
+
+  it("launches an available game's validated launchPath for an active player", async () => {
+    setStoredSession({
+      accessToken: "jwt-test-session",
+      expiresAt: Date.now() + 900_000,
+      lastLoginAt: null,
+    });
+    stubLobbyFetch(() =>
+      jsonResponse(200, {
+        games: [
+          {
+            ...VIRTUAL_SPORTS[0],
+            status: "AVAILABLE",
+            launchPath: "/football",
+          },
+        ],
+      }),
+    );
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/" element={<LobbyPage />} />
+            <Route path="/football" element={<h1>Virtual Football destination</h1>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const play = await screen.findByRole("button", { name: "Play Virtual Football" });
+    fireEvent.click(play);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Virtual Football destination" }),
+    ).toBeInTheDocument();
+  });
+
+  it("does not navigate for an unsafe launchPath and sends guests to login with returnTo", async () => {
+    const calls = stubLobbyFetch(() =>
+      jsonResponse(200, {
+        games: [
+          {
+            ...VIRTUAL_SPORTS[0],
+            status: "AVAILABLE",
+            launchPath: "/football",
+          },
+        ],
+      }),
+    );
+    renderLobby();
+
+    const play = await screen.findByRole("button", { name: "Play Virtual Football" });
+    fireEvent.click(play);
+    expect(screen.getByRole("link", { name: "Log In" })).toHaveAttribute(
+      "href",
+      "/login?returnTo=%2Ffootball",
+    );
+    expect(calls.some((call) => call.url === "/login?returnTo=%2Ffootball")).toBe(false);
+    cleanup();
+
+    setStoredSession({
+      accessToken: "jwt-test-session",
+      expiresAt: Date.now() + 900_000,
+      lastLoginAt: null,
+    });
+    stubLobbyFetch(() =>
+      jsonResponse(200, {
+        games: [
+          {
+            ...VIRTUAL_SPORTS[0],
+            status: "AVAILABLE",
+            launchPath: "//evil.example/football",
+          },
+        ],
+      }),
+    );
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/" element={<LobbyPage />} />
+            <Route path="/football" element={<h1>Virtual Football destination</h1>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    const unsafePlay = await screen.findByRole("button", { name: "Play Virtual Football" });
+    fireEvent.click(unsafePlay);
+    expect(
+      screen.queryByRole("heading", { level: 1, name: "Virtual Football destination" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Casino Lobby" })).toBeInTheDocument();
   });
 });
