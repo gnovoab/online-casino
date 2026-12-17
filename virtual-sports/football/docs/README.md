@@ -14,12 +14,12 @@ Contract specs:
 
 | Module | Endpoint | Flow Diagram | Status |
 | --- | --- | --- | --- |
-| `engine/snapshot` | `GET /v1/matches/active` | [`flows/matches-active.md`](flows/matches-active.md) | Planned |
-| `engine/snapshot` | `GET /v1/matches/{seriesId}/snapshot` | [`flows/matches-snapshot.md`](flows/matches-snapshot.md) | Planned |
-| `sportsbook/readmodel` | `GET /v1/matches` | [`flows/matches-list.md`](flows/matches-list.md) | Planned |
-| `sportsbook/bet` | `POST /v1/bets` | [`flows/bets-place.md`](flows/bets-place.md) | Planned |
-| `sportsbook/bet` | `GET /v1/bets` | [`flows/bets-list.md`](flows/bets-list.md) | Planned |
-| `sportsbook/bet` | `GET /v1/bets/{betId}` | [`flows/bets-get.md`](flows/bets-get.md) | Planned |
+| `engine/snapshot` | `GET /v1/matches/active` | [`flows/matches-active.md`](flows/matches-active.md) | Implemented (Slice 1) |
+| `engine/snapshot` | `GET /v1/matches/{seriesId}/snapshot` | [`flows/matches-snapshot.md`](flows/matches-snapshot.md) | Implemented (Slice 1) |
+| `sportsbook/readmodel` | `GET /v1/matches` | [`flows/matches-list.md`](flows/matches-list.md) | Implemented (Slice 1) |
+| `sportsbook/bet` | `POST /v1/bets` | [`flows/bets-place.md`](flows/bets-place.md) | Implemented (Slice 1) |
+| `sportsbook/bet` | `GET /v1/bets` | [`flows/bets-list.md`](flows/bets-list.md) | Implemented (Slice 1) |
+| `sportsbook/bet` | `GET /v1/bets/{betId}` | [`flows/bets-get.md`](flows/bets-get.md) | Implemented (Slice 1) |
 
 No backoffice control, quarantine-replay, cashout, or external partner HTTP endpoint exists in
 Slice 1 (`A4`; no controller for those routes).

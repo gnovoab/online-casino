@@ -134,9 +134,28 @@ subprojects {
 
     val gatedPackageIncludes =
         if (name == "engine") {
-            listOf("$basePackage.config", "$basePackage.simulation")
+            listOf(
+                "$basePackage.config",
+                "$basePackage.league",
+                "$basePackage.match",
+                "$basePackage.odds",
+                "$basePackage.outbox",
+                "$basePackage.snapshot",
+                "$basePackage.simulation",
+            )
         } else {
-            listOf("$basePackage.config")
+            listOf(
+                "$basePackage.auth",
+                "$basePackage.bet",
+                "$basePackage.config",
+                "$basePackage.feed",
+                "$basePackage.quarantine",
+                "$basePackage.readmodel",
+                "$basePackage.settlement",
+                "$basePackage.shared",
+                "$basePackage.walletclient",
+                "$basePackage.web",
+            )
         }
 
     val verifyJacocoScope = tasks.register("verifyJacocoScope") {
@@ -223,9 +242,7 @@ subprojects {
 
     extensions.configure<PitestPluginExtension> {
         junit5PluginVersion.set("1.2.1")
-        // Engine simulation.* has real mutation targets. Sportsbook business packages are
-        // intentionally empty until the #129 feature slices, so only Sportsbook keeps
-        // failWhenNoMutations=false as an explicit temporary gate-wiring allowance.
+        // Both modules now contain real Slice 1 mutation targets; zero mutations must fail.
         targetClasses.set(
             listOf(
                 "$basePackage.league.*",
@@ -243,7 +260,7 @@ subprojects {
             ))
         excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
         mutationThreshold.set(80)
-        failWhenNoMutations.set(name == "engine")
+        failWhenNoMutations.set(true)
         outputFormats.set(listOf("HTML", "XML"))
     }
 

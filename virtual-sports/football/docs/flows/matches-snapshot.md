@@ -1,6 +1,6 @@
 # GET /v1/matches/{seriesId}/snapshot
 
-- **Status:** Planned
+- **Status:** Implemented (Slice 1)
 - **OpenAPI:** `../../openapi-engine-snapshot.yaml`
 - **Architecture:** `../../architecture.md` (§5.5, ADR-FB-05)
 - **Auth:** per-consumer RS256 reader Service JWT (`aud=virtual-football-engine-snapshot`, scope `SNAPSHOT_READER`)
