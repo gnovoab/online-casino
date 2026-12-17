@@ -1,0 +1,89 @@
+spring:
+  application:
+    name: football-sportsbook
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    user: ${FLYWAY_USER:}
+    password: ${FLYWAY_PASSWORD:}
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      # Bound every pooled session's lock waits at the PostgreSQL level; PostgreSQL ignores JPA
+      # lock.timeout hints. The runtime role is DML-only; migrations use FLYWAY_USER.
+      connection-init-sql: "SET lock_timeout = '${FOOTBALL_LOCK_TIMEOUT_MS:5000}ms'"
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      auto-create: ${KAFKA_ADMIN_AUTO_CREATE:false}
+    consumer:
+      group-id: virtual-football-sportsbook-v1
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+
+server:
+  port: ${SERVER_PORT:8082}
+  shutdown: graceful
+  forward-headers-strategy: native
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  tracing:
+    sampling:
+      probability: 1.0
+
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    root: INFO
+    com.gnovoab.virtualsports.football: INFO
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+football:
+  kafka:
+    topics:
+      auto-create: ${KAFKA_TOPICS_AUTO_CREATE:false}
+    dlq:
+      partitions: ${FOOTBALL_KAFKA_DLQ_PARTITIONS:6}
+      retention-ms: ${FOOTBALL_KAFKA_DLQ_RETENTION_MS:604800000}
+  wallet:
+    base-url: ${CASINO_INTERNAL_BASE_URL:http://localhost:8080}
+    game-id: virtual-football
+    allowed-game-ids: virtual-football
+    rate-limits:
+      wager-per-minute: ${FOOTBALL_WALLET_WAGER_RATE_PER_MINUTE:480}
+      payout-per-minute: ${FOOTBALL_WALLET_PAYOUT_RATE_PER_MINUTE:480}
+      refund-per-minute: ${FOOTBALL_WALLET_REFUND_RATE_PER_MINUTE:480}
+      lookup-per-minute: ${FOOTBALL_WALLET_LOOKUP_RATE_PER_MINUTE:480}
+  auth:
+    jwks-uri: ${CASINO_JWKS_URI:http://localhost:8080/.well-known/jwks.json}
+    issuer: ${CASINO_JWT_ISSUER:https://casino.gnovoab.com}
+    audience: casino-api
