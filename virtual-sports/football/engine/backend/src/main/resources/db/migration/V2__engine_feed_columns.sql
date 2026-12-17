@@ -18,8 +18,9 @@ FROM ranked_active
 WHERE leagues.id = ranked_active.id
   AND ranked_active.active_rank > 1;
 
--- Backfill the intended Slice 1 league with the configured default code and give any extra
--- legacy leagues deterministic unique codes so UNIQUE(code) is safe on existing V1 data.
+-- Backfill the single ACTIVE Slice 1 league with the reserved configured code; every other
+-- legacy row (including INACTIVE-only databases) gets a deterministic unique legacy code so the
+-- runtime LeagueService can create the active virtual-league-s1 league without conflict.
 WITH ranked AS (
     SELECT id,
            ROW_NUMBER() OVER (
@@ -29,7 +30,7 @@ WITH ranked AS (
 )
 UPDATE leagues
 SET code = CASE
-    WHEN ranked.league_rank = 1 THEN 'virtual-league-s1'
+    WHEN ranked.league_rank = 1 AND leagues.status = 'ACTIVE' THEN 'virtual-league-s1'
     ELSE 'legacy-league-' || replace(leagues.id::text, '-', '')
 END
 FROM ranked

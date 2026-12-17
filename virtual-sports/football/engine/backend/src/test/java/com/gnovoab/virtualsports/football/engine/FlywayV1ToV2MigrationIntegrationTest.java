@@ -3,14 +3,24 @@ package com.gnovoab.virtualsports.football.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gnovoab.virtualsports.football.engine.league.League;
+import com.gnovoab.virtualsports.football.engine.league.LeagueProperties;
+import com.gnovoab.virtualsports.football.engine.league.LeagueService;
+import com.gnovoab.virtualsports.football.engine.league.persistence.LeagueRepository;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -28,21 +38,34 @@ class FlywayV1ToV2MigrationIntegrationTest {
   private static final String MARKET_ID = "44444444-4444-4444-4444-444444444444";
   private static final String SELECTION_ID = "55555555-5555-5555-5555-555555555555";
 
+  private static Flyway flyway() {
+    return Flyway.configure()
+        .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+        .load();
+  }
+
+  private static Flyway flywayTo(String target) {
+    return Flyway.configure()
+        .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+        .target(target)
+        .load();
+  }
+
+  private static void resetToV1() {
+    Flyway.configure()
+        .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+        .cleanDisabled(false)
+        .load()
+        .clean();
+    flywayTo("1").migrate();
+  }
+
   @Test
   @DisplayName("multiple seeded leagues/active rows migrate cleanly and V2 columns are queryable")
   void migratesSeededV1RowsSafely() throws Exception {
-    Flyway v1 =
-        Flyway.configure()
-            .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
-            .target("1")
-            .load();
-    v1.migrate();
+    resetToV1();
     seedLegacyV1Rows();
-
-    Flyway.configure()
-        .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
-        .load()
-        .migrate();
+    flyway().migrate();
 
     try (Connection connection =
             DriverManager.getConnection(
@@ -119,6 +142,80 @@ class FlywayV1ToV2MigrationIntegrationTest {
                       + " VALUES ('77777777-7777-7777-7777-777777777777',"
                       + " 'another-league', 'Second active', '2026', 'ACTIVE', now())"))
           .isInstanceOf(SQLException.class);
+    }
+  }
+
+  @Test
+  @DisplayName("INACTIVE-only V1 rows migrate and LeagueService creates the active reserved code")
+  void inactiveOnlyLegacyLeaguesAllowActiveLeagueCreation() throws Exception {
+    resetToV1();
+    seedInactiveOnlyV1Row();
+    flyway().migrate();
+
+    try (Connection connection =
+            DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+        Statement statement = connection.createStatement()) {
+      assertThat(
+              queryInt(
+                  statement,
+                  "SELECT count(*) FROM flyway_schema_history WHERE version = '2' AND success = true"))
+          .isEqualTo(1);
+      assertThat(queryInt(statement, "SELECT count(*) FROM leagues WHERE status = 'ACTIVE'"))
+          .isZero();
+      assertThat(
+              queryInt(
+                  statement,
+                  "SELECT count(*) FROM leagues WHERE code = 'legacy-league-"
+                      + LEGACY_INACTIVE_ID.replace("-", "")
+                      + "'"))
+          .isEqualTo(1);
+      assertThat(
+              queryInt(statement, "SELECT count(*) FROM leagues WHERE code = 'virtual-league-s1'"))
+          .isZero();
+    }
+
+    DriverManagerDataSource dataSource =
+        new DriverManagerDataSource(
+            POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+    JdbcClient jdbcClient = JdbcClient.create(dataSource);
+    LeagueService leagueService =
+        new LeagueService(
+            new LeagueRepository(jdbcClient),
+            new LeagueProperties("virtual-league-s1", "Virtual Soccer League — Slice 1", "2026"),
+            jdbcClient);
+    TransactionTemplate transactionTemplate =
+        new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+    Instant now = Instant.parse("2026-12-17T12:00:00Z");
+
+    League created =
+        Objects.requireNonNull(
+            transactionTemplate.execute(status -> leagueService.ensureActiveLeague(now)));
+
+    assertThat(created.code()).isEqualTo("virtual-league-s1");
+    assertThat(created.status()).isEqualTo("ACTIVE");
+    League repeated =
+        Objects.requireNonNull(
+            transactionTemplate.execute(
+                status -> leagueService.ensureActiveLeague(now.plusSeconds(30))));
+    assertThat(repeated).isEqualTo(created);
+    assertThat(
+            jdbcClient
+                .sql("SELECT count(*) FROM leagues WHERE status = 'ACTIVE'")
+                .query(Integer.class)
+                .single())
+        .isEqualTo(1);
+  }
+
+  private static void seedInactiveOnlyV1Row() throws SQLException {
+    try (Connection connection =
+            DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+        Statement statement = connection.createStatement()) {
+      statement.execute(
+          "INSERT INTO leagues (id, name, season, status, created_at) VALUES ('"
+              + LEGACY_INACTIVE_ID
+              + "', 'Legacy Inactive', '2025', 'INACTIVE', '2026-01-01T00:00:00Z')");
     }
   }
 
