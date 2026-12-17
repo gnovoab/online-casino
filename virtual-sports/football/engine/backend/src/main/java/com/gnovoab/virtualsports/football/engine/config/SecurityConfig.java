@@ -1,5 +1,6 @@
 package com.gnovoab.virtualsports.football.engine.config;
 
+import com.gnovoab.virtualsports.football.engine.shared.SnapshotPaths;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotApiError;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotProperties;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotRateLimiter;
@@ -38,8 +39,6 @@ public class SecurityConfig {
           PathPatternParser.defaultInstance.parse("/swagger-ui"),
           PathPatternParser.defaultInstance.parse("/swagger-ui/**"),
           PathPatternParser.defaultInstance.parse("/swagger-ui.html"));
-  private static final PathPattern SNAPSHOT_PATTERN =
-      PathPatternParser.defaultInstance.parse("/v1/matches/**");
 
   @Bean
   public SecurityFilterChain securityFilterChain(
@@ -68,7 +67,7 @@ public class SecurityConfig {
                 response.setStatus(HttpStatus.FORBIDDEN.value());
                 return;
               }
-              if (isSnapshotPath(request)) {
+              if (SnapshotPaths.matches(request)) {
                 writeProblem(
                     response,
                     jsonMapper,
@@ -124,16 +123,6 @@ public class SecurityConfig {
       response.setHeader("Cache-Control", "no-store");
     }
     response.getWriter().write(jsonMapper.writeValueAsString(problem));
-  }
-
-  private static boolean isSnapshotPath(HttpServletRequest request) {
-    PathContainer path;
-    try {
-      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
-    } catch (IllegalArgumentException ex) {
-      return false;
-    }
-    return SNAPSHOT_PATTERN.matches(path);
   }
 
   /**

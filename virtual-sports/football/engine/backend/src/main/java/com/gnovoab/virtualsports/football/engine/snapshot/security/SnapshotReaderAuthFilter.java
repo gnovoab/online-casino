@@ -1,6 +1,7 @@
 package com.gnovoab.virtualsports.football.engine.snapshot.security;
 
 import com.gnovoab.virtualsports.football.engine.config.ErrorProperties;
+import com.gnovoab.virtualsports.football.engine.shared.SnapshotPaths;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotRateLimiter.RateLimitDecision;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotReaderVerifier.Status;
 import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotReaderVerifier.VerificationResult;
@@ -14,15 +15,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
-import org.springframework.http.server.PathContainer;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.util.ServletRequestPathUtils;
-import org.springframework.web.util.pattern.PathPattern;
-import org.springframework.web.util.pattern.PathPatternParser;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -34,8 +31,6 @@ import tools.jackson.databind.json.JsonMapper;
 public final class SnapshotReaderAuthFilter extends OncePerRequestFilter {
 
   private static final Logger LOG = LoggerFactory.getLogger(SnapshotReaderAuthFilter.class);
-  private static final PathPattern SNAPSHOT_PATH =
-      PathPatternParser.defaultInstance.parse("/v1/matches/**");
   private static final String AUTHORIZATION = "Authorization";
   private static final String CACHE_CONTROL = "Cache-Control";
 
@@ -62,7 +57,7 @@ public final class SnapshotReaderAuthFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    if (!properties.enabled() || !isSnapshotPath(request)) {
+    if (!properties.enabled() || !SnapshotPaths.matches(request)) {
       filterChain.doFilter(request, response);
       return;
     }
@@ -163,15 +158,6 @@ public final class SnapshotReaderAuthFilter extends OncePerRequestFilter {
                   + "\"}");
     } catch (IOException ignored) {
       LOG.debug("Snapshot auth filter fallback write failed");
-    }
-  }
-
-  private static boolean isSnapshotPath(HttpServletRequest request) {
-    try {
-      PathContainer path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
-      return SNAPSHOT_PATH.matches(path);
-    } catch (IllegalArgumentException ex) {
-      return false;
     }
   }
 }

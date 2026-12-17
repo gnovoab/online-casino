@@ -1,5 +1,6 @@
 package com.gnovoab.virtualsports.football.engine.config;
 
+import com.gnovoab.virtualsports.football.engine.shared.SnapshotPaths;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -8,11 +9,7 @@ import java.io.IOException;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.MDC;
-import org.springframework.http.server.PathContainer;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.util.ServletRequestPathUtils;
-import org.springframework.web.util.pattern.PathPattern;
-import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
  * Validates or generates {@code X-Correlation-Id}, echoes it on the response, sets {@code
@@ -26,8 +23,6 @@ public final class CorrelationIdFilter extends OncePerRequestFilter {
   public static final String MDC_KEY = "correlationId";
 
   private static final Pattern VALID_CORRELATION_ID = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
-  private static final PathPattern SNAPSHOT_PATTERN =
-      PathPatternParser.defaultInstance.parse("/v1/matches/**");
 
   @Override
   protected void doFilterInternal(
@@ -36,7 +31,7 @@ public final class CorrelationIdFilter extends OncePerRequestFilter {
     String correlationId = resolve(request.getHeader(HEADER));
     request.setAttribute(REQUEST_ATTRIBUTE, correlationId);
     response.setHeader(HEADER, correlationId);
-    if (isSnapshotPath(request)) {
+    if (SnapshotPaths.matches(request)) {
       response.setHeader("Cache-Control", "no-store");
     }
     MDC.put(MDC_KEY, correlationId);
@@ -52,14 +47,5 @@ public final class CorrelationIdFilter extends OncePerRequestFilter {
       return candidate;
     }
     return UUID.randomUUID().toString();
-  }
-
-  private static boolean isSnapshotPath(HttpServletRequest request) {
-    try {
-      PathContainer path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
-      return SNAPSHOT_PATTERN.matches(path);
-    } catch (IllegalArgumentException ex) {
-      return false;
-    }
   }
 }
