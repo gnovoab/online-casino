@@ -131,6 +131,54 @@ class V3WalletGameContractMigrationIntegrationTest {
                 NOW))
         .isInstanceOf(DataIntegrityViolationException.class);
 
+    assertThatThrownBy(() ->
+            insertLedger(
+                UUID.randomUUID(),
+                "WAGER",
+                "2.50",
+                "97.50",
+                "key-wager-blank-ref",
+                "   ",
+                "classic-3reel",
+                NOW))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    assertThatThrownBy(() ->
+            insertLedger(
+                UUID.randomUUID(),
+                "WAGER",
+                "2.50",
+                "97.50",
+                "key-wager-blank-game",
+                "round-1",
+                "   ",
+                NOW))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    assertThatThrownBy(() ->
+            insertLedger(
+                UUID.randomUUID(),
+                "PAYOUT",
+                "12.50",
+                "110.00",
+                "key-payout-null-game",
+                "round-1",
+                null,
+                NOW))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    assertThatThrownBy(() ->
+            insertLedger(
+                UUID.randomUUID(),
+                "WITHDRAWAL",
+                "5.00",
+                "95.00",
+                "key-withdrawal-game",
+                "round-1",
+                "classic-3reel",
+                NOW))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
     insertLedger(
         UUID.randomUUID(), "WAGER", "2.50", "97.50", "key-valid", "round-1", "classic-3reel", NOW);
     assertThat(

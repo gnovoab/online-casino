@@ -255,6 +255,8 @@ public class SecurityConfig {
           auth.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
           auth.requestMatchers(HttpMethod.GET, "/v1/lobby/games").permitAll();
+          // ADR-006 §3.1 (D2): public JWKS discovery (GET-only; non-GET fails closed 401/405).
+          auth.requestMatchers(HttpMethod.GET, "/.well-known/jwks.json").permitAll();
           auth.requestMatchers(
                   HttpMethod.POST,
                   "/v1/auth/register",
@@ -262,8 +264,6 @@ public class SecurityConfig {
                   "/v1/auth/refresh",
                   "/v1/auth/logout")
               .permitAll();
-          // Public JWKS endpoint - permit GET only
-          auth.requestMatchers(HttpMethod.GET, "/.well-known/jwks.json").permitAll();
           // Belt-and-suspenders: explicitly deny /v1/internal/** on this chain
           auth.requestMatchers("/v1/internal/**").denyAll();
           if (isDev) {

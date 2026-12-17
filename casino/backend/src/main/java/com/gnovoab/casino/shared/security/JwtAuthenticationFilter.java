@@ -64,13 +64,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
           PathPatternParser.defaultInstance.parse("/v1/auth/logout"));
   private static final PathPattern LOBBY_GAMES_PATTERN =
       PathPatternParser.defaultInstance.parse("/v1/lobby/games");
+  private static final PathPattern JWKS_PATTERN =
+      PathPatternParser.defaultInstance.parse("/.well-known/jwks.json");
   private static final List<PathPattern> HEALTH_PATTERNS =
       List.of(
           PathPatternParser.defaultInstance.parse("/actuator/health"),
           PathPatternParser.defaultInstance.parse("/actuator/health/**"));
-  private static final PathPattern JWKS_PATTERN =
-      PathPatternParser.defaultInstance.parse("/.well-known/jwks.json");
-
   private final JwtService jwtService;
   private final PlayerAccessStatusPort playerAccessStatusPort;
   private final RefreshCookieSupport refreshCookieSupport;
@@ -109,10 +108,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
     String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-    LOG.debug(
-        "JwtAuthenticationFilter: processing request method={} authHeader={}",
-        request.getMethod(),
-        authHeader != null ? "present" : "absent");
     if (authHeader != null && authHeader.startsWith(BEARER_PREFIX)) {
       String token = authHeader.substring(BEARER_PREFIX.length()).trim();
       Optional<AuthenticatedPlayer> verified;

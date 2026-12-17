@@ -25,8 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
 /**
@@ -41,14 +40,13 @@ import org.springframework.stereotype.Service;
 @Service
 public class JwtService {
 
-  private static final Logger LOG = LoggerFactory.getLogger(JwtService.class);
-
   private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
   private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
   private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
   private static final String JWK_THUMBPRINT_ALG = "SHA-256";
   private static final BigInteger MIN_RSA_EXPONENT = BigInteger.valueOf(65537);
   private static final int MIN_RSA_MODULUS_BITS = 2048;
+  private static final Pattern KEY_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
 
   private final JwtProperties properties;
   private final Clock clock;
@@ -108,13 +106,11 @@ public class JwtService {
   public Optional<AuthenticatedPlayer> verifyAccessToken(String token) {
     String[] parts = token.split("\\.", -1);
     if (parts.length != 3) {
-      LOG.debug("verifyAccessToken: token does not have 3 parts");
       return Optional.empty();
     }
     try {
       Map<String, Object> header = objectMapper.readValue(URL_DECODER.decode(parts[0]), MAP_TYPE);
       if (!"RS256".equals(header.get("alg"))) {
-        LOG.debug("verifyAccessToken: alg is not RS256: {}", header.get("alg"));
         return Optional.empty();
       }
 
@@ -125,7 +121,6 @@ public class JwtService {
       verifier.initVerify(publicKey);
       verifier.update(signingInput.getBytes(StandardCharsets.UTF_8));
       if (!verifier.verify(signatureBytes)) {
-        LOG.debug("verifyAccessToken: signature verification failed");
         return Optional.empty();
       }
 
@@ -135,39 +130,25 @@ public class JwtService {
       String actualIssuer = String.valueOf(claims.get("iss"));
       String actualAudience = String.valueOf(claims.get("aud"));
       if (!expectedIssuer.equals(actualIssuer) || !expectedAudience.equals(actualAudience)) {
-        LOG.debug(
-            "verifyAccessToken: issuer/audience mismatch. expected: {}/{} actual: {}/{}",
-            expectedIssuer,
-            expectedAudience,
-            actualIssuer,
-            actualAudience);
         return Optional.empty();
       }
 
       Object expObj = claims.get("exp");
       if (!(expObj instanceof Number expNum)) {
-        LOG.debug("verifyAccessToken: exp claim missing or not a number: {}", expObj);
         return Optional.empty();
       }
       long nowEpoch = clock.instant().getEpochSecond();
       if (nowEpoch >= expNum.longValue()) {
-        LOG.debug(
-            "verifyAccessToken: token expired. now: {} exp: {}", nowEpoch, expNum.longValue());
         return Optional.empty();
       }
 
       Object subObj = claims.get("sub");
       Object usernameObj = claims.get("username");
       if (!(subObj instanceof String sub) || !(usernameObj instanceof String username)) {
-        LOG.debug(
-            "verifyAccessToken: sub or username missing. sub: {} username: {}",
-            subObj,
-            usernameObj);
         return Optional.empty();
       }
       return Optional.of(new AuthenticatedPlayer(UUID.fromString(sub), username));
     } catch (Exception ex) {
-      LOG.debug("verifyAccessToken: exception during verification", ex);
       return Optional.empty();
     }
   }
@@ -206,6 +187,10 @@ public class JwtService {
   private String computeKid() {
     String configuredKeyId = properties.keyId();
     if (configuredKeyId != null && !configuredKeyId.isBlank()) {
+      if (!KEY_ID_PATTERN.matcher(configuredKeyId).matches()) {
+        throw new IllegalStateException(
+            "Configured JWT key id is invalid (expected ^[A-Za-z0-9_-]{1,128}$)");
+      }
       return configuredKeyId;
     }
     if (!(publicKey instanceof RSAPublicKey rsaPublicKey)) {
