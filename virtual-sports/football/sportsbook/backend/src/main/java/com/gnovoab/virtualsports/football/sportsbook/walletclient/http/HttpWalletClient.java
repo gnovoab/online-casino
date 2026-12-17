@@ -17,6 +17,7 @@ import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.Ret
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletOperation;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletOperationPolicies;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletPacerRegistry;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletRatePacer;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletResilienceRegistry;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
@@ -119,9 +120,6 @@ public class HttpWalletClient
   @Override
   public WagerOutcome wager(
       UUID playerId, UUID betId, BigDecimal amount, WalletCallContext context) {
-    if (!pacers.wager().tryAcquire()) {
-      return localUnavailableWager();
-    }
     URI uri = walletUri(playerId, "wagers");
     Map<String, Object> body = baseBody(amount, betId);
     AtomicBoolean ambiguousSeen = new AtomicBoolean(false);
@@ -156,6 +154,9 @@ public class HttpWalletClient
       BigDecimal amount,
       WalletCallContext context,
       AtomicBoolean ambiguousSeen) {
+    if (!pacers.wager().tryAcquire()) {
+      return new WagerAttempt(null, false, null);
+    }
     HttpResult result;
     try {
       result = postJson(wagerClient, uri, body, "wager:" + betId, context);
@@ -204,7 +205,9 @@ public class HttpWalletClient
       WagerAttempt last, boolean ambiguousSeen, UUID betId, BigDecimal amount) {
     HttpResult result = last.response();
     if (result == null) {
-      return new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS");
+      return ambiguousSeen
+          ? new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS")
+          : localUnavailableWager();
     }
     if (result.status() == 200) {
       TransactionReceipt receipt = parseReceipt(result.body());
@@ -249,9 +252,6 @@ public class HttpWalletClient
   @Override
   public WalletCreditOutcome payout(
       UUID playerId, UUID betId, BigDecimal amount, WalletCallContext context) {
-    if (!pacers.payout().tryAcquire()) {
-      return new WalletCreditOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
-    }
     WalletOperationPolicies policies = resilience.policies(WalletOperation.PAYOUT);
     URI uri = walletUri(playerId, "payouts");
     return executeWithResilience(
@@ -262,13 +262,19 @@ public class HttpWalletClient
                   .retry()
                   .executeSupplier(() ->
                       creditAttempt(
-                          payoutClient, uri, baseBody(amount, betId), "payout:" + betId, context));
+                          payoutClient,
+                          uri,
+                          baseBody(amount, betId),
+                          "payout:" + betId,
+                          context,
+                          pacers.payout()));
           return classifyCreditAttempt(last, "PAYOUT", betId, amount);
         },
         new WalletCreditOutcome.Retryable("CIRCUIT_OPEN", null),
         new WalletCreditOutcome.Retryable("LOCAL_CONCURRENCY_LIMIT", 1),
         outcome -> outcome instanceof WalletCreditOutcome.Succeeded,
-        outcome -> outcome instanceof WalletCreditOutcome.Rejected);
+        outcome ->
+            outcome instanceof WalletCreditOutcome.Rejected || isLocalCreditRateLimit(outcome));
   }
 
   @Override
@@ -278,9 +284,6 @@ public class HttpWalletClient
       BigDecimal amount,
       RefundReason reason,
       WalletCallContext context) {
-    if (!pacers.refund().tryAcquire()) {
-      return new WalletCreditOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
-    }
     WalletOperationPolicies policies = resilience.policies(WalletOperation.REFUND);
     Map<String, Object> body = baseBody(amount, betId);
     body.put("reason", reason.name());
@@ -291,14 +294,16 @@ public class HttpWalletClient
           CreditAttempt last =
               policies
                   .retry()
-                  .executeSupplier(
-                      () -> creditAttempt(refundClient, uri, body, "refund:" + betId, context));
+                  .executeSupplier(() ->
+                      creditAttempt(
+                          refundClient, uri, body, "refund:" + betId, context, pacers.refund()));
           return classifyCreditAttempt(last, "REFUND", betId, amount);
         },
         new WalletCreditOutcome.Retryable("CIRCUIT_OPEN", null),
         new WalletCreditOutcome.Retryable("LOCAL_CONCURRENCY_LIMIT", 1),
         outcome -> outcome instanceof WalletCreditOutcome.Succeeded,
-        outcome -> outcome instanceof WalletCreditOutcome.Rejected);
+        outcome ->
+            outcome instanceof WalletCreditOutcome.Rejected || isLocalCreditRateLimit(outcome));
   }
 
   private CreditAttempt creditAttempt(
@@ -306,33 +311,45 @@ public class HttpWalletClient
       URI uri,
       Map<String, Object> body,
       String idempotencyKey,
-      WalletCallContext context) {
+      WalletCallContext context,
+      WalletRatePacer pacer) {
+    if (!pacer.tryAcquire()) {
+      return new CreditAttempt(null, false, null, true);
+    }
     HttpResult result;
     try {
       result = postJson(client, uri, body, idempotencyKey, context);
     } catch (RuntimeException ex) {
-      return new CreditAttempt(null, true, null);
+      return new CreditAttempt(null, true, null, false);
     }
     int status = result.status();
     if (status == 200) {
-      return new CreditAttempt(result, false, null);
+      return new CreditAttempt(result, false, null, false);
     }
     if (status == 429) {
-      return new CreditAttempt(result, false, retryAfterSeconds(result));
+      return new CreditAttempt(result, false, retryAfterSeconds(result), false);
     }
     if (status >= 400 && status < 500) {
-      return new CreditAttempt(result, false, null);
+      return new CreditAttempt(result, false, null, false);
     }
-    return new CreditAttempt(result, true, retryAfterSeconds(result));
+    return new CreditAttempt(result, true, retryAfterSeconds(result), false);
   }
 
   private WalletCreditOutcome classifyCreditAttempt(
       CreditAttempt attempt, String expectedType, UUID betId, BigDecimal amount) {
+    if (attempt.localRateLimit()) {
+      return new WalletCreditOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
+    }
     HttpResult result = attempt.response();
     if (result == null) {
       return new WalletCreditOutcome.Retryable("WALLET_UNAVAILABLE", null);
     }
     return classifyCredit(result, expectedType, betId, amount);
+  }
+
+  private static boolean isLocalCreditRateLimit(Object outcome) {
+    return outcome instanceof WalletCreditOutcome.Retryable retryable
+        && "LOCAL_RATE_LIMIT".equals(retryable.errorCode());
   }
 
   private WalletCreditOutcome classifyCredit(
@@ -360,9 +377,6 @@ public class HttpWalletClient
 
   @Override
   public LookupOutcome lookupWager(UUID playerId, UUID betId, WalletCallContext context) {
-    if (!pacers.lookup().tryAcquire()) {
-      return new LookupOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
-    }
     WalletOperationPolicies policies = resilience.policies(WalletOperation.LOOKUP);
     String query =
         "?externalReferenceId="
@@ -373,37 +387,46 @@ public class HttpWalletClient
     return executeWithResilience(
         WalletOperation.LOOKUP,
         () -> {
-          LookupAttempt last = policies.retry().executeSupplier(() -> lookupAttempt(uri, context));
+          LookupAttempt last =
+              policies.retry().executeSupplier(() -> lookupAttempt(uri, context, pacers.lookup()));
           return classifyLookupAttempt(last);
         },
         new LookupOutcome.Retryable("CIRCUIT_OPEN", null),
         new LookupOutcome.Retryable("LOCAL_CONCURRENCY_LIMIT", 1),
         outcome -> outcome instanceof LookupOutcome.Found,
         outcome ->
-            outcome instanceof LookupOutcome.Rejected || outcome instanceof LookupOutcome.NotFound);
+            outcome instanceof LookupOutcome.Rejected
+                || outcome instanceof LookupOutcome.NotFound
+                || isLocalLookupRateLimit(outcome));
   }
 
-  private LookupAttempt lookupAttempt(URI uri, WalletCallContext context) {
+  private LookupAttempt lookupAttempt(URI uri, WalletCallContext context, WalletRatePacer pacer) {
+    if (!pacer.tryAcquire()) {
+      return new LookupAttempt(null, false, null, true);
+    }
     HttpResult result;
     try {
       result = get(lookupClient, uri, context);
     } catch (RuntimeException ex) {
-      return new LookupAttempt(null, true, null);
+      return new LookupAttempt(null, true, null, false);
     }
     int status = result.status();
     if (status == 200 || status == 404) {
-      return new LookupAttempt(result, false, null);
+      return new LookupAttempt(result, false, null, false);
     }
     if (status == 429) {
-      return new LookupAttempt(result, false, retryAfterSeconds(result));
+      return new LookupAttempt(result, false, retryAfterSeconds(result), false);
     }
     if (status >= 400 && status < 500) {
-      return new LookupAttempt(result, false, null);
+      return new LookupAttempt(result, false, null, false);
     }
-    return new LookupAttempt(result, true, retryAfterSeconds(result));
+    return new LookupAttempt(result, true, retryAfterSeconds(result), false);
   }
 
   private LookupOutcome classifyLookupAttempt(LookupAttempt attempt) {
+    if (attempt.localRateLimit()) {
+      return new LookupOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
+    }
     HttpResult result = attempt.response();
     if (result == null) {
       return new LookupOutcome.Retryable("WALLET_UNAVAILABLE", null);
@@ -533,6 +556,11 @@ public class HttpWalletClient
                 new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8)));
   }
 
+  private static boolean isLocalLookupRateLimit(Object outcome) {
+    return outcome instanceof LookupOutcome.Retryable retryable
+        && "LOCAL_RATE_LIMIT".equals(retryable.errorCode());
+  }
+
   private static String resolveCorrelation(WalletCallContext context) {
     String correlation = context.correlationId();
     if (correlation != null && CORRELATION_PATTERN.matcher(correlation).matches()) {
@@ -648,11 +676,17 @@ public class HttpWalletClient
       implements RetryableAttempt {}
 
   private record CreditAttempt(
-      @Nullable HttpResult response, boolean retryable, @Nullable Integer retryAfterSeconds)
+      @Nullable HttpResult response,
+      boolean retryable,
+      @Nullable Integer retryAfterSeconds,
+      boolean localRateLimit)
       implements RetryableAttempt {}
 
   private record LookupAttempt(
-      @Nullable HttpResult response, boolean retryable, @Nullable Integer retryAfterSeconds)
+      @Nullable HttpResult response,
+      boolean retryable,
+      @Nullable Integer retryAfterSeconds,
+      boolean localRateLimit)
       implements RetryableAttempt {}
 
   private record TransactionReceipt(

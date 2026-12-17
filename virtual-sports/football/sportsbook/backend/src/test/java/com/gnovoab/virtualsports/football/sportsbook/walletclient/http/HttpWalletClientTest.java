@@ -775,4 +775,63 @@ class HttpWalletClientTest {
       pool.shutdownNow();
     }
   }
+
+  @Test
+  void retryAttemptsAreChargedToPerOperationPacerBudget() {
+    HttpWalletClient wagerClient = build(properties(server.baseUrl(), 2));
+    server.enqueue(StubResponse.of(502, "")).enqueue(ok("WAGER", "1.00"));
+    assertThat(wagerClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WagerOutcome.Confirmed.class);
+    assertThat(server.requests()).hasSize(2);
+    assertThat(wagerClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(
+            new WagerOutcome.Rejected(
+                SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
+                503,
+                SportsbookErrorCode.SERVICE_UNAVAILABLE));
+    assertThat(server.requests()).hasSize(2);
+
+    server.clearRequests();
+    HttpWalletClient payoutClient = build(properties(server.baseUrl(), 2));
+    server.enqueue(StubResponse.of(502, "")).enqueue(ok("PAYOUT", "1.00"));
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WalletCreditOutcome.Succeeded.class);
+    assertThat(server.requests()).hasSize(2);
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("LOCAL_RATE_LIMIT", 1));
+    assertThat(server.requests()).hasSize(2);
+
+    server.clearRequests();
+    HttpWalletClient refundClient = build(properties(server.baseUrl(), 2));
+    server.enqueue(StubResponse.of(502, "")).enqueue(ok("REFUND", "1.00"));
+    assertThat(
+            refundClient.refund(
+                playerId, betId, BigDecimal.ONE, RefundReason.VOID, WalletCallContext.empty()))
+        .isInstanceOf(WalletCreditOutcome.Succeeded.class);
+    assertThat(server.requests()).hasSize(2);
+    assertThat(
+            refundClient.refund(
+                playerId, betId, BigDecimal.ONE, RefundReason.VOID, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("LOCAL_RATE_LIMIT", 1));
+    assertThat(server.requests()).hasSize(2);
+
+    server.clearRequests();
+    HttpWalletClient lookupClient = build(properties(server.baseUrl(), 2));
+    server.enqueue(StubResponse.of(503, "")).enqueue(ok("WAGER", "1.00"));
+    assertThat(lookupClient.lookupWager(playerId, betId, WalletCallContext.empty()))
+        .isInstanceOf(LookupOutcome.Found.class);
+    assertThat(server.requests()).hasSize(2);
+    assertThat(lookupClient.lookupWager(playerId, betId, WalletCallContext.empty()))
+        .isEqualTo(new LookupOutcome.Retryable("LOCAL_RATE_LIMIT", 1));
+    assertThat(server.requests()).hasSize(2);
+  }
+
+  @Test
+  void pacerDeniedRetryPreservesStickyWagerAmbiguity() {
+    HttpWalletClient oneTokenClient = build(properties(server.baseUrl(), 1));
+    server.enqueue(StubResponse.of(502, ""));
+    assertThat(oneTokenClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WagerOutcome.Ambiguous.class);
+    assertThat(server.requests()).hasSize(1);
+  }
 }
