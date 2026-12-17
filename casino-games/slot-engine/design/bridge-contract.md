@@ -33,7 +33,7 @@ flowchart LR
 | Round canonical state (`roundId`, status, `steps[]`, `totalWin`, `balanceAfterWager`, `balanceAfterPayout`, `createdAt`, error state) | React | Updated from HTTP responses and polls only. This is the single source of truth for recovery and WebGL context-loss restore. |
 | Wallet balance shown in HUD and header | React | Derived from `GET /v1/wallets/me` and explicit `balanceAfterWager` / `balanceAfterPayout` fields per `ui-spec.md` §6. Never computed in PixiJS. |
 | Bet selection (`coinValueMinorUnits`), total bet calculation, `Idempotency-Key`, retry/backoff timers, abort controllers | React | PixiJS is never told about idempotency keys or wallet internals; it only hears `PLAY_STEPS` after a round response arrives. |
-| `prefers-reduced-motion`, `muted` preference, paytable modal open state, focus management | React | React detects OS media query and renders DOM controls; it pushes `SET_REDUCED_MOTION` / `SET_MUTED` to the bridge and passes the initial values in `initialConfig`. |
+| `prefers-reduced-motion`, per-mount `muted` state, paytable modal open state, focus management | React | React detects OS media query, renders DOM controls, and owns `muted` (initial `true` from `tokens.audio.defaultMuted`; in-memory only, resets per mount; `aria-pressed={muted}`). It pushes `SET_REDUCED_MOTION` / `SET_MUTED` to the bridge and passes the initial values in `initialConfig`. |
 | Renderer, canvas, WebGL context, ticker, textures/buffers, symbol geometry, animation playback cursor, visual-only win overlays | PixiJS module | Ephemeral visual state only. Cancels and resets on `destroy()`. |
 | Server-authoritative RNG, symbol stops, payline evaluation, payouts, `totalWin` | `slot-engine` backend | PixiJS **MUST NEVER** roll symbols, compute payouts/line wins, validate a paytable, infer a win, or mutate wallet/balance state. It only renders the server-supplied `grid`, `paylineId`, `symbolId`, `matchCount`, `lineWinMinorUnits`, and `totalWinMinorUnits` values. |
 
@@ -57,6 +57,8 @@ export interface SlotBridge {
   /**
    * Mounts the PixiJS renderer/canvas inside `container` using the loaded game config.
    * Subscribers registered via onEvent BEFORE mount receive exactly one READY event.
+   * The bridge transitions to `ready` BEFORE dispatching READY; commands issued
+   * synchronously inside the READY handler are accepted and processed FIFO.
    * Resolves after the canvas is in the DOM and READY has been dispatched.
    * Rejects (after emitting a fatal RENDER_ERROR event) if the renderer cannot initialize.
    * A bridge instance may be mounted at most once; use a fresh instance after destroy().
@@ -65,8 +67,10 @@ export interface SlotBridge {
 
   /**
    * Dispatches a typed command from React to PixiJS.
-   * No-op if the bridge is not in the ready state (idle, mounting, destroyed, or context lost).
-   * Returns synchronously; commands are processed in FIFO order on the render tick.
+   * No-op if the bridge is not in the `ready` state (idle, mounting, context-lost, or destroyed).
+   * In `ready`, commands are queued and processed in strict FIFO order on the render tick;
+   * commands issued inside a READY handler are accepted (bridge is already `ready`).
+   * Returns synchronously.
    */
   sendCommand(command: SlotCommand): void;
 
@@ -90,22 +94,24 @@ export interface SlotBridge {
 ### 2.1 Bridge lifecycle state machine
 
 ```text
-idle ──mount()──► mounting ──first frame + READY dispatched──► ready
+idle ──mount()──► mounting ──first frame + state=ready──► ready ──dispatch READY──► resolve mount()
                                      │                           │
                                      │ init failure              ├─ webglcontextlost ─► context-lost
                                      ▼                           │                         │
                                   destroyed ◄──destroy()────────┴── webglcontextrestored ◄┘
 ```
 
+The bridge sets internal state to `ready` **before** dispatching `READY`. Therefore a `READY` handler (or a command sent after `await mount()` resolves) is valid; commands issued synchronously inside the `READY` handler are queued in FIFO order (e.g., `RESIZE` then `SNAP_GRID`). `mount()` resolves only after `READY` has been dispatched.
+
 | State | `mount` | `sendCommand` | `onEvent` | `destroy` |
 | --- | --- | --- | --- | --- |
 | `idle` | Starts mount; transitions to `mounting` | No-op | Registers handler | Marks `destroyed` (idempotent) |
 | `mounting` | Rejects (already mounting/mounted) | No-op (not queued) | Registers handler | Cancels mount, removes partial DOM/canvas, rejects pending `mount` with `SlotBridgeError("DESTROYED")` |
-| `ready` | Rejects (already mounted) | Dispatches command | Registers handler | Tears down synchronously, transitions to `destroyed` |
+| `ready` | Rejects (already mounted) | Accepted; queued and processed FIFO | Registers handler | Tears down synchronously, transitions to `destroyed` |
 | `context-lost` | Rejects | No-op | Registers handler | Tears down synchronously, transitions to `destroyed` |
 | `destroyed` | Rejects with `SlotBridgeError("DESTROYED")` | No-op | No-op (returns no-op unsubscribe) | No-op |
 
-**Required React ordering:** create bridge instance → call `onEvent(handler)` → `await bridge.mount(container, initialConfig)` (or catch rejection) → send `SNAP_GRID` / listen for `READY` → on unmount/teardown call `destroy()`. Events emitted before a subscriber registers are not replayed, except that `READY` and `RENDER_ERROR` emitted during `mount()` are delivered to handlers registered before `mount()` was called.
+**Required React ordering:** create bridge instance → call `onEvent(handler)` → `await bridge.mount(container, initialConfig)` (or handle `READY`) → send `RESIZE` then `SNAP_GRID`/listen for events → on unmount/teardown call `destroy()`. Events emitted before a subscriber registers are not replayed, except that `READY` and `RENDER_ERROR` emitted during `mount()` are delivered to handlers registered before `mount()` was called. Commands sent synchronously from the `READY` handler are accepted and processed FIFO; commands sent while `mounting` are no-ops and are not queued.
 
 ---
 
@@ -148,7 +154,9 @@ export interface SlotInitialConfig {
   readonly symbols: readonly SymbolDefinition[];
   /** UI-only hints from GET /config presentation; never affects evaluation. */
   readonly presentation: Readonly<Record<string, unknown>>;
+  /** Initial OS/media-query value; live changes via SET_REDUCED_MOTION. */
   readonly reducedMotion: boolean;
+  /** Initial audio-muted state; Slice 1 sets this per mount from tokens.audio.defaultMuted (true), in-memory only. */
   readonly muted: boolean;
 }
 
@@ -334,10 +342,10 @@ export interface RenderErrorEvent {
 | Command | Required behavior | Events emitted | Notes |
 | --- | --- | --- | --- |
 | `SNAP_GRID` | Cancels any in-flight playback without `PLAYBACK_COMPLETE`; validates grid dimensions against `initialConfig.gridDimensions`; renders the grid immediately with no reel spin; draws static win outlines/numbered badges for `winningPaylines`. Unknown symbol id renders a neutral fallback tile labeled with the id (never crash). | None | Used for idle preview, `/rounds/latest` recovery snap, and `WEBGL_CONTEXT_RESTORED` re-mount snapshot. It is the only way React restores canonical state into a fresh/restored canvas. `presentation` only changes static caption treatment; no payout logic. |
-| `PLAY_STEPS` | Validates `steps` shape and grid dimensions; cancels any previous playback; plays in exact order: `SPIN_LAND` reel settle animation → each `PAYLINE_WIN` highlight/numbered badge/running win display → `ROUND_COMPLETE` final win presentation. Never computes payouts. | `STEP_PLAYED` for each step when its presentation starts; one `PLAYBACK_COMPLETE` after the terminal step settles. | If `reducedMotion` is active, use the calm path in `ui-spec.md` §11 (short fade/instant snap, no blur/flash/particles). `activeRoundId` becomes `roundId` until complete/cancel. |
+| `PLAY_STEPS` | Validates `steps` shape and grid dimensions; cancels any previous playback; plays in exact order: `SPIN_LAND` reel settle animation → each `PAYLINE_WIN` highlight/numbered badge/running win display → `ROUND_COMPLETE` final win presentation. Never computes payouts. | `STEP_PLAYED` for each step when its presentation starts; one `PLAYBACK_COMPLETE` after the terminal step settles. | If `reducedMotion` is active, use the calm path in `ui-spec.md` §9.6 and §10 (short fade/instant snap, no blur/flash/particles). `activeRoundId` becomes `roundId` until complete/cancel. |
 | `SKIP_ANIMATION` | If `roundId` matches the active playback, immediately renders the final grid and all win highlights/running total from the already-received steps, then ends playback. If it does not match, no-op. | One `PLAYBACK_COMPLETE` with `skipped: true`; no `STEP_PLAYED` events for skipped steps. | Used by the reduced-motion instant path (or an optional future skip control; Slice 1 does not require a separate Skip button). |
 | `SET_REDUCED_MOTION` | Stores the flag for future playback. If playback is active, the current non-terminal animation adapts immediately to calm timings without restarting the round or altering results. | None | React also calls this on live OS `matchMedia` changes. |
-| `SET_MUTED` | Sets the audio gate. All synthesized reel/win audio is silent while `muted === true`; no external audio assets. Audio context is created lazily on the first user gesture. | None | React owns the persisted-in-memory preference and renders the Mute/Unmute button (`aria-pressed`). |
+| `SET_MUTED` | Sets the audio gate. All synthesized reel/win audio is silent while `muted === true`; no external audio assets. Audio context is created lazily on the first user gesture. | None | React owns per-mount in-memory muted state (initial `true` from `tokens.audio.defaultMuted`, reset on remount) and renders the Mute audio button (`aria-pressed={muted}`; true = muted). |
 | `RESIZE` | Resizes renderer/canvas backing store to `width × height` (CSS px) with DPR, recomputes cell geometry, redraws the current grid/overlays. Does not cancel playback. If `width`/`height` are non-positive, ignore. | None | React observes the container with `ResizeObserver` and sends debounced (at most one per animation frame) `RESIZE` after `READY` and on changes. |
 
 **Command ordering rule:** `SNAP_GRID` and `PLAY_STEPS` both replace the current visual scene; the last one processed wins. React never dispatches `PLAY_STEPS` before a round response is received and never dispatches `PLAY_STEPS` for an unresolved (`INITIATED` / `WAGER_UNKNOWN`) round.
@@ -350,7 +358,7 @@ export interface RenderErrorEvent {
 
 | Event | Emitted exactly when | Ordering / duplicate rules |
 | --- | --- | --- |
-| `READY` | Once after `mount()` initializes the renderer, appends the canvas, and renders the first frame (before the `mount()` promise resolves). On context restoration, readiness is signalled by `WEBGL_CONTEXT_RESTORED` instead; `READY` is not re-emitted. | Exactly once per bridge instance. |
+| `READY` | Once after `mount()` initializes the renderer, appends the canvas, renders the first frame, and transitions internal state to `ready` (before the `mount()` promise resolves). Commands issued synchronously in the `READY` handler are accepted and processed FIFO. On context restoration, readiness is signalled by `WEBGL_CONTEXT_RESTORED` instead; `READY` is not re-emitted. | Exactly once per bridge instance. |
 | `STEP_PLAYED` | When each script step's visual presentation begins (including `ROUND_COMPLETE`). | Strictly increasing `stepIndex`; no duplicates for the same `roundId`; none after `PLAYBACK_COMPLETE`/`SNAP_GRID` cancellation. |
 | `PLAYBACK_COMPLETE` | Once after the terminal step’s final frame settles, or after `SKIP_ANIMATION`/instant reduced-motion completion. | Exactly once per accepted `PLAY_STEPS`; never after a cancelled playback (cancelled by a newer `SNAP_GRID`/`PLAY_STEPS` or `destroy()`). |
 | `WEBGL_CONTEXT_LOST` | Synchronously after the canvas receives `webglcontextlost` and the bridge calls `event.preventDefault()` (required so the browser may restore). | May occur multiple times over the bridge lifetime; cancels active playback and emits no `PLAYBACK_COMPLETE` for the interrupted playback. |
@@ -374,9 +382,9 @@ Under `prefers-reduced-motion: reduce`, `SPIN_LAND` is an instant grid snap (0�
 
 1. PixiJS installs DOM listeners on the canvas for `webglcontextlost` and `webglcontextrestored` before `READY`.
 2. On `webglcontextlost`: call `event.preventDefault()`, stop tickers/playback immediately, mark renderer unavailable (`context-lost`), emit `WEBGL_CONTEXT_LOST` with `activeRoundId`. Do not emit `PLAYBACK_COMPLETE` for interrupted playback.
-3. React handles `WEBGL_CONTEXT_LOST` per `ui-spec.md` §7: preserves canonical round state in memory, sets `contextLost = true`, pauses new spin initiation, and displays the non-crashing overlay **"Graphics context interrupted — restoring display…"** with a **Reload Display** action.
+3. React handles `WEBGL_CONTEXT_LOST` per `ui-spec.md` §4.8: preserves canonical round state in memory, sets `contextLost = true`, pauses new spin initiation, and displays the non-crashing overlay **"Graphics context interrupted — restoring display…"** with a **Reload Display** action.
 4. On `webglcontextrestored`: re-create renderer resources/textures against the same canvas/container, enter `ready`, emit `WEBGL_CONTEXT_RESTORED` with `requiresSnapshot: true`. The bridge does **not** auto-replay old steps and does **not** auto-submit a spin.
-5. React responds to `WEBGL_CONTEXT_RESTORED` by sending `SNAP_GRID` with the canonical grid (from the latest processed round response or `/rounds/latest`, or the idle preview grid), plus winning highlights if the canonical round is `SETTLED`/`PAYOUT_PENDING` and was won. If a `[PLAY_STEPS]` playback was interrupted, React clears its playback-busy flag after dispatching `SNAP_GRID`; round status/balance/polling remain exactly as React last recorded them.
+5. React responds to `WEBGL_CONTEXT_RESTORED` by sending `SNAP_GRID` with the canonical grid (from the latest processed round response or `/rounds/latest`, or the idle preview grid), plus winning highlights if the canonical round is `SETTLED`/`PAYOUT_PENDING` and was won. If a `PLAY_STEPS` playback was interrupted, React clears its playback-busy flag after dispatching `SNAP_GRID`; round status/balance/polling remain exactly as React last recorded them.
 6. If restoration does not occur (or the user chooses **Reload Display**), React:
    - increments a bridge-mount generation,
    - calls `destroy()` on the old bridge (idempotent),
@@ -394,20 +402,44 @@ Teardown is triggered by **any** of:
 2. `slot-engine` returning `403 SELF_EXCLUDED` (proxied from `casino` `WAGER`, including `POST /rounds` or polling);
 3. `casino`'s `GET /v1/wallets/me` returning `403 SELF_EXCLUDED` / `GAMSTOP_EXCLUDED`, or token refresh returning `403 SELF_EXCLUDED` / terminal `401` session expiry.
 
-**Normative ordering (React route controller, executed synchronously up to the navigation step):**
+### 7.1 Shared-layer behavior (must be integrated, not bypassed)
+
+The existing `casino/frontend` shared layer owns auth wipe and broadcast:
+
+- `apiRequest` on mapped `403 SELF_EXCLUDED`/`GAMSTOP_EXCLUDED` synchronously calls `wipeSession(true)` then `broadcastAuthEvent("self-excluded")` **before** throwing `ApiError`.
+- `apiRequest` on terminal `401` refresh failure synchronously calls `wipeSession(false)` before throwing.
+- `AuthProvider` handles cross-tab `logged-out`/`self-excluded` by calling `wipeSession(...)`.
+- `wipeSession` synchronously bumps the auth generation and notifies `subscribeSession` listeners; `ProtectedRoute` then redirects/unmounts the route.
+- The shared client attaches `X-Casino-Client: web` only when callers pass `headers`; slot-engine callers pass it explicitly on every call.
+
+### 7.2 Required synchronous route teardown (normative)
+
+The route MUST NOT rely on a promise `catch` or React `useEffect` cleanup for bridge destruction: shared wipe/redirect can run before either. Register a direct `subscribeSession` listener at route mount; when it observes a session loss/generation change (`getStoredSession() === null` or `excluded` change), synchronously run the latched `teardownForSessionLoss()` **inside the `wipeSession()` notification** (before `apiRequest` throws/broadcasts and before React rerenders/navigates):
 
 1. **Latch teardown guard.** Set a synchronous `teardownRequested` ref/generation first. Every async continuation, retry, poll timer callback, command dispatcher, and state setter checks this ref and returns immediately. No new `POST`, poll, or bridge command may begin after this step.
-2. **Cancel timers and abort non-mutating requests.** Clear all polling/backoff/retry timers (`clearTimeout`), cancel queued `requestAnimationFrame` callbacks, and call `AbortController.abort()` on pending non-mutating requests (`GET /config`, `GET /rounds/latest`, `GET /rounds/{roundId}`, `GET /v1/wallets/me`). Do **not** abort or retry an in-flight mutating `POST /rounds`; instead detach its response handler (late responses are ignored via the teardown guard) because the server outcome must remain authoritative and must not be re-spun. Ignore any already-scheduled state updates.
-3. **Destroy the PixiJS bridge immediately.** Call `bridge.destroy()` synchronously; this halts ticker/animations, removes `webglcontextlost`/`webglcontextrestored`/DOM listeners, disposes textures/buffers/renderer, and removes the `<canvas>` from the container. Also remove the `ResizeObserver`, `matchMedia` change listener, and custom-event listeners in the React unmount cleanup.
-4. **Clear in-memory auth state.** Call `casino/frontend`'s session wipe:
-   - `403 SELF_EXCLUDED` (local) or cross-tab `self-excluded` → `wipeSession(true)` (excluded state; clear in-memory JWT);
-   - `LOGOUT` (cross-tab `logged-out`) or terminal `401` session expiry → `wipeSession(false)`;
+2. **Cancel timers and abort non-mutating requests.** Clear all polling/backoff/retry timers (`clearTimeout`), cancel queued `requestAnimationFrame` callbacks, and call `AbortController.abort()` on pending non-mutating requests (`GET /config`, `GET /rounds/latest`, `GET /rounds/{roundId}`, `GET /v1/wallets/me`). Do **not** abort or retry an in-flight mutating `POST /rounds`; detach its response handler (late responses are ignored via the teardown guard) because the server outcome remains authoritative and must not be re-spun.
+3. **Destroy the PixiJS bridge immediately.** Call `bridge.destroy()` synchronously; halt ticker/animations, remove `webglcontextlost`/`webglcontextrestored`/DOM listeners, dispose textures/buffers/renderer, and remove the `<canvas>` from the container. Detach the `ResizeObserver`, `matchMedia` change listener, and custom-event listeners.
+4. **Do not wipe auth or broadcast from the route listener.** The shared layer owns these:
+   - local `403 SELF_EXCLUDED`/`GAMSTOP_EXCLUDED`: `apiRequest` `wipeSession(true)` (triggers step 1–3 synchronously) → `broadcastAuthEvent("self-excluded")` once → throws `ApiError`. The route does **not** re-broadcast or wipe again.
+   - cross-tab `logged-out`/`self-excluded`: `AuthProvider` `wipeSession(...)` (triggers route listener) and does not re-broadcast. The route does not broadcast a received event.
+   - terminal `401`: shared refresh failure `wipeSession(false)` (triggers route listener) before throw. No `SELF_EXCLUDED` broadcast.
    - Never touch `localStorage`, `sessionStorage`, or tokens in DOM.
-5. **Broadcast only for locally originated exclusion.** If and only if teardown was triggered locally by `403 SELF_EXCLUDED` (from `POST /rounds`, polling, `/v1/wallets/me`, or token refresh), call `broadcastAuthEvent("self-excluded")` on `casino-auth` (token-free) so sibling tabs tear down too. Do not re-broadcast an event received from another tab, and do not broadcast on `LOGOUT` during teardown (the local logout path already broadcasts).
-6. **Navigate away from `/games/slots/:gameId`** using `navigate(target, { replace: true })` so browser Back cannot re-mount the game:
+5. **Navigation** is performed by the shared routing layer from wiped auth state (`ProtectedRoute` / router):
    - `SELF_EXCLUDED` → `/responsible-gambling` with the urgent non-promotional Responsible Gambling notice (*"Your self-exclusion is now active. All sessions have been signed out."*, `role="alert"`; zero promotional chrome);
-   - `LOGOUT` or terminal `401` session expiry → `/login?returnTo=<encoded current valid game path>` with the shared `casino` informational banner (*"You were signed out in another tab. Sign in again to continue."* or *"Your session has expired. Please sign in again."*).
-7. **Unmount cleanup.** `useEffect` cleanup runs `bridge.destroy()` again (idempotent), clears the `ResizeObserver`/listeners, and drops remaining local component state. The redirect target is public/Responsible Gambling; no PixiJS chunk work or canvas remains mounted.
+   - `LOGOUT` (cross-tab) → `/login?returnTo=<encoded current game path>` with *"You were signed out in another tab. Sign in again to continue."*;
+   - terminal `401` → `/login?returnTo=<encoded current game path>` with *"Your session has expired. Please sign in again."*
+   - Any route-level `navigate` uses `{ replace: true }`; the route catch must not issue a second navigation/redirect after the latched teardown.
+6. **Unmount cleanup** repeats `bridge.destroy()` (idempotent), clears listeners/timers, drops local state; no PixiJS canvas or slot chunk work remains mounted.
+
+### 7.3 Runtime order summary
+
+| Trigger | Synchronous sequence before navigation |
+| --- | --- |
+| Local `403 SELF_EXCLUDED` | `apiRequest` `wipeSession(true)` → route `subscribeSession` listener latches, clears timers/aborts reads, `bridge.destroy()` → `apiRequest` `broadcastAuthEvent("self-excluded")` → throw; route catch no-ops; `ProtectedRoute` redirects `/responsible-gambling`. |
+| Cross-tab `LOGOUT` / `SELF_EXCLUDED` | `AuthProvider` `wipeSession(...)` → same route listener teardown → `ProtectedRoute` redirects `/login?...` or `/responsible-gambling`. |
+| Terminal `401` | shared refresh failure `wipeSession(false)` → same route listener teardown → `ProtectedRoute` redirects `/login?...` with session-expired banner. |
+
+**Ordering invariants:** route teardown (latch, timer cancellation, read aborts, `bridge.destroy()`) is synchronous within `wipeSession()` notification and completes before throw/broadcast/navigation/unmount; shared `apiRequest`/session layer is the single owner of `wipeSession` and local-403 broadcast; no duplicate broadcast; navigation last; no retries/timers/WebGL survive; teardown is idempotent if triggered twice.
 
 **`destroy()` internal checklist** (all synchronous): stop ticker/`app.ticker`; remove `webglcontextlost`/`webglcontextrestored` and DOM listeners; dispose all textures, sprites, graphics, render targets, shader programs; call `renderer.destroy(true)` / `app.destroy(true, { children: true, texture: true, ... })` compatible with the pinned PixiJS version; remove the canvas element; clear event handlers; mark state `destroyed`.
 
@@ -416,24 +448,33 @@ Teardown is triggered by **any** of:
 ## 8. React Sequence for a Spin (Normative Flow)
 
 ```text
-mount: subscribe onEvent → bridge.mount(container, initialConfig) → READY
-       → ResizeObserver sends RESIZE
-       → receive config/wallet/latest → build canonical state → SNAP_GRID (preview or recovered grid)
-       → if latest is PAYOUT_PENDING/INITIATED/WAGER_UNKNOWN → start bounded polling
+mount: subscribe onEvent → bridge.mount(container, initialConfig)
+       bridge transitions to ready BEFORE emitting READY; mount resolves after READY dispatch
+       → commands sent synchronously inside READY handler are accepted FIFO:
+         RESIZE(width,height) then SNAP_GRID(canonical preview/recovered grid)
+       → receive config/wallet/latest → build canonical state → start bounded polling if needed
 
 spin click (guarded):
-  guard: not spinning && not playbackBusy && not polling && not contextLost && not modalOpen
+  guard: not spinning && not playbackBusy && not polling && not contextLost && not modalOpen && not torn down
   disable Spin + bet controls synchronously (ref guard + disabled state)
   mint one Idempotency-Key (crypto.randomUUID) for this exact bet intent
-  POST /v1/slots/{gameId}/rounds { coinValueMinorUnits } with Idempotency-Key
-  on 200 SETTLED/PAYOUT_PENDING:
-     set canonical round; update displayed balance rules (ui-spec §6.3)
-     sendCommand({ type: "PLAY_STEPS", roundId, steps: normalizedSteps })
+  POST /v1/slots/{gameId}/rounds { coinValueMinorUnits } with Idempotency-Key and X-Casino-Client: web
+  on 200:
+     FIRST validate/normalize full round (status, fields, steps[] adapter) — if malformed for
+       SETTLED/PAYOUT_PENDING, handle fatal safe error WITHOUT applying balance/canonical state
+     set canonical round; update displayed balance per ui-spec §5.3 (dispatch casino:balance-changed)
+     if SETTLED/PAYOUT_PENDING: sendCommand({ type: "PLAY_STEPS", roundId, steps: normalizedSteps })
+     if PAYOUT_PENDING: start bounded polling immediately (first poll 1s) while playback runs
      await PLAYBACK_COMPLETE (or context-loss restore) before re-enabling per round status
   on 202/409 ROUND_IN_PROGRESS:
      do NOT mint a new key; poll GET /rounds/{roundId} honoring Retry-After/backoff
+  on 503 ProblemDetail errorCode = WAGER_NOT_COMMITTED (terminal persisted FAILED replay):
+     stop same-key retry; clear intent; SPIN_NOT_COMMITTED; GET /rounds/latest recovery;
+     next Spin mints a fresh key; never fabricate balance/outcome
+  on network/timeout/ambiguous 503 (no WAGER_NOT_COMMITTED marker):
+     preserve exact key/body; safe Retry of same intent (no new key); no fabricated balance
   on 422 INSUFFICIENT_FUNDS / 403 SELF_EXCLUDED / 404 / 400 / 409 other:
-     map per ui-spec §4; 403 runs teardown §7
+     map per ui-spec §4; shared apiRequest performs 403 wipe+broadcast; route session listener tears down §7
 ```
 
 `RENDER_ERROR`, `WEBGL_CONTEXT_LOST`, `WEBGL_CONTEXT_RESTORED`, and teardown never trigger a new `POST /rounds`.
@@ -455,8 +496,9 @@ spin click (guarded):
 These are wire-contract naming/shape questions only; the bridge's canonical types above are fixed for WI-SE-011/012, with a small adapter mapping the published OpenAPI schema into them:
 
 1. **Step win amount fields:** this contract expects exact integer minor-unit fields (`lineWinMinorUnits`, `totalWinMinorUnits`) in the bridge payload. Confirm whether `openapi.yaml` also exposes integer minor units in `steps[]` (recommended; avoids float conversion) or uses decimal `lineWin`/`totalWin` strings/numbers that React must map losslessly.
-2. **Round payload nullability:** confirm `steps`, `totalWin`, `mathVersion` are `null` on unresolved statuses (`INITIATED`, `WAGER_UNKNOWN`, pre-resolution `FAILED`/`RECONCILIATION_REQUIRED`) as assumed in `ui-spec.md` §4.7; the adapter must handle both absent and null defensively.
+2. **Round payload nullability:** confirm `steps`, `totalWin`, `mathModelId`, `mathVersion`, `mathHash` are `null` on unresolved statuses (`INITIATED`, `WAGER_UNKNOWN`, pre-resolution `FAILED`/`RECONCILIATION_REQUIRED`) as assumed in `ui-spec.md` §4.6 and §5.2; the adapter must handle both absent and null defensively.
 3. **`202` vs `409 ROUND_IN_PROGRESS`:** confirm exact status and body shape (`roundId`, `status`, `Retry-After` header) for in-flight same-key replay; the UI supports both and prefers `Retry-After`, falling back to the bounded backoff schedule.
 4. **Config field names:** confirm `displayName`, `gridDimensions.reelHeights`, `paylines[].paylineId`/`rows`, `symbols[].id`/`label`/`role`, `paytable[].symbolId`/`matchCount`/`scope`/`payInCredits`, `coinValuesMinorUnits`, `defaultCoinValueMinorUnits`, `costInCredits`, `targetRtpBps`, `mathVersion`, `presentation` from `GET /config`.
 5. **Idempotency & error codes:** confirm `Idempotency-Key` format/header and RFC 7807 `errorCode` values used by UI state mapping (`GAME_NOT_FOUND`, `ROUND_NOT_FOUND`, `ROUND_IN_PROGRESS`, `ACTIVE_ROUND_IN_PROGRESS`, `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_KEY_CONFLICT`, `RATE_LIMIT_EXCEEDED`, `SELF_EXCLUDED`, `VALIDATION_ERROR`, `SERVICE_UNAVAILABLE`).
 6. **Lobby `GameCatalogItem.launchPath`:** confirm additive nullable `launchPath: string | null` and `classic-3reel` catalog fields (`gameId`, `name`, `category`, `status`, `description`).
+7. **Terminal persisted `FAILED` replay marker (required for safe 503 mapping):** the architecture persists synthetic `failure_code='WAGER_NOT_COMMITTED'` / `failure_http_status=503` and replays it as RFC 7807 `503`. `openapi.yaml` MUST make this replay distinguishable from an ambiguous/transient `503`: recommended `errorCode: "WAGER_NOT_COMMITTED"` on HTTP `503` (with identifying `type`/`title`), while ambiguous/transient `503` uses `errorCode: "SERVICE_UNAVAILABLE"` (or network error). The UI treats only the exact `WAGER_NOT_COMMITTED` marker as terminal persisted failure (stops same-key retry, `SPIN_NOT_COMMITTED`, `/rounds/latest` recovery, fresh key on next intent); every other `503`/network error is ambiguous/transient and may safely retry the exact same `Idempotency-Key`. The existing WI-SE-003 draft's blanket `SERVICE_UNAVAILABLE` mapping for all other `FAILED` replays does not satisfy this distinction.
