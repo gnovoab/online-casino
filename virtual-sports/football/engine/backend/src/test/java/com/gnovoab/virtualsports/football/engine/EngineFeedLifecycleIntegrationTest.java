@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.virtualsports.football.engine.league.FixtureSchedule;
 import com.gnovoab.virtualsports.football.engine.league.LeagueScheduler;
+import com.gnovoab.virtualsports.football.engine.league.LeagueService;
 import com.gnovoab.virtualsports.football.engine.match.MatchSchedulingPort.FixtureCreationRequest;
 import com.gnovoab.virtualsports.football.engine.match.MatchSchedulingPort.FixtureCreationResult;
 import com.gnovoab.virtualsports.football.engine.match.MatchSchedulingPort.LeaseClaim;
@@ -78,7 +79,9 @@ class EngineFeedLifecycleIntegrationTest {
     }
   }
 
-  @Autowired private LeagueScheduler scheduler;
+  private LeagueScheduler scheduler;
+  @Autowired private Clock clock;
+  @Autowired private LeagueService leagueService;
   @Autowired private MatchService matchService;
   @Autowired private SelectionResultRepository selectionResultRepository;
   @Autowired private MatchSimulator matchSimulator;
@@ -91,6 +94,7 @@ class EngineFeedLifecycleIntegrationTest {
   void resetDatabaseAndClock() {
     truncateAll();
     CLOCK.set(T0);
+    scheduler = new LeagueScheduler(clock, leagueService, matchService, fixtureSchedule);
   }
 
   private void truncateAll() {

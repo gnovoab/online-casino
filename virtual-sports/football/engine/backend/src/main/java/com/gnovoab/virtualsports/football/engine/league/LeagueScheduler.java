@@ -31,6 +31,7 @@ public class LeagueScheduler {
   private final FixtureSchedule fixtureSchedule;
   private Optional<Instant> lastHandledKickoff = Optional.empty();
   private Optional<Instant> lastSkippedKickoff = Optional.empty();
+  private Instant lastTickAt = Instant.MIN;
 
   public LeagueScheduler(
       Clock clock,
@@ -46,6 +47,11 @@ public class LeagueScheduler {
   /** Runs one scheduler tick; DB lock timeouts abort the tick so the runner backs off. */
   public void tick() {
     Instant now = clock.instant();
+    if (now.isBefore(lastTickAt)) {
+      lastHandledKickoff = Optional.empty();
+      lastSkippedKickoff = Optional.empty();
+    }
+    lastTickAt = now;
     League league = leagueService.ensureActiveLeague(now);
     Optional<Instant> dueKickoff = fixtureSchedule.dueKickoff(now);
     if (dueKickoff.isPresent()) {
