@@ -101,7 +101,8 @@ val gatedPackageIncludes = listOf(
     "com.gnovoab.casino.player.*",
     "com.gnovoab.casino.wallet.*",
     "com.gnovoab.casino.player.compliance",
-    "com.gnovoab.casino.shared.security.*"
+    "com.gnovoab.casino.shared.security.*",
+    "com.gnovoab.casino.shared.security"
 )
 
 // Guards against a vacuous coverage gate: the verification rule silently passes when its
@@ -121,13 +122,17 @@ val verifyJacocoScope = tasks.register("verifyJacocoScope") {
         val root = factory.newDocumentBuilder().parse(report.get().asFile).documentElement
         val totalLines = mutableMapOf<String, Int>()
         val matchers = includes.associateWith { pattern ->
-            Regex(pattern.split(Regex("(?<=[*?])|(?=[*?])")).joinToString("") {
-                when (it) {
-                    "*" -> ".*"
-                    "?" -> "."
-                    else -> Regex.escape(it)
-                }
-            })
+            if (pattern.endsWith(".*")) {
+                Regex(Regex.escape(pattern.removeSuffix(".*")) + "(?:\\..*)?")
+            } else {
+                Regex(pattern.split(Regex("(?<=[*?])|(?=[*?])")).joinToString("") {
+                    when (it) {
+                        "*" -> ".*"
+                        "?" -> "."
+                        else -> Regex.escape(it)
+                    }
+                })
+            }
         }
         val packages = root.getElementsByTagName("package")
         for (i in 0 until packages.length) {

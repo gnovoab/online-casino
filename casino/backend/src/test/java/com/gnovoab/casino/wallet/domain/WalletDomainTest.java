@@ -107,4 +107,19 @@ class WalletDomainTest {
     assertThat(response.gameId()).isEqualTo("classic-3reel");
     assertThat(response.createdAt()).isEqualTo(NOW);
   }
+
+  @Test
+  @DisplayName("WalletProperties defaults null caps and non-positive window hours")
+  void walletPropertiesDefaults() {
+    var defaults = new com.gnovoab.casino.wallet.config.WalletProperties(null, null, 0L);
+    assertThat(defaults.maxWagerAmount()).isEqualByComparingTo("10000.00");
+    assertThat(defaults.maxPayoutAmount()).isEqualByComparingTo("1000000.00");
+    assertThat(defaults.selfExcludedPayoutWindowHours()).isEqualTo(48L);
+    var custom =
+        new com.gnovoab.casino.wallet.config.WalletProperties(
+            new BigDecimal("1000.00"), new BigDecimal("250000.00"), 24L);
+    assertThat(custom.maxWagerAmount()).isEqualByComparingTo("1000.00");
+    assertThat(custom.maxPayoutAmount()).isEqualByComparingTo("250000.00");
+    assertThat(custom.selfExcludedPayoutWindowHours()).isEqualTo(24L);
+  }
 }

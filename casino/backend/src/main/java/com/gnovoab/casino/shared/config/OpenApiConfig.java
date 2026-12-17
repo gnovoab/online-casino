@@ -6,6 +6,7 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import org.springdoc.core.models.GroupedOpenApi;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -39,14 +40,15 @@ public class OpenApiConfig {
                     new SecurityScheme()
                         .type(SecurityScheme.Type.APIKEY)
                         .in(SecurityScheme.In.COOKIE)
-                        .name(RefreshCookieSupport.COOKIE_NAME))
-                .addSecuritySchemes(
-                    INTERNAL_SERVICE_BEARER_AUTH_SCHEME,
-                    new SecurityScheme()
-                        .type(SecurityScheme.Type.HTTP)
-                        .scheme("bearer")
-                        .bearerFormat("JWT")
-                        .description(
-                            "Per-service RS256 (SHA256withRSA) Service JWT for /v1/internal/** endpoints")));
+                        .name(RefreshCookieSupport.COOKIE_NAME)));
+  }
+
+  @Bean
+  public GroupedOpenApi publicApi() {
+    return GroupedOpenApi.builder()
+        .group("public")
+        .pathsToMatch("/**")
+        .pathsToExclude("/v1/internal/**")
+        .build();
   }
 }

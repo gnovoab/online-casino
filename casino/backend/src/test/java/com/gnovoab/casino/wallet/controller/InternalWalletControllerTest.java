@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedService;
+import com.gnovoab.casino.wallet.config.WalletProperties;
 import com.gnovoab.casino.wallet.domain.InternalWalletMutationRequest;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
@@ -34,7 +35,10 @@ class InternalWalletControllerTest {
   @BeforeEach
   void setUp() {
     walletService = mock(WalletService.class);
-    controller = new InternalWalletController(walletService);
+    controller =
+        new InternalWalletController(
+            walletService,
+            new WalletProperties(new BigDecimal("10000.00"), new BigDecimal("1000000.00"), 48L));
   }
 
   @Test
@@ -191,6 +195,121 @@ class InternalWalletControllerTest {
           assertThat(ce.getErrorCode()).isEqualTo("UNAUTHORIZED");
         });
     verifyNoInteractions(walletService);
+  }
+
+  @Test
+  @DisplayName("Per-service caps and per-operation amount bounds reject 400 before service")
+  void perServiceCapAndAmountValidation() {
+    var auth = authentication(Set.of("classic-3reel"));
+    for (InternalWalletMutationRequest request :
+        new InternalWalletMutationRequest[] {
+          new InternalWalletMutationRequest(
+              new BigDecimal("1000.01"), "classic-3reel", "round-001"),
+          new InternalWalletMutationRequest(new BigDecimal("1.999"), "classic-3reel", "round-001"),
+          new InternalWalletMutationRequest(new BigDecimal("0.00"), "classic-3reel", "round-001"),
+          new InternalWalletMutationRequest(
+              new BigDecimal("10000.01"), "classic-3reel", "round-001"),
+          new InternalWalletMutationRequest(new BigDecimal("2.50"), "classic-3reel", "bad space")
+        }) {
+      assertThatThrownBy(() ->
+              controller.debitGameWager(UUID.randomUUID(), "wager:round-001", null, request, auth))
+          .isInstanceOf(CasinoException.class)
+          .satisfies(ex -> {
+            CasinoException ce = (CasinoException) ex;
+            assertThat(ce.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(ce.getErrorCode()).isEqualTo("VALIDATION_ERROR");
+          });
+    }
+
+    assertThatThrownBy(() ->
+            controller.debitGameWager(
+                UUID.randomUUID(),
+                null,
+                null,
+                new InternalWalletMutationRequest(
+                    new BigDecimal("2.50"), "classic-3reel", "round-001"),
+                auth))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(
+            ex -> assertThat(((CasinoException) ex).getErrorCode()).isEqualTo("VALIDATION_ERROR"));
+    assertThatThrownBy(() ->
+            controller.debitGameWager(
+                UUID.randomUUID(),
+                "short",
+                null,
+                new InternalWalletMutationRequest(
+                    new BigDecimal("2.50"), "classic-3reel", "round-001"),
+                auth))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(
+            ex -> assertThat(((CasinoException) ex).getErrorCode()).isEqualTo("VALIDATION_ERROR"));
+    verifyNoInteractions(walletService);
+  }
+
+  @Test
+  @DisplayName("Authorized PAYOUT delegates and enforces per-service payout cap")
+  void authorizedPayoutDelegates() {
+    UUID playerId = UUID.randomUUID();
+    var auth = authentication(Set.of("classic-3reel"));
+    InternalWalletMutationRequest request =
+        new InternalWalletMutationRequest(new BigDecimal("12.50"), "classic-3reel", "round-001");
+    WalletTransactionResponse response =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            TransactionType.PAYOUT,
+            new BigDecimal("12.50"),
+            new BigDecimal("112.50"),
+            "classic-3reel",
+            "round-001",
+            Instant.parse("2026-12-16T10:00:00Z"));
+    when(walletService.creditGamePayout(
+            playerId,
+            "payout:round-001",
+            new BigDecimal("12.50"),
+            "round-001",
+            "classic-3reel",
+            "slot-engine"))
+        .thenReturn(response);
+
+    var result = controller.creditGamePayout(playerId, "payout:round-001", null, request, auth);
+    assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(result.getBody()).isEqualTo(response);
+
+    InternalWalletMutationRequest tooLarge =
+        new InternalWalletMutationRequest(
+            new BigDecimal("250000.01"), "classic-3reel", "round-002");
+    assertThatThrownBy(
+            () -> controller.creditGamePayout(playerId, "payout:round-002", null, tooLarge, auth))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(
+            ex -> assertThat(((CasinoException) ex).getErrorCode()).isEqualTo("VALIDATION_ERROR"));
+  }
+
+  @Test
+  @DisplayName("Authorized lookup delegates and returns service response")
+  void authorizedLookupDelegates() {
+    UUID playerId = UUID.randomUUID();
+    var auth = authentication(Set.of("classic-3reel"));
+    WalletTransactionResponse response =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            TransactionType.WAGER,
+            new BigDecimal("2.50"),
+            new BigDecimal("97.50"),
+            "classic-3reel",
+            "round-001",
+            Instant.parse("2026-12-16T10:00:00Z"));
+    when(walletService.getLedgerEntry(
+            playerId, "round-001", TransactionType.WAGER, "classic-3reel"))
+        .thenReturn(response);
+
+    var result =
+        controller.getLedgerEntry(
+            playerId, "round-001", TransactionType.WAGER, "classic-3reel", null, auth);
+    assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(result.getBody()).isEqualTo(response);
   }
 
   private static UsernamePasswordAuthenticationToken authentication(Set<String> allowedGameIds) {

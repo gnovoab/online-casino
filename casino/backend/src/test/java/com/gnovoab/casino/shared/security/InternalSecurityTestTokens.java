@@ -5,26 +5,30 @@ import java.time.Instant;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
 /** Shared test key/token helper for internal service integration tests. */
-final class InternalSecurityTestTokens {
+public final class InternalSecurityTestTokens {
 
-  static final KeyPair SERVICE_KEY = ServiceJwtTestSupport.generateKeyPair();
-  static final String KID = "slot-engine-2026-01";
-  static final String ISSUER = "slot-engine";
+  public static final KeyPair SERVICE_KEY = ServiceJwtTestSupport.generateKeyPair();
+  public static final String KID = "slot-engine-2026-01";
+  public static final String ISSUER = "slot-engine";
 
   private InternalSecurityTestTokens() {}
 
-  static String servicePublicPem() {
+  public static String servicePublicPem() {
     return ServiceJwtTestSupport.publicPem(SERVICE_KEY);
   }
 
-  static void registerTestKey(DynamicPropertyRegistry registry) {
+  public static void registerTestKey(DynamicPropertyRegistry registry) {
     registry.add(
         "casino.security.internal-services.clients.slot-engine.keys.slot-engine-2026-01",
         InternalSecurityTestTokens::servicePublicPem);
   }
 
-  static String validServiceToken() {
+  public static String validServiceToken() {
+    return validServiceToken(Instant.now());
+  }
+
+  public static String validServiceToken(Instant now) {
     return ServiceJwtTestSupport.signServiceToken(
-        SERVICE_KEY, KID, ISSUER, Instant.now().getEpochSecond(), null);
+        SERVICE_KEY, KID, ISSUER, now.getEpochSecond(), null);
   }
 }

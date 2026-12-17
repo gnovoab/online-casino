@@ -3,10 +3,12 @@ package com.gnovoab.casino.wallet.controller;
 import com.gnovoab.casino.shared.config.OpenApiConfig;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedService;
+import com.gnovoab.casino.wallet.config.WalletProperties;
 import com.gnovoab.casino.wallet.domain.InternalWalletMutationRequest;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.service.WalletService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -16,6 +18,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import java.math.BigDecimal;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
@@ -31,6 +34,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+@Hidden
 @RestController
 @RequestMapping("/v1/internal/wallets/{playerId}")
 @Tag(
@@ -40,9 +44,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class InternalWalletController {
 
   private final WalletService walletService;
+  private final WalletProperties walletProperties;
 
-  public InternalWalletController(WalletService walletService) {
+  public InternalWalletController(WalletService walletService, WalletProperties walletProperties) {
     this.walletService = walletService;
+    this.walletProperties = walletProperties;
   }
 
   @PostMapping("/wagers")
@@ -100,11 +106,10 @@ public class InternalWalletController {
                   "Deterministic idempotency key (8-128 printable non-whitespace ASCII chars)",
               required = true)
           @RequestHeader(name = "Idempotency-Key", required = true)
-          @NotNull
           @Pattern(
               regexp = "^[\\x21-\\x7E]{8,128}$",
               message = "Idempotency-Key must be 8-128 printable non-whitespace ASCII characters")
-          String idempotencyKey,
+          @Nullable String idempotencyKey,
       @Parameter(description = "Optional correlation ID for distributed tracing", required = false)
           @RequestHeader(name = "X-Correlation-Id", required = false)
           @Pattern(regexp = "^[A-Za-z0-9._-]{1,128}$")
@@ -113,12 +118,17 @@ public class InternalWalletController {
       Authentication authentication) {
 
     AuthenticatedService principal = requireServicePrincipal(authentication);
+    validateIdempotencyKey(idempotencyKey);
+    String validIdempotencyKey = java.util.Objects.requireNonNull(idempotencyKey);
+    validateMutationRequest(request);
+    validateAmountBounds(request.amount(), walletProperties.maxWagerAmount());
     requireAllowedGame(principal, request.gameId());
+    enforceServiceCap(request.amount(), principal.maxWagerAmount());
 
     WalletTransactionResponse response =
         walletService.debitGameWager(
             playerId,
-            idempotencyKey,
+            validIdempotencyKey,
             request.amount(),
             request.externalReferenceId(),
             request.gameId(),
@@ -188,11 +198,10 @@ public class InternalWalletController {
                   "Deterministic idempotency key (8-128 printable non-whitespace ASCII chars)",
               required = true)
           @RequestHeader(name = "Idempotency-Key", required = true)
-          @NotNull
           @Pattern(
               regexp = "^[\\x21-\\x7E]{8,128}$",
               message = "Idempotency-Key must be 8-128 printable non-whitespace ASCII characters")
-          String idempotencyKey,
+          @Nullable String idempotencyKey,
       @Parameter(description = "Optional correlation ID for distributed tracing", required = false)
           @RequestHeader(name = "X-Correlation-Id", required = false)
           @Pattern(regexp = "^[A-Za-z0-9._-]{1,128}$")
@@ -201,12 +210,17 @@ public class InternalWalletController {
       Authentication authentication) {
 
     AuthenticatedService principal = requireServicePrincipal(authentication);
+    validateIdempotencyKey(idempotencyKey);
+    String validIdempotencyKey = java.util.Objects.requireNonNull(idempotencyKey);
+    validateMutationRequest(request);
+    validateAmountBounds(request.amount(), walletProperties.maxPayoutAmount());
     requireAllowedGame(principal, request.gameId());
+    enforceServiceCap(request.amount(), principal.maxPayoutAmount());
 
     WalletTransactionResponse response =
         walletService.creditGamePayout(
             playerId,
-            idempotencyKey,
+            validIdempotencyKey,
             request.amount(),
             request.externalReferenceId(),
             request.gameId(),
@@ -314,6 +328,65 @@ public class InternalWalletController {
       java.util.regex.Pattern.compile("^[A-Za-z0-9._:/-]{1,128}$");
   private static final java.util.regex.Pattern GAME_ID_PATTERN =
       java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
+
+  private static final BigDecimal MIN_GAME_AMOUNT = new BigDecimal("0.01");
+
+  private static void validateIdempotencyKey(@Nullable String idempotencyKey) {
+    if (idempotencyKey == null) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "A required request header is missing.");
+    }
+    if (!java.util.regex.Pattern.compile("^[\\x21-\\x7E]{8,128}$")
+        .matcher(idempotencyKey)
+        .matches()) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Header 'Idempotency-Key' must match ^[\\x21-\\x7E]{8,128}$.");
+    }
+  }
+
+  private static void validateMutationRequest(InternalWalletMutationRequest request) {
+    if (request == null
+        || request.amount() == null
+        || request.externalReferenceId() == null
+        || request.gameId() == null
+        || !EXTERNAL_REFERENCE_PATTERN.matcher(request.externalReferenceId()).matches()
+        || !GAME_ID_PATTERN.matcher(request.gameId()).matches()) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Request validation failed.");
+    }
+  }
+
+  private static void validateAmountBounds(@Nullable BigDecimal amount, BigDecimal maxAmount) {
+    if (amount == null
+        || amount.scale() > 2
+        || amount.compareTo(MIN_GAME_AMOUNT) < 0
+        || amount.compareTo(maxAmount) > 0) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Amount is outside the allowed bounds or scale.");
+    }
+  }
+
+  private static void enforceServiceCap(BigDecimal amount, @Nullable BigDecimal serviceMax) {
+    if (serviceMax != null && amount.compareTo(serviceMax) > 0) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Amount exceeds the maximum allowed for the authenticated game service.");
+    }
+  }
 
   private static AuthenticatedService requireServicePrincipal(
       @Nullable Authentication authentication) {

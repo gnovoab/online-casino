@@ -796,7 +796,7 @@ components:
 
     TransactionType:
       type: string
-      enum: [DEPOSIT, WITHDRAWAL]
+      enum: [DEPOSIT, WITHDRAWAL, WAGER, PAYOUT]
 
     WalletTransactionResponse:
       type: object
@@ -818,6 +818,16 @@ components:
           type: number
           format: decimal
           example: 350.00
+        gameId:
+          type: string
+          nullable: true
+          description: Game identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL
+          example: classic-3reel
+        externalReferenceId:
+          type: string
+          nullable: true
+          description: Game-side round identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL
+          example: '0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f'
         createdAt:
           type: string
           format: date-time

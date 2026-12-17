@@ -407,7 +407,7 @@ export interface components {
             amount: number;
         };
         /** @enum {string} */
-        TransactionType: "DEPOSIT" | "WITHDRAWAL";
+        TransactionType: "DEPOSIT" | "WITHDRAWAL" | "WAGER" | "PAYOUT";
         WalletTransactionResponse: {
             /** Format: uuid */
             transactionId: string;
@@ -424,6 +424,10 @@ export interface components {
              * @example 350
              */
             balanceAfter: number;
+            /** @description Game identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL */
+            gameId?: string | null;
+            /** @description Game-side round identifier populated for WAGER/PAYOUT, null for DEPOSIT/WITHDRAWAL */
+            externalReferenceId?: string | null;
             /**
              * Format: date-time
              * @example 2026-12-11T10:20:00Z

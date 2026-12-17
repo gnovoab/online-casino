@@ -24,6 +24,7 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -174,6 +175,20 @@ public class GlobalExceptionHandler {
             HttpStatus.BAD_REQUEST,
             "Malformed Request",
             "Request body is missing or malformed.",
+            "VALIDATION_ERROR");
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(problem);
+  }
+
+  @ExceptionHandler(HandlerMethodValidationException.class)
+  public ResponseEntity<ProblemDetail> handleMethodValidation(HandlerMethodValidationException ex) {
+    LOG.info("Request parameter validation failed");
+    ProblemDetail problem =
+        buildProblemDetail(
+            HttpStatus.BAD_REQUEST,
+            "Validation Failed",
+            "A request parameter is malformed or has an unsupported value.",
             "VALIDATION_ERROR");
     return ResponseEntity.status(HttpStatus.BAD_REQUEST)
         .contentType(MediaType.APPLICATION_PROBLEM_JSON)

@@ -15,6 +15,7 @@ import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.shared.error.CasinoException;
+import com.gnovoab.casino.wallet.config.WalletProperties;
 import com.gnovoab.casino.wallet.domain.IdempotencyRecord;
 import com.gnovoab.casino.wallet.domain.LedgerEntry;
 import com.gnovoab.casino.wallet.domain.TransactionType;
@@ -23,6 +24,7 @@ import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.repository.IdempotencyRecordRepository;
 import com.gnovoab.casino.wallet.repository.LedgerEntryRepository;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -64,7 +66,9 @@ class WalletTransactionServiceTest {
             walletRepository,
             ledgerEntryRepository,
             idempotencyRecordRepository,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            new WalletProperties(new BigDecimal("10000.00"), new BigDecimal("1000000.00"), 48L),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            new SimpleMeterRegistry());
   }
 
   @Test
