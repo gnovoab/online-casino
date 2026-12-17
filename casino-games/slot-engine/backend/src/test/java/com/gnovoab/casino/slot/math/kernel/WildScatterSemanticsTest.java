@@ -207,6 +207,26 @@ class WildScatterSemanticsTest {
   }
 
   @Test
+  @DisplayName(
+      "Scatter count is per SCATTER symbol, not aggregated across different scatter symbols")
+  void scatterCountsArePerSymbolNotAggregate() {
+    List<SymbolDef> symbols = List.of(CHERRY, SCAT1, SCAT2);
+    List<PaytableEntry> paytable =
+        List.of(
+            new PaytableEntry("SCAT1", 2, PaytableScope.SCATTER, 5L),
+            new PaytableEntry("SCAT2", 2, PaytableScope.SCATTER, 5L));
+    MathPack pack =
+        KernelTestSupport.singleRowPack(
+            symbols, paytable, List.of("SCAT1", "SCAT2", "CHERRY"), 1000L, 7L);
+    Evaluation evaluation = evaluate(pack, 0, 0, 0);
+    assertThat(evaluation.totalWinMinorUnits()).isZero();
+    assertThat(evaluation.steps())
+        .containsExactly(
+            new StepEvent.SpinLand(List.of(List.of("SCAT1"), List.of("SCAT2"), List.of("CHERRY"))),
+            new StepEvent.RoundComplete(0L));
+  }
+
+  @Test
   @DisplayName("Mixed line + scatter wins sum then clamp once at maxWinCapInCredits")
   void mixedLineScatterAndCap() {
     List<SymbolDef> symbols = List.of(CHERRY, SCAT1);

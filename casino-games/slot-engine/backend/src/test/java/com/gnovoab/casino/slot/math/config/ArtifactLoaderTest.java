@@ -98,6 +98,22 @@ class ArtifactLoaderTest {
   }
 
   @Test
+  @DisplayName("weightedTables is optional and defaults to an empty list when omitted")
+  void optionalWeightedTablesDefaultsEmpty() {
+    String original = ConfigTestSupport.fixtureString(ConfigTestSupport.PACK_SOURCE);
+    String without = original.replace("  \"weightedTables\": [],\n", "");
+    assertThat(without).isNotEqualTo(original).doesNotContain("weightedTables");
+    LoadedMathPack loaded =
+        MathPackLoader.parse(without.getBytes(StandardCharsets.UTF_8), "no-weighted.json");
+    assertThat(loaded.pack().weightedTables()).isEmpty();
+    MathValidator.validateWithoutReport(
+        ConfigTestSupport.baseDescriptor(),
+        ConfigTestSupport.DESCRIPTOR_SOURCE,
+        loaded,
+        EffectiveLimits.adrDefaults());
+  }
+
+  @Test
   @DisplayName("Path loaders read valid artifacts and wrap IO failures")
   void pathLoaders(@TempDir Path tempDir) throws Exception {
     Path descriptorFile = tempDir.resolve("descriptor.json");

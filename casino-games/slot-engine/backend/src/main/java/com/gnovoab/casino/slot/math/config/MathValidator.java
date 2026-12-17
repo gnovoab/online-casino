@@ -28,6 +28,7 @@ import java.util.regex.Pattern;
 public final class MathValidator {
 
   public static final long MIN_MONTE_CARLO_SPINS = 10_000_000L;
+  public static final long EXACT_COMBINATION_LIMIT = 10_000_000L;
   private static final Pattern KEBAB_ID = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
   private static final Pattern SEMVER =
       Pattern.compile("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$");
@@ -53,16 +54,40 @@ public final class MathValidator {
       VerificationReport report,
       String reportSource,
       EffectiveLimits limits) {
-    validateWithoutReport(descriptor, descriptorSource, loadedPack, limits);
-    validateReport(loadedPack, report, reportSource);
+    validateFull(
+        descriptor,
+        descriptorSource,
+        loadedPack,
+        report,
+        reportSource,
+        limits,
+        MIN_MONTE_CARLO_SPINS);
   }
 
-  private static void validateDescriptorBasics(GameDescriptor descriptor, String source) {
+  /**
+   * Gate-8 report validation with an explicit spin-count floor. Production callers must use the
+   * fixed 10,000,000-spin overload; the explicit floor exists only for deterministic verification
+   * runner tests that exercise report generation with a small fixed spin count.
+   */
+  public static void validateFull(
+      GameDescriptor descriptor,
+      String descriptorSource,
+      LoadedMathPack loadedPack,
+      VerificationReport report,
+      String reportSource,
+      EffectiveLimits limits,
+      long minimumSpinCount) {
+    validateWithoutReport(descriptor, descriptorSource, loadedPack, limits);
+    validateReport(loadedPack, report, reportSource, minimumSpinCount);
+  }
+
+  public static void validateDescriptorBasics(GameDescriptor descriptor, String source) {
     String gameId = requireNonBlank(descriptor.gameId(), source, "$.gameId", "gameId");
     if (!KEBAB_ID.matcher(gameId).matches()) {
       throw error(
           source, "$.gameId", "gameId must match ^[a-z0-9][a-z0-9-]{0,63}$ (got '" + gameId + "')");
     }
+    TrademarkPolicy.check(source, "$.gameId", gameId, "gameId");
     String displayName =
         requireNonBlank(descriptor.displayName(), source, "$.displayName", "displayName");
     TrademarkPolicy.check(source, "$.displayName", displayName, "displayName");
@@ -91,6 +116,8 @@ public final class MathValidator {
           "$.mathModelRef.mathModelId",
           "mathModelId must match ^[a-z0-9][a-z0-9-]{0,63}$ (got '" + mathModelId + "')");
     }
+    TrademarkPolicy.check(
+        source, "$.mathModelRef.mathModelId", mathModelId, "mathModelRef.mathModelId");
     String activeVersion =
         requireNonBlank(
             descriptor.mathModelRef().activeVersion(),
@@ -103,6 +130,8 @@ public final class MathValidator {
           "$.mathModelRef.activeVersion",
           "activeVersion must be SemVer MAJOR.MINOR.PATCH (got '" + activeVersion + "')");
     }
+    TrademarkPolicy.check(
+        source, "$.mathModelRef.activeVersion", activeVersion, "mathModelRef.activeVersion");
 
     BettingConfig betting = descriptor.betting();
     List<Long> coins = betting.coinValuesMinorUnits();
@@ -162,6 +191,10 @@ public final class MathValidator {
       throw error(
           source, "$.version", "version must be SemVer MAJOR.MINOR.PATCH (got '" + version + "')");
     }
+    TrademarkPolicy.check(source, "$.version", version, "version");
+    String mechanicType =
+        requireNonBlank(pack.mechanicType(), source, "$.mechanicType", "mechanicType");
+    TrademarkPolicy.check(source, "$.mechanicType", mechanicType, "mechanicType");
     if (!"FIXED_PAYLINES".equals(pack.mechanicType())) {
       throw error(
           source,
@@ -269,11 +302,10 @@ public final class MathValidator {
   }
 
   private static void validateEvaluation(MathPack pack, String source) {
-    if (!"PAYLINES_LEFT_TO_RIGHT".equals(pack.evaluation().mode())) {
-      throw error(
-          source,
-          "$.evaluation.mode",
-          "unsupported evaluation mode '" + pack.evaluation().mode() + "'");
+    String mode = requireNonBlank(pack.evaluation().mode(), source, "$.evaluation.mode", "mode");
+    TrademarkPolicy.check(source, "$.evaluation.mode", mode, "evaluation mode");
+    if (!"PAYLINES_LEFT_TO_RIGHT".equals(mode)) {
+      throw error(source, "$.evaluation.mode", "unsupported evaluation mode '" + mode + "'");
     }
     if (pack.evaluation().costInCredits() <= 0L) {
       throw error(source, "$.evaluation.costInCredits", "costInCredits must be a positive integer");
@@ -289,6 +321,7 @@ public final class MathValidator {
       String path = "$.evaluation.paylines[" + i + "]";
       PaylineDef payline = paylines.get(i);
       String id = requireNonBlank(payline.id(), source, path + ".id", "payline id");
+      TrademarkPolicy.check(source, path + ".id", id, "payline id");
       if (!ids.add(id)) {
         throw error(source, path + ".id", "duplicate payline id '" + id + "'");
       }
@@ -329,12 +362,15 @@ public final class MathValidator {
     for (int i = 0; i < paytable.size(); i++) {
       String path = "$.paytable[" + i + "]";
       PaytableEntry entry = paytable.get(i);
-      SymbolDef symbol = symbolsById.get(entry.symbolId());
+      String paytableSymbolId =
+          requireNonBlank(entry.symbolId(), source, path + ".symbolId", "paytable symbolId");
+      TrademarkPolicy.check(source, path + ".symbolId", paytableSymbolId, "paytable symbolId");
+      SymbolDef symbol = symbolsById.get(paytableSymbolId);
       if (symbol == null) {
         throw error(
             source,
             path + ".symbolId",
-            "paytable references undeclared symbol '" + entry.symbolId() + "'");
+            "paytable references undeclared symbol '" + paytableSymbolId + "'");
       }
       if (entry.scope() == null) {
         throw error(source, path + ".scope", "paytable scope is required");
@@ -396,14 +432,17 @@ public final class MathValidator {
       ReelSet reelSet = reelSets.get(i);
       String reelSetId =
           requireNonBlank(reelSet.reelSetId(), source, path + ".reelSetId", "reelSetId");
+      TrademarkPolicy.check(source, path + ".reelSetId", reelSetId, "reelSetId");
       if (!ids.add(reelSetId)) {
         throw error(source, path + ".reelSetId", "duplicate reelSetId '" + reelSetId + "'");
       }
-      if (!"BASE".equals(reelSet.mode())) {
+      String reelSetMode = requireNonBlank(reelSet.mode(), source, path + ".mode", "reel set mode");
+      TrademarkPolicy.check(source, path + ".mode", reelSetMode, "reel set mode");
+      if (!"BASE".equals(reelSetMode)) {
         throw error(
             source,
             path + ".mode",
-            "unsupported reel set mode '" + reelSet.mode() + "' (Slice 1 supports BASE)");
+            "unsupported reel set mode '" + reelSetMode + "' (Slice 1 supports BASE)");
       }
       baseCount++;
       if (reelSet.reels().size() != reelCount) {
@@ -451,6 +490,7 @@ public final class MathValidator {
       String path = "$.weightedTables[" + i + "]";
       WeightedTable table = pack.weightedTables().get(i);
       String tableId = requireNonBlank(table.tableId(), source, path + ".tableId", "tableId");
+      TrademarkPolicy.check(source, path + ".tableId", tableId, "weighted tableId");
       if (!tableIds.add(tableId)) {
         throw error(source, path + ".tableId", "duplicate weighted tableId '" + tableId + "'");
       }
@@ -461,11 +501,15 @@ public final class MathValidator {
       for (int j = 0; j < table.entries().size(); j++) {
         String entryPath = path + ".entries[" + j + "]";
         WeightedEntry entry = table.entries().get(j);
-        if (!symbolIds.contains(entry.symbolId())) {
+        String weightedSymbolId =
+            requireNonBlank(entry.symbolId(), source, entryPath + ".symbolId", "weighted symbolId");
+        TrademarkPolicy.check(
+            source, entryPath + ".symbolId", weightedSymbolId, "weighted symbolId");
+        if (!symbolIds.contains(weightedSymbolId)) {
           throw error(
               source,
               entryPath + ".symbolId",
-              "weighted table references undeclared symbol '" + entry.symbolId() + "'");
+              "weighted table references undeclared symbol '" + weightedSymbolId + "'");
         }
         if (entry.weight() <= 0L) {
           throw error(source, entryPath + ".weight", "weight must be a positive integer");
@@ -489,6 +533,9 @@ public final class MathValidator {
   private static void validateFeatures(MathPack pack, String source) {
     if (!pack.features().isEmpty()) {
       String type = pack.features().get(0).type();
+      if (type != null) {
+        TrademarkPolicy.check(source, "$.features[0].type", type, "feature type");
+      }
       throw error(source, "$.features[0].type", "unsupported feature type '" + type + "'");
     }
   }
@@ -668,7 +715,10 @@ public final class MathValidator {
   }
 
   private static void validateReport(
-      LoadedMathPack loadedPack, VerificationReport report, String reportSource) {
+      LoadedMathPack loadedPack,
+      VerificationReport report,
+      String reportSource,
+      long minimumSpinCount) {
     MathPack pack = loadedPack.pack();
     if (!pack.mathModelId().equals(report.mathModelId())) {
       throw error(
@@ -708,23 +758,31 @@ public final class MathValidator {
               + loadedPack.mathHash()
               + "'");
     }
-    if (report.spinCount() < MIN_MONTE_CARLO_SPINS) {
+    if (report.spinCount() < minimumSpinCount) {
       throw error(
           reportSource,
           "$.spinCount",
           "spinCount "
               + report.spinCount()
               + " is below the mandatory minimum "
-              + MIN_MONTE_CARLO_SPINS);
+              + minimumSpinCount);
     }
-    if (report.shardCount() < 1) {
-      throw error(reportSource, "$.shardCount", "shardCount must be >= 1");
+    if (report.shardCount() < 1 || (long) report.shardCount() > report.spinCount()) {
+      throw error(
+          reportSource,
+          "$.shardCount",
+          "shardCount must be within [1, spinCount], got " + report.shardCount());
     }
-    if (report.stdDev() < 0.0) {
-      throw error(reportSource, "$.stdDev", "stdDev must be >= 0");
+    if (!Double.isFinite(report.observedRtp())
+        || report.observedRtp() <= 0.0
+        || report.observedRtp() >= 1.0) {
+      throw error(reportSource, "$.observedRtp", "observedRtp must be finite within (0, 1)");
     }
-    if (report.hitFreq() < 0.0 || report.hitFreq() > 1.0) {
-      throw error(reportSource, "$.hitFreq", "hitFreq must be within [0, 1]");
+    if (!Double.isFinite(report.stdDev()) || report.stdDev() < 0.0) {
+      throw error(reportSource, "$.stdDev", "stdDev must be finite and >= 0");
+    }
+    if (!Double.isFinite(report.hitFreq()) || report.hitFreq() < 0.0 || report.hitFreq() > 1.0) {
+      throw error(reportSource, "$.hitFreq", "hitFreq must be finite within [0, 1]");
     }
     if (report.maxObservedWinCredits() < 0L
         || report.maxObservedWinCredits() > pack.maxWinCapInCredits()) {
@@ -735,17 +793,74 @@ public final class MathValidator {
               + pack.maxWinCapInCredits()
               + "]");
     }
-    if (report.ci95Low() > report.ci95High()) {
-      throw error(reportSource, "$.ci95Low", "ci95Low must be <= ci95High");
+    if (!Double.isFinite(report.ci95Low())
+        || !Double.isFinite(report.ci95High())
+        || report.ci95Low() <= 0.0
+        || report.ci95Low() >= 1.0
+        || report.ci95High() <= 0.0
+        || report.ci95High() >= 1.0) {
+      throw error(reportSource, "$.ci95Low", "ci95Low and ci95High must be finite within (0, 1)");
+    }
+    if (report.ci95Low() >= report.ci95High()) {
+      throw error(reportSource, "$.ci95Low", "ci95Low must be < ci95High");
     }
     if (report.observedRtp() < report.ci95Low() || report.observedRtp() > report.ci95High()) {
       throw error(reportSource, "$.observedRtp", "observedRtp must lie within [ci95Low, ci95High]");
     }
+    double expectedHalfWidth =
+        1.96
+            * report.stdDev()
+            / (Math.sqrt((double) report.spinCount()) * pack.evaluation().costInCredits());
+    double actualHalfWidth = (report.ci95High() - report.ci95Low()) / 2.0;
+    double midpoint = (report.ci95High() + report.ci95Low()) / 2.0;
+    double tolerance = Math.max(1e-9, Math.abs(expectedHalfWidth) * 1e-6);
+    if (Math.abs(actualHalfWidth - expectedHalfWidth) > tolerance) {
+      throw error(
+          reportSource,
+          "$.ci95Low",
+          "confidence interval half-width is inconsistent with stdDev, spinCount, and"
+              + " costInCredits (expected ±"
+              + expectedHalfWidth
+              + ", got ±"
+              + actualHalfWidth
+              + ")");
+    }
+    if (Math.abs(midpoint - report.observedRtp()) > tolerance) {
+      throw error(
+          reportSource, "$.observedRtp", "observedRtp must be the midpoint of [ci95Low, ci95High]");
+    }
+    boolean requiresExactProof = requiresExactProof(pack);
+    String expectedMode =
+        requiresExactProof ? VerificationReport.MODE_EXACT_AND_MC : VerificationReport.MODE_MC_ONLY;
+    if (!expectedMode.equals(report.verificationMode())) {
+      throw error(
+          reportSource,
+          "$.verificationMode",
+          "verificationMode must be '"
+              + expectedMode
+              + "' for this pack, got '"
+              + report.verificationMode()
+              + "'");
+    }
     OptionalDouble exact = report.exactRtpBps();
+    if (requiresExactProof && exact.isEmpty()) {
+      throw error(
+          reportSource,
+          "$.exactRtpBps",
+          "exactRtpBps is required for packs whose base reel stop combinations are <= "
+              + EXACT_COMBINATION_LIMIT);
+    }
+    if (!requiresExactProof && exact.isPresent()) {
+      throw error(
+          reportSource,
+          "$.exactRtpBps",
+          "exactRtpBps must be omitted when base reel stop combinations exceed "
+              + EXACT_COMBINATION_LIMIT);
+    }
     if (exact.isPresent()) {
       double exactBps = exact.getAsDouble();
-      if (exactBps <= 0.0 || exactBps >= 10_000.0) {
-        throw error(reportSource, "$.exactRtpBps", "exactRtpBps must be within (0, 10000)");
+      if (!Double.isFinite(exactBps) || exactBps <= 0.0 || exactBps >= 10_000.0) {
+        throw error(reportSource, "$.exactRtpBps", "exactRtpBps must be finite within (0, 10000)");
       }
       if (Math.abs(exactBps - pack.targetRtpBps()) > 5.0) {
         throw error(
@@ -768,6 +883,17 @@ public final class MathValidator {
             reportSource, "$.ci95Low", "ci95 interval does not contain target RTP " + reference);
       }
     }
+  }
+
+  private static boolean requiresExactProof(MathPack pack) {
+    long combinations = 1L;
+    for (List<String> strip : pack.baseReelSet().reels()) {
+      combinations *= strip.size();
+      if (combinations > EXACT_COMBINATION_LIMIT) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static String requireNonBlank(String value, String source, String field, String label) {

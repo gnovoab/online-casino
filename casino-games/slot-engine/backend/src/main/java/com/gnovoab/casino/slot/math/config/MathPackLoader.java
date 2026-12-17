@@ -122,9 +122,11 @@ public final class MathPackLoader {
         parseReelSets(
             StrictSchema.requireField(object, fields, sourceName, "$", "reelSets"), sourceName);
     List<WeightedTable> weightedTables =
-        parseWeightedTables(
-            StrictSchema.requireField(object, fields, sourceName, "$", "weightedTables"),
-            sourceName);
+        fields.containsKey("weightedTables")
+            ? parseWeightedTables(
+                StrictSchema.requireField(object, fields, sourceName, "$", "weightedTables"),
+                sourceName)
+            : List.of();
     List<SlotFeature> features =
         parseFeatures(
             StrictSchema.requireField(object, fields, sourceName, "$", "features"), sourceName);

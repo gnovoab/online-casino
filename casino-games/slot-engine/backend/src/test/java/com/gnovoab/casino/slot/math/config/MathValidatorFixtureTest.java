@@ -327,6 +327,78 @@ class MathValidatorFixtureTest {
   }
 
   @Test
+  @DisplayName("Gate 8 exact-proof metadata, mode, observed range and CI consistency are enforced")
+  void reportExactProofAndCicChecks() {
+    for (String[] pair :
+        new String[][] {
+          {"report-missing-exact-rtp.json", "$.exactRtpBps"},
+          {"report-mode-wrong.json", "$.verificationMode"},
+          {"report-observed-zero.json", "$.observedRtp"},
+          {"report-observed-negative.json", "$.observedRtp"},
+          {"report-ci-overly-wide.json", "$.ci95Low"},
+          {"report-ci-inconsistent-stddev.json", "$.ci95Low"},
+          {"report-ci-midpoint-inconsistent.json", "$.observedRtp"}
+        }) {
+      VerificationReport report =
+          VerificationReportLoader.parse(
+              ConfigTestSupport.fixture("math-fixtures/negative/" + pair[0]), pair[0]);
+      MathValidationException ex =
+          org.assertj.core.api.Assertions.catchThrowableOfType(
+              () ->
+                  MathValidator.validateFull(
+                      ConfigTestSupport.baseDescriptor(),
+                      ConfigTestSupport.DESCRIPTOR_SOURCE,
+                      ConfigTestSupport.baseLoadedPack(),
+                      report,
+                      pair[0],
+                      LIMITS),
+              MathValidationException.class);
+      assertThat(ex).as(pair[0]).isNotNull();
+      assertThat(ex.field()).as(pair[0]).isEqualTo(pair[1]);
+    }
+  }
+
+  @Test
+  @DisplayName("Trademark hygiene applies to every descriptor and pack text field class")
+  void trademarkFieldClasses() {
+    for (String[] pair :
+        new String[][] {
+          {"descriptor-trademark-game-id.json", "$.gameId"},
+          {"descriptor-trademark-model-id.json", "$.mathModelRef.mathModelId"},
+          {"descriptor-trademark-theme-key.json", "$.presentation.themeKey"},
+          {"pack-trademark-payline-id.json", "$.evaluation.paylines[0].id"},
+          {"pack-trademark-reelset-id.json", "$.reelSets[0].reelSetId"},
+          {"pack-trademark-weighted-table-id.json", "$.weightedTables[0].tableId"},
+          {"pack-trademark-symbol-label.json", "$.symbols[0].label"},
+          {"pack-trademark-mechanic-type.json", "$.mechanicType"},
+          {"pack-trademark-provenance-url.json", "$.provenance.referenceUrls[0]"}
+        }) {
+      String fixture = pair[0];
+      byte[] bytes = ConfigTestSupport.fixture("math-fixtures/negative/" + fixture);
+      MathValidationException ex =
+          org.assertj.core.api.Assertions.catchThrowableOfType(
+              () -> {
+                if (fixture.startsWith("descriptor-")) {
+                  GameDescriptor descriptor = GameDescriptorLoader.parse(bytes, fixture);
+                  MathValidator.validateWithoutReport(
+                      descriptor, fixture, ConfigTestSupport.baseLoadedPack(), LIMITS);
+                } else {
+                  LoadedMathPack loaded = MathPackLoader.parse(bytes, fixture);
+                  MathValidator.validateWithoutReport(
+                      ConfigTestSupport.baseDescriptor(),
+                      ConfigTestSupport.DESCRIPTOR_SOURCE,
+                      loaded,
+                      LIMITS);
+                }
+              },
+              MathValidationException.class);
+      assertThat(ex).as(fixture).isNotNull();
+      assertThat(ex.field()).as(fixture).isEqualTo(pair[1]);
+      assertThat(ex.getMessage()).as(fixture).contains("prohibited trademark term");
+    }
+  }
+
+  @Test
   @DisplayName("Tighter effective ceilings reject bindings that exceed per-service caps")
   void tighterEffectiveLimitsReject() {
     LoadedMathPack loaded = ConfigTestSupport.baseLoadedPack();

@@ -27,7 +27,10 @@ public final class MathCatalogLoader {
       String descriptorPath = descriptorResource.path();
       GameDescriptor descriptor =
           GameDescriptorLoader.parse(descriptorResource.bytes(), descriptorPath);
-      String expectedDescriptorPath = "slots/games/" + descriptor.gameId() + ".json";
+      // Validate descriptor identifiers/formats before using them to resolve artifact paths.
+      MathValidator.validateDescriptorBasics(descriptor, descriptorPath);
+      String expectedDescriptorPath =
+          MathArtifactPaths.logicalPath("slots/games", descriptor.gameId() + ".json");
       if (!expectedDescriptorPath.equals(descriptorPath)) {
         throw new MathValidationException(
             descriptorPath,
@@ -44,7 +47,7 @@ public final class MathCatalogLoader {
       }
       String mathModelId = descriptor.mathModelRef().mathModelId();
       String version = descriptor.mathModelRef().activeVersion();
-      String packPath = "slots/math/" + mathModelId + "/" + version + ".json";
+      String packPath = MathArtifactPaths.logicalPath("slots/math", mathModelId, version + ".json");
       MathArtifactResource packResource =
           source
               .mathPack(mathModelId, version)
@@ -54,7 +57,8 @@ public final class MathCatalogLoader {
                       "$",
                       "missing Math Pack referenced by descriptor " + descriptorPath));
       LoadedMathPack loadedPack = MathPackLoader.parse(packResource.bytes(), packPath);
-      String reportPath = "slots/verification/" + mathModelId + "/" + version + ".json";
+      String reportPath =
+          MathArtifactPaths.logicalPath("slots/verification", mathModelId, version + ".json");
       MathArtifactResource reportResource =
           source
               .verificationReport(mathModelId, version)

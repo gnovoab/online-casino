@@ -988,11 +988,15 @@ kernel implements both payline and scatter rules from day one; `classic-3reel` s
   may carry its own `PAYLINE` paytable entries). Emit at most one `PAYLINE_WIN` per payline,
   recording the winning (substituted) symbol id, `matchCount`, and the payline id.
 - **Scatter (scope `SCATTER`):** `SCATTER`-role symbols pay by **board count**, independent of
-  paylines and reel adjacency: count every visible `SCATTER` symbol on the final board (all reels
-  and visible rows; `WILD` never counts as `SCATTER`). Take the greatest declared `SCATTER`-scope
-  `matchCount ≤ totalScatterCount`; if one exists, emit exactly one `SCATTER_WIN` step awarding
-  `payInCredits`. Scatter wins are added to line wins before the single `maxWinCapInCredits`
-  clamp.
+  paylines and reel adjacency. For each declared `SCATTER`-role symbol, count that symbol's own
+  visible occurrences on the final board across all reels and visible rows (`WILD` never counts as
+  `SCATTER`, and different scatter symbols are **not** aggregated into one combined count). Look up
+  the greatest declared `SCATTER`-scope `matchCount ≤` that symbol's count. If at least one scatter
+  symbol qualifies, choose the single highest `payInCredits` with deterministic tie-break by
+  earliest symbol in the pack's `symbols[]` order, and emit exactly one `SCATTER_WIN` step recording
+  the winning symbol id, its actual board count, the declared `payInCredits`, and the win; if no
+  scatter symbol qualifies, omit `SCATTER_WIN`. Scatter wins are added to line wins before the
+  single `maxWinCapInCredits` clamp.
 - **Scope validation:** `S`'s paytable entries must all match its role: `SCATTER` role ⇒ only
   `SCATTER` scope; `REGULAR`/`WILD` role ⇒ only `PAYLINE` scope. Duplicate `(symbolId, matchCount,
   scope)` keys are rejected.

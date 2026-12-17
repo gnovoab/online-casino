@@ -220,12 +220,18 @@ Pack, validates gates 1–7, runs the production `PaylineSlotEvaluator` through:
    (`classic-3reel`: 32^3 = 32,768 boards; exact RTP `9597.47314453125` bps),
 2. deterministic sharded 10,000,000-spin Monte Carlo (fixed default seed `2026121701`, 8 shards,
    ordered reduction, byte-identical metrics for the same seed/shard count), and
-3. gate-8 report parity, writing the committed checksummed report to
-   `src/main/resources/slots/verification/<mathModelId>/<version>.json`.
+3. gate-8 report parity: candidate reports are written to `build/verification/` and compared
+   byte-for-byte with the committed classpath reports under `src/main/resources/slots/verification/`.
 
 The committed `classic-3reel` v1.0.0 report is
 `src/main/resources/slots/verification/classic-3reel/1.0.0.json` (`status = PASSED`,
-`mathHash = 16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58`).
+`mathHash = 16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58`, report SHA-256
+`ad677c9ca3682e75acfd56cc3d77c501bcbdef63a6fe1a4cee1db320f24d5029`). The task never overwrites
+committed reports: an edited immutable pack whose canonical `mathHash` no longer matches the
+committed report fails fast and requires a SemVer bump + re-certification. For a brand-new SemVer
+whose committed report does not exist yet, explicitly opt in with
+`./gradlew verifySlotMath -Pslot.math.verify.allowNewReport=true` to generate a candidate under
+`build/verification/`, then copy/commit it and rerun without the flag.
 The 10M-spin run stays out of `./gradlew check`; `check` runs strict artifact validation, golden
 spins, WILD/SCATTER kernel fixtures, a fast seeded smoke simulation, and report-parity tests.
 

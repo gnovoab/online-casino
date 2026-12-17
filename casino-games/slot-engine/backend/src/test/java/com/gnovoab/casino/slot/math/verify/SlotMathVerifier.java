@@ -2,6 +2,7 @@ package com.gnovoab.casino.slot.math.verify;
 
 import com.gnovoab.casino.slot.math.config.EffectiveLimits;
 import com.gnovoab.casino.slot.math.config.LoadedMathPack;
+import com.gnovoab.casino.slot.math.config.VerificationReport;
 import com.gnovoab.casino.slot.math.kernel.BetContext;
 import com.gnovoab.casino.slot.math.kernel.Evaluation;
 import com.gnovoab.casino.slot.math.kernel.MathPack;
@@ -20,9 +21,8 @@ public final class SlotMathVerifier {
   public static final int DEFAULT_SHARD_COUNT = 8;
   public static final long EXACT_COMBINATION_LIMIT = 10_000_000L;
   public static final long MIN_SPINS = 10_000_000L;
-  public static final String MODE_EXACT_AND_MC =
-      "EXACT_COMBINATORIAL_AND_DETERMINISTIC_SHARDED_MONTE_CARLO";
-  public static final String MODE_MC_ONLY = "DETERMINISTIC_SHARDED_MONTE_CARLO";
+  public static final String MODE_EXACT_AND_MC = VerificationReport.MODE_EXACT_AND_MC;
+  public static final String MODE_MC_ONLY = VerificationReport.MODE_MC_ONLY;
 
   private static final double Z_95 = 1.96;
 
@@ -177,10 +177,20 @@ public final class SlotMathVerifier {
   /** Validates the pass thresholds required before a report may be written. */
   public static void requirePassingResults(
       LoadedMathPack loadedPack, Optional<ExactResult> exact, MonteCarloResult mc, long spinCount) {
+    requirePassingResults(loadedPack, exact, mc, spinCount, MIN_SPINS);
+  }
+
+  /** Same pass checks with an explicit spin-count floor for deterministic runner tests. */
+  public static void requirePassingResults(
+      LoadedMathPack loadedPack,
+      Optional<ExactResult> exact,
+      MonteCarloResult mc,
+      long spinCount,
+      long minimumSpinCount) {
     MathPack pack = loadedPack.pack();
-    if (spinCount < MIN_SPINS) {
+    if (spinCount < minimumSpinCount) {
       throw new IllegalStateException(
-          "verification requires at least " + MIN_SPINS + " spins, got " + spinCount);
+          "verification requires at least " + minimumSpinCount + " spins, got " + spinCount);
     }
     if (exact.isPresent()) {
       ExactResult exactResult = exact.get();

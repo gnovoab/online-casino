@@ -140,6 +140,38 @@ class MathCatalogLoaderTest {
   }
 
   @Test
+  @DisplayName("Traversal descriptor identifiers fail validation before any source lookup")
+  void traversalDescriptorRejectedBeforeLookup() {
+    String badDescriptor =
+        new String(ConfigTestSupport.fixture(DESCRIPTOR_PATH), StandardCharsets.UTF_8)
+            .replace("\"mathModelId\": \"classic-3reel\"", "\"mathModelId\": \"../evil\"");
+    MathArtifactResource badResource =
+        new MathArtifactResource(DESCRIPTOR_PATH, badDescriptor.getBytes(StandardCharsets.UTF_8));
+    MathArtifactSource hostileSource =
+        new MathArtifactSource() {
+          @Override
+          public List<MathArtifactResource> gameDescriptors() {
+            return List.of(badResource);
+          }
+
+          @Override
+          public Optional<MathArtifactResource> mathPack(String mathModelId, String version) {
+            throw new AssertionError(
+                "mathPack lookup must not happen before descriptor validation");
+          }
+
+          @Override
+          public Optional<MathArtifactResource> verificationReport(String modelId, String version) {
+            throw new AssertionError(
+                "verificationReport lookup must not happen before descriptor validation");
+          }
+        };
+    assertThatThrownBy(() -> MathCatalogLoader.load(hostileSource, EffectiveLimits.adrDefaults()))
+        .isInstanceOf(MathValidationException.class)
+        .hasMessageContaining("$.mathModelRef.mathModelId");
+  }
+
+  @Test
   @DisplayName("Resource copies are defensive and records expose all values")
   void resourceDefensiveCopies() {
     byte[] original = {1, 64};

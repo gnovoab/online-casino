@@ -18,4 +18,9 @@ public record VerificationReport(
     long maxObservedWinCredits,
     double ci95Low,
     double ci95High,
-    String status) {}
+    String status) {
+
+  public static final String MODE_EXACT_AND_MC =
+      "EXACT_COMBINATORIAL_AND_DETERMINISTIC_SHARDED_MONTE_CARLO";
+  public static final String MODE_MC_ONLY = "DETERMINISTIC_SHARDED_MONTE_CARLO";
+}

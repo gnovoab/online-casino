@@ -3,7 +3,11 @@ package com.gnovoab.casino.slot.math.kernel;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gnovoab.casino.slot.math.RngPort;
+import com.gnovoab.casino.slot.math.config.GameDescriptorLoader;
+import com.gnovoab.casino.slot.math.config.LoadedMathPack;
 import com.gnovoab.casino.slot.math.verify.FixedStopRng;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -109,6 +113,41 @@ class GoldenSpinTest {
             new StepEvent.SpinLand(board),
             new StepEvent.PaylineWin("LINE_3", "SEVEN", 3, 400L),
             new StepEvent.RoundComplete(400L));
+  }
+
+  @Test
+  @DisplayName(
+      "AC-MATH-1: descriptor presentation/coin edit keeps pack hash and concrete spin outcome identical")
+  void descriptorEditDoesNotChangeConcreteSpin() throws Exception {
+    LoadedMathPack before = KernelTestSupport.classicLoadedPack();
+    String descriptorJson;
+    try (InputStream stream =
+        GoldenSpinTest.class
+            .getClassLoader()
+            .getResourceAsStream("slots/games/classic-3reel.json")) {
+      assertThat(stream).isNotNull();
+      descriptorJson = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    String edited =
+        descriptorJson
+            .replace("\"stripPreviewPadding\": 1", "\"stripPreviewPadding\": 3")
+            .replace("\"defaultCoinValueMinorUnits\": 20", "\"defaultCoinValueMinorUnits\": 50");
+    GameDescriptor descriptor =
+        GameDescriptorLoader.parse(
+            edited.getBytes(StandardCharsets.UTF_8), "slots/games/classic-3reel.json");
+    assertThat(descriptor.presentation().stripPreviewPadding()).isEqualTo(3);
+    assertThat(descriptor.betting().defaultCoinValueMinorUnits()).isEqualTo(50L);
+    LoadedMathPack after = KernelTestSupport.classicLoadedPack();
+    assertThat(after.mathHash()).isEqualTo(before.mathHash());
+
+    RecordingRng rngBefore = new RecordingRng(new FixedStopRng(3, 9, 6));
+    RecordingRng rngAfter = new RecordingRng(new FixedStopRng(3, 9, 6));
+    Evaluation beforeSpin = EVALUATOR.evaluate(before.pack(), new BetContext(20), rngBefore);
+    Evaluation afterSpin = EVALUATOR.evaluate(after.pack(), new BetContext(20), rngAfter);
+    assertThat(afterSpin).isEqualTo(beforeSpin);
+    assertThat(afterSpin.totalWinMinorUnits()).isEqualTo(5_000L);
+    assertThat(rngBefore.bounds).containsExactly(32, 32, 32);
+    assertThat(rngAfter.bounds).isEqualTo(rngBefore.bounds);
   }
 
   @Test

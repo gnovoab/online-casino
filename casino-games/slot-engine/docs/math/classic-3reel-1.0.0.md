@@ -4,7 +4,7 @@
 **Project:** `online-casino / casino-games/slot-engine`  
 **Requirements:** `REQ-MT-001` – `REQ-MT-004`; `AC-MATH-1` – `AC-MATH-12` ([`../../specs/math-pack-and-verification.md`](../../specs/math-pack-and-verification.md), [`../../specs/classic-3reel-and-ui.md`](../../specs/classic-3reel-and-ui.md))  
 **Date:** 2026-12-17  
-**Status:** Clean-room Math Discovery and agent ceremony review record complete. Java loader/validator, golden spins, deterministic sharded Monte Carlo, `./gradlew verifySlotMath`, and the committed Java verification report are **pending #112 (`WI-SE-007`)**.
+**Status:** Clean-room Math Discovery and agent ceremony review record complete. Java loader/validator, golden spins, WILD/SCATTER kernel fixtures, deterministic sharded Monte Carlo, `./gradlew verifySlotMath`, and the committed Java verification report were produced in #112 (`WI-SE-007`); report status `PASSED` with canonical `mathHash` parity.
 
 | Field | Value |
 | --- | --- |
@@ -20,6 +20,12 @@
 | Canonical `mathHash` (SHA-256) | `16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58` |
 | Math Pack | `casino-games/slot-engine/backend/src/main/resources/slots/math/classic-3reel/1.0.0.json` |
 | Game Descriptor | `casino-games/slot-engine/backend/src/main/resources/slots/games/classic-3reel.json` |
+| Committed verification report | `casino-games/slot-engine/backend/src/main/resources/slots/verification/classic-3reel/1.0.0.json` |
+| Verification report SHA-256 | `ad677c9ca3682e75acfd56cc3d77c501bcbdef63a6fe1a4cee1db320f24d5029` |
+| Seed / shardCount / spinCount | `2026121701` / `8` / `10,000,000` |
+| MC observed RTP | `0.9583775` (CI95 `[0.9555519624590637, 0.9612030375409363]`) |
+| MC stdDev / hitFreq | `22.793709805280574` credits / `0.2900223` |
+| MC maxObservedWinCredits | `500` (`<= maxWinCapInCredits = 500`) |
 
 ---
 
@@ -241,17 +247,16 @@ Winning line occurrences are counted across all 5 paylines, so each line's expec
 - [x] Canonical `mathHash` computed and recorded.
 - [x] Agent ceremony record (below) and `math-ceremony-checklist.md`.
 
-**Not yet produced (do not treat as certified until #112 runs the production Java evaluator):**
-- [ ] `./gradlew check` — strict Jackson deserialization/loader/validator (both build and startup), negative fixtures, golden spins, fast seeded smoke simulation, ArchUnit/Clock/RngPort rules, JaCoCo/Pitest.
-- [ ] `./gradlew verifySlotMath` against the production Java evaluator:
-  - exact combinatorial `exactRtpBps` (must match **9597.47314453125 bps**; if the Java evaluator produces different exact numbers, treat as an implementation/parity defect, not a PAR-sheet edit).
-  - deterministic sharded 10,000,000-spin Java Monte Carlo with fixed seed/shard count and byte-identical repeat metrics.
-  - observed RTP inside `ci95`; `maxObservedWinCredits <= 500`; exact `hitFreq`, `stdDev`, max-win metrics.
-- [ ] Committed checksummed verification report per `architecture.md` §11.5/ADR-SL-12 recording `{ mathModelId, mathVersion, mathHash, verificationMode, seed, spinCount, shardCount, exactRtpBps, observedRtp, stdDev, hitFreq, maxObservedWinCredits, ci95Low, ci95High, status: PASSED }` with `mathHash = 16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58`.
-  - **No `observedRtp`, Monte Carlo result, seed, spinCount, shardCount, or ci95 values are fabricated in this document.**
-- [ ] Golden-spin fixtures (suggested starting points from discovery): losing board; single-line win (e.g., BELL ×3 paying 250, matching `AC-MATH-2`); multi-line simultaneous win (up to 4 lines observed); highest-paying symbol (`SEVEN` ×3 = 400); win-cap boundary board at stops `(25, 14, 21)` (raw 505 → capped 500) and/or `(3, 13, 21)` (raw 500). Fixtures must be generated/asserted by the Java evaluator, not copied from untrusted scratch output.
-- [ ] Parameterized `WILD`/`SCATTER` golden fixtures and negative validation fixtures required by `AC-MATH-11`/`AC-MATH-4..8` and `architecture.md` §11.5 (the `classic-3reel` pack itself declares no WILD/SCATTER).
-- [ ] Service scaffold and `./gradlew verifySlotMath` task do not exist yet at this commit; #110 did not run Gradle commands.
+**Completed in #112 (`WI-SE-007`, production Java evaluator & gates):**
+- [x] `./gradlew check` — strict Jackson deserialization/loader/validator (both build and startup), 117 committed negative fixtures, golden spins, WILD/SCATTER kernel fixtures, fast seeded smoke simulation, ArchUnit/Clock/RngPort/kernel-purity rules, JaCoCo (≥85% line/≥80% branch on math packages) and Pitest (83% mutation score, threshold 80%).
+- [x] `./gradlew verifySlotMath` against the production Java evaluator:
+  - exact combinatorial `exactRtpBps` = **9597.47314453125 bps** across 32,768 combinations (PAR-derived, within ±5 bps of target `9600`), total win `157,245` credits, hit count `9,505`, exact max win `500` credits.
+  - deterministic sharded 10,000,000-spin Java Monte Carlo with fixed seed `2026121701`, `shardCount = 8`, ordered reduction, and byte-identical repeat metrics/report bytes.
+  - `observedRtp = 0.9583775` inside `ci95 [0.9555519624590637, 0.9612030375409363]`; `maxObservedWinCredits = 500 <= 500`; `stdDev = 22.793709805280574`, `hitFreq = 0.2900223`.
+- [x] Committed checksummed verification report at `casino-games/slot-engine/backend/src/main/resources/slots/verification/classic-3reel/1.0.0.json`: `{ mathModelId: classic-3reel, mathVersion: 1.0.0, mathHash: 16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58, verificationMode: EXACT_COMBINATORIAL_AND_DETERMINISTIC_SHARDED_MONTE_CARLO, seed: 2026121701, spinCount: 10000000, shardCount: 8, exactRtpBps: 9597.47314453125, observedRtp: 0.9583775, stdDev: 22.793709805280574, hitFreq: 0.2900223, maxObservedWinCredits: 500, ci95Low: 0.9555519624590637, ci95High: 0.9612030375409363, status: PASSED }`; report file SHA-256 `ad677c9ca3682e75acfd56cc3d77c501bcbdef63a6fe1a4cee1db320f24d5029`; gate-8 parity enforced in `./gradlew check`, `verifySlotMath`, and startup.
+- [x] Golden-spin fixtures generated/asserted by the Java evaluator: losing `(0,0,0)`; single-line BELL ×3 paying 250 (`(3,9,6)`; coin 20 → totalBet 100 minor / lineWin 5,000 minor, `AC-MATH-2`); multi-line `(10,17,4)`; highest-paying `SEVEN` ×3 = 400 (`(5,4,0)`); win-cap boundary `(25,14,21)` raw 505 → capped 500 and `(3,13,21)` raw 500.
+- [x] Parameterized `WILD`/`SCATTER` golden fixtures (substitution, all-wild, tie-break, WILD own paytable, WILD-never-SCATTER, per-symbol scatter count thresholds/single `SCATTER_WIN`, mixed line+scatter+cap, step cap) and negative validation fixtures required by `AC-MATH-11`/`AC-MATH-4..8` and `architecture.md` §11.5.
+- [x] Cacheable `./gradlew verifySlotMath` task outputs candidate reports under `build/verification`, compares byte-for-byte with committed reports, and refuses to silently re-certify an edited immutable pack; verify report parity gate 8 is shared with startup/check.
 
 ---
 
@@ -259,17 +264,17 @@ Winning line occurrences are counted across all 5 paylines, so each line's expec
 
 | AC | Scope in #110 | Status / notes |
 | --- | --- | --- |
-| `AC-MATH-1` | Two-artifact separation; presentation outside hashed pack | PASS by construction: `presentation` exists only in Game Descriptor; pack has no presentation fields; editing descriptor leaves canonical pack hash unchanged. Runtime proof pending #112. |
-| `AC-MATH-2` | Exact integer arithmetic & overflow safety | PASS in artifacts: all credit fields integers (no floats/strings), no arithmetic implemented in #110; `cost=5`, `pay=250`, `coin=20` yields totalBet 100 minor / lineWin 5,000 minor; worst-case overflow fits `long`. |
-| `AC-MATH-3` | Unbiased `RngPort` / no modulo bias | N/A to artifact content; reel stop bound 32 per reel; RngPort implementation and ArchUnit checks pending #112. |
-| `AC-MATH-4` | Strict deserialization rejects unknown properties & coercions | Schema uses only typed JSON values; strict loader/negative fixtures pending #112. |
-| `AC-MATH-5` | Closed ASCII symbol universe & strip/payline structural validation | PASS self-check: 7 symbol IDs match `^[A-Z0-9_]{1,24}$` and are unique; all reel/paytable references closed; strip lengths 32 >= 3; all 5 paylines in bounds, unique IDs/paths; `matchCount` in `[1,3]`. |
-| `AC-MATH-6` | Weight-only tables & finite execution caps | PASS: `weightedTables: []`; caps present (`0`, `0`, `7`, `500`); no manual cumulative fields; cap `500 <= 5 × 100`. |
-| `AC-MATH-7` | `ADR-006` wager & payout ceiling enforcement | PASS self-check: minBet 0.05 PLAY >= 0.01; maxBet 25.00 <= 10,000.00; maxBet×100 <= 1,000,000.00; cap <= cost×multiplier. Runtime validator pending #112. |
-| `AC-MATH-8` | Provenance hygiene & `mathHash` parity | PASS artifacts: non-empty `referenceUrls`/`license`/`originality`; no commercial trademarks; canonical `mathHash` recorded. Report-parity check pending #112 report. |
-| `AC-MATH-9` | Exact combinatorial proof & deterministic sharded Monte Carlo | **Partial / pending #112:** exact combinatorial numbers computed in discovery (recorded above); production Java exact proof, 10M deterministic sharded MC, report, and parity gate all pending #112. No Monte Carlo numbers fabricated. |
-| `AC-MATH-10` | Golden-spin determinism & fast `./gradlew check` smoke | Pending #112; candidate fixture boards listed in §8. |
-| `AC-MATH-11` | Slice 1b config-only reuse proof | Pending later `WI-SE-015`; pack declares no WILD/SCATTER; §11.3 semantics remain kernel scope for #112. |
+| `AC-MATH-1` | Two-artifact separation; presentation outside hashed pack | PASS (#112): `presentation` lives only in Game Descriptor; editing presentation/bet tier leaves canonical pack `mathHash` unchanged and a concrete golden spin (stops 3,9,6, coin 20) evaluates identically with the same RNG bounds. |
+| `AC-MATH-2` | Exact integer arithmetic & overflow safety | PASS (#112): golden spin BELL ×3 at coin 20 yields totalBet 100 minor / lineWin 5,000 minor strictly with checked `long` arithmetic; worst-case overflow fixtures rejected with file+field errors; `check` and startup pass. |
+| `AC-MATH-3` | Unbiased `RngPort` / no modulo bias | PASS (#112): `SecureRandomRngAdapter` production + deterministic test/verify adapters; recording RNG asserts bounded `nextInt(32)` per reel; ArchUnit forbids `Math.random`/`Random`/`ThreadLocalRandom`/`SplittableRandom` in production and kernel purity rule passes. |
+| `AC-MATH-4` | Strict deserialization rejects unknown properties & coercions | PASS (#112): strict Jackson 3 token parser rejects unknown properties, duplicate keys, trailing tokens, stringified ints, floats in integer fields, and numeric booleans; committed negative fixtures + loader tests enforce file+field errors. |
+| `AC-MATH-5` | Closed ASCII symbol universe & strip/payline structural validation | PASS (#112): validator enforces ASCII `^[A-Z0-9_]{1,24}$` closed universe, strip length ≥ visible rows, in-bounds unique paylines, paytable scope/matchCount; negative fixtures cover each violation. |
+| `AC-MATH-6` | Weight-only tables & finite execution caps | PASS (#112): optional `weightedTables` defaults empty; positive weight-only sums with int-range overflow checks; manual cumulative fields rejected; caps present (`0`, `0`, `7`, `500`) consistent and validated. |
+| `AC-MATH-7` | `ADR-006` wager & payout ceiling enforcement | PASS (#112): validator enforces configured effective ADR-006 ceilings (defaults 10,000.00 wager / 1,000,000.00 payout, T-6) and `maxWinCapInCredits <= costInCredits × maxWinMultiplier`; negative fixtures for min/max bet, payout bound, and cap exceedance. |
+| `AC-MATH-8` | Provenance hygiene & `mathHash` parity | PASS (#112): provenance non-empty, trademark denylist scans every descriptor/pack text field, canonical `mathHash` matches committed report in check/startup/verify; edited pack with stale report is rejected rather than overwritten. |
+| `AC-MATH-9` | Exact combinatorial proof & deterministic sharded Monte Carlo | PASS (#112): production Java exact proof over 32,768 boards matches `9597.47314453125` bps (157,245 total / 9,505 hits / max 500) and deterministic 10M-spin 8-shard MC produces committed report `PASSED` (observed 0.9583775 inside ci95, max 500), byte-identical across repeat runs; report parity enforced by check/startup/verify. |
+| `AC-MATH-10` | Golden-spin determinism & fast `./gradlew check` smoke | PASS (#112): golden spins assert exact `steps[]`, winning payline IDs, and `totalWinMinorUnits` for losing/single-line/multi-line/top-symbol/cap boundaries; fast seeded smoke runs in `check` while full 10M stays in `verifySlotMath`. |
+| `AC-MATH-11` | Slice 1b config-only reuse proof | PASS for kernel readiness (#112): parameterized WILD/SCATTER golden fixtures pin substitution, all-wild tie-break, WILD own pays, WILD-never-SCATTER, per-symbol scatter counts/thresholds, single `SCATTER_WIN`, mixed line+scatter+cap, and step cap; actual 5-reel onboarding remains WI-SE-015. |
 | `AC-MATH-12` | Ceremony checklist completed & panel sign-off | PASS deliverables: `math-ceremony-checklist.md` authored/executed; PAR sheet + `provenance` reference structural sources; agent panel review record below. Independent reviewer and human code-owner sign-off remain pending PR/merge gate (faithfully not claimed as human signatures). |
 
 ---
@@ -286,7 +291,13 @@ Winning line occurrences are counted across all 5 paylines, so each line's expec
 
 | Artifact | Path | Hash / reference |
 | --- | --- | --- |
-| Game Descriptor | `casino-games/slot-engine/backend/src/main/resources/slots/games/classic-3reel.json` | raw SHA-256 `87661debeda102256000e9baaf5f6b25d280ea0a5ac3770901ecd95db1f1ab66` |
+| Game Descriptor | `casino-games/slot-engine/backend/src/main/resources/slots/games/classic-3reel.json` |
+| Committed verification report | `casino-games/slot-engine/backend/src/main/resources/slots/verification/classic-3reel/1.0.0.json` |
+| Verification report SHA-256 | `ad677c9ca3682e75acfd56cc3d77c501bcbdef63a6fe1a4cee1db320f24d5029` |
+| Seed / shardCount / spinCount | `2026121701` / `8` / `10,000,000` |
+| MC observed RTP | `0.9583775` (CI95 `[0.9555519624590637, 0.9612030375409363]`) |
+| MC stdDev / hitFreq | `22.793709805280574` credits / `0.2900223` |
+| MC maxObservedWinCredits | `500` (`<= maxWinCapInCredits = 500`) | raw SHA-256 `87661debeda102256000e9baaf5f6b25d280ea0a5ac3770901ecd95db1f1ab66` |
 | Immutable Math Pack | `casino-games/slot-engine/backend/src/main/resources/slots/math/classic-3reel/1.0.0.json` | canonical `mathHash` `16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58` |
 | PAR sheet | `casino-games/slot-engine/docs/math/classic-3reel-1.0.0.md` | this document (self-hash not embedded to avoid circularity) |
 | Ceremony guide | `casino-games/slot-engine/math-ceremony-checklist.md` | checklist executed per this record |
