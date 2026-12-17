@@ -1,0 +1,22 @@
+{
+  "gameId": "classic-3reel",
+  "displayName": "Classic 3-Reel",
+  "description": "Play-money 3-reel fruit slot with a 3x3 grid, 5 fixed paylines, and a 96% target return.",
+  "mathModelRef": {
+    "mathModelId": "classic-3reel",
+    "activeVersion": "1.0.0"
+  },
+  "betting": {
+    "coinValuesMinorUnits": [
+      1,
+      5.5,
+      10
+    ],
+    "defaultCoinValueMinorUnits": 20,
+    "maxWinMultiplier": 100
+  },
+  "presentation": {
+    "themeKey": "classic-3reel-fruit",
+    "stripPreviewPadding": 1
+  }
+}
