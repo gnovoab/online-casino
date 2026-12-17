@@ -41,6 +41,7 @@ off by default (`KAFKA_ADMIN_AUTO_CREATE=false`, `KAFKA_TOPICS_AUTO_CREATE=false
 | `engine.snapshot.enabled` | `false` (`ENGINE_SNAPSHOT_ENABLED`) | Fail-closed toggle; when false all Snapshot routes deny-all |
 | `engine.snapshot.audience` | `virtual-football-engine-snapshot` | Required single-string `aud` |
 | `engine.snapshot.max-token-ttl-seconds` | `60` (hard cap 300) | Reader Service JWT max `exp - iat` |
+| `engine.snapshot.clock-skew-seconds` | `0` (`ENGINE_SNAPSHOT_CLOCK_SKEW_SECONDS`, hard cap 30) | Bounded skew applied consistently to `exp`, `nbf`, and future `iat` rejection |
 | `engine.snapshot.rate-limit-per-minute` | `120` | Per-reader default rate limit |
 | `engine.snapshot.readers.virtual-football-sportsbook.public-keys` | `${SNAPSHOT_READER_VIRTUAL_FOOTBALL_SPORTSBOOK_PUBLIC_KEYS:}` | JSON object mapping `kid` → PEM SPKI RSA public key (≥2048-bit); no private key on Engine. Startup fails when a reader is enabled with an invalid/missing key |
 

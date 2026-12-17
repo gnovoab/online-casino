@@ -45,6 +45,21 @@ class SnapshotReaderVerifierTest {
     return new SnapshotReaderVerifier(properties, clock);
   }
 
+  private SnapshotReaderVerifier verifierWithSkew(long skewSeconds) {
+    SnapshotProperties properties =
+        new SnapshotProperties(
+            true,
+            AUDIENCE,
+            60,
+            120,
+            skewSeconds,
+            Map.of(
+                READER,
+                new SnapshotProperties.Reader(
+                    true, JwtTestSupport.publicKeysJson(KID, KEYS.getPublic()))));
+    return new SnapshotReaderVerifier(properties, clock);
+  }
+
   private static Map<String, Object> header() {
     Map<String, Object> header = new LinkedHashMap<>();
     header.put("alg", "RS256");
@@ -343,6 +358,48 @@ class SnapshotReaderVerifierTest {
     Map<String, Object> missingIss = claims();
     missingIss.remove("iss");
     assertThat(verify(verifier, token(header(), missingIss)).status())
+        .isEqualTo(Status.UNAUTHORIZED);
+  }
+
+  @Test
+  @DisplayName("rejects future iat and applies bounded skew consistently to iat/exp/nbf")
+  void futureIatAndBoundedSkewBoundaries() {
+    Map<String, Object> futureIat = claims();
+    futureIat.put("iat", NOW_EPOCH + 1);
+    futureIat.put("exp", NOW_EPOCH + 61);
+    assertThat(verify(verifier(), token(header(), futureIat)).status())
+        .isEqualTo(Status.UNAUTHORIZED);
+
+    SnapshotReaderVerifier skewed = verifierWithSkew(5);
+    Map<String, Object> iatAtBoundary = claims();
+    iatAtBoundary.put("iat", NOW_EPOCH + 5);
+    iatAtBoundary.put("exp", NOW_EPOCH + 65);
+    assertThat(verify(skewed, token(header(), iatAtBoundary)).status())
+        .isEqualTo(Status.AUTHENTICATED);
+
+    Map<String, Object> iatBeyondBoundary = claims();
+    iatBeyondBoundary.put("iat", NOW_EPOCH + 6);
+    iatBeyondBoundary.put("exp", NOW_EPOCH + 66);
+    assertThat(verify(skewed, token(header(), iatBeyondBoundary)).status())
+        .isEqualTo(Status.UNAUTHORIZED);
+
+    Map<String, Object> expWithinSkew = claims();
+    expWithinSkew.put("iat", NOW_EPOCH - 60);
+    expWithinSkew.put("exp", NOW_EPOCH);
+    assertThat(verify(skewed, token(header(), expWithinSkew)).status())
+        .isEqualTo(Status.AUTHENTICATED);
+    clock.setInstant(NOW.plusSeconds(5));
+    assertThat(verify(skewed, token(header(), expWithinSkew)).status())
+        .isEqualTo(Status.UNAUTHORIZED);
+
+    clock.setInstant(NOW);
+    Map<String, Object> nbfAtBoundary = claims();
+    nbfAtBoundary.put("nbf", NOW_EPOCH + 5);
+    assertThat(verify(skewed, token(header(), nbfAtBoundary)).status())
+        .isEqualTo(Status.AUTHENTICATED);
+    Map<String, Object> nbfBeyondBoundary = claims();
+    nbfBeyondBoundary.put("nbf", NOW_EPOCH + 6);
+    assertThat(verify(skewed, token(header(), nbfBeyondBoundary)).status())
         .isEqualTo(Status.UNAUTHORIZED);
   }
 }

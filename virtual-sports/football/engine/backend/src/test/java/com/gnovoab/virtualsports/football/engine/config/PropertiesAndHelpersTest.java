@@ -136,5 +136,11 @@ class PropertiesAndHelpersTest {
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 60, 0, Map.of()))
         .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 60, 120, -1, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 60, 120, 31, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(new SnapshotProperties(false, "aud", 60, 120, 30, Map.of()).clockSkewSeconds())
+        .isEqualTo(30);
   }
 }

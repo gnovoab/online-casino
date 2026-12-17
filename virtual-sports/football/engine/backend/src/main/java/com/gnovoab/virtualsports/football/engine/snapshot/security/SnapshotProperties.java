@@ -11,7 +11,17 @@ public record SnapshotProperties(
     @DefaultValue("virtual-football-engine-snapshot") String audience,
     @DefaultValue("60") long maxTokenTtlSeconds,
     @DefaultValue("120") int rateLimitPerMinute,
+    @DefaultValue("0") long clockSkewSeconds,
     Map<String, Reader> readers) {
+
+  public SnapshotProperties(
+      boolean enabled,
+      String audience,
+      long maxTokenTtlSeconds,
+      int rateLimitPerMinute,
+      Map<String, Reader> readers) {
+    this(enabled, audience, maxTokenTtlSeconds, rateLimitPerMinute, 0L, readers);
+  }
 
   public SnapshotProperties {
     if (audience == null || audience.isBlank()) {
@@ -24,6 +34,10 @@ public record SnapshotProperties(
     if (rateLimitPerMinute < 1) {
       throw new IllegalArgumentException(
           "engine.snapshot.rate-limit-per-minute must be at least 1");
+    }
+    if (clockSkewSeconds < 0 || clockSkewSeconds > 30) {
+      throw new IllegalArgumentException(
+          "engine.snapshot.clock-skew-seconds must be between 0 and 30");
     }
     if (readers == null) {
       readers = Map.of();

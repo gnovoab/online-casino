@@ -207,12 +207,17 @@ public final class SnapshotReaderVerifier {
       return false;
     }
     Instant now = clock.instant();
-    if (!now.isBefore(Instant.ofEpochSecond(exp))) {
+    long skew = properties.clockSkewSeconds();
+    Instant skewedNow = now.plusSeconds(skew);
+    if (Instant.ofEpochSecond(iat).isAfter(skewedNow)) {
+      return false;
+    }
+    if (!now.isBefore(Instant.ofEpochSecond(exp).plusSeconds(skew))) {
       return false;
     }
     if (claims.has("nbf")) {
       Long nbf = longClaim(claims, "nbf");
-      if (nbf == null || now.isBefore(Instant.ofEpochSecond(nbf))) {
+      if (nbf == null || skewedNow.isBefore(Instant.ofEpochSecond(nbf))) {
         return false;
       }
     }

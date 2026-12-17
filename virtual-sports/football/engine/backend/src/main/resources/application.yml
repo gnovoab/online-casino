@@ -79,6 +79,7 @@ engine:
     audience: virtual-football-engine-snapshot
     max-token-ttl-seconds: 60
     rate-limit-per-minute: 120
+    clock-skew-seconds: ${ENGINE_SNAPSHOT_CLOCK_SKEW_SECONDS:0}
     readers:
       virtual-football-sportsbook:
         enabled: true
