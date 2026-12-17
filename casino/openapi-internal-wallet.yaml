@@ -137,8 +137,8 @@ info:
       `WAGER` and `PAYOUT`, and add two optional nullable metadata fields
       (`null` for `DEPOSIT`/`WITHDRAWAL`, populated for `WAGER`/`PAYOUT`/`REFUND`)
       to `components.schemas.WalletTransactionResponse.properties`:
-      - `gameId`: `{ type: string, nullable: true, example: "classic-3reel" }`
-      - `externalReferenceId`: `{ type: string, nullable: true, example: "0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f" }`
+      - `gameId`: `{ type: [string, "null"], example: "classic-3reel" }`
+      - `externalReferenceId`: `{ type: [string, "null"], example: "0193c9e0-7c4b-7a10-9f11-2a3b4c5d6e7f" }`
 
 servers:
   - url: http://localhost:8080
