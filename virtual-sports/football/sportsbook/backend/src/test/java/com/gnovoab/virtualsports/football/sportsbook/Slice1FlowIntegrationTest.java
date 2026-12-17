@@ -1516,4 +1516,63 @@ class Slice1FlowIntegrationTest {
                 Long.class))
         .isEqualTo(1L);
   }
+
+  @Test
+  void inProgressReplayWithNullLeaseExpiryIsReclaimedWithFreshTokenAndOldWorkerFenced()
+      throws Exception {
+    Instant now = Instant.now();
+    jdbc.update(
+        "INSERT INTO matches (series_id, competition_id, competition_name, home_team, away_team, kickoff_at, last_applied_sequence, quarantined, quarantine_reason, quarantined_at, replay_state, replay_requested_at, replay_lease_owner, replay_lease_token, replay_lease_expires_at, created_at, updated_at) VALUES ('vf-replay-null','league','League','Home','Away', ?, 0, true, 'INVALID_JSON', ?, 'IN_PROGRESS', ?, NULL, NULL, NULL, ?, ?)",
+        Timestamp.from(now.plusSeconds(3600)),
+        Timestamp.from(now.minusSeconds(7200)),
+        Timestamp.from(now.minusSeconds(7200)),
+        Timestamp.from(now.minusSeconds(7200)),
+        Timestamp.from(now.minusSeconds(7200)));
+    String fixturePayload =
+        "{\"schemaVersion\":1,\"messageId\":\""
+            + UUID.randomUUID()
+            + "\",\"seriesId\":\"vf-replay-null\",\"sequenceNumber\":1,"
+            + "\"eventType\":\"FIXTURE\",\"occurredAt\":\"2026-12-17T12:00:00Z\","
+            + "\"competitionId\":\"league\",\"competitionName\":\"League\","
+            + "\"homeTeam\":\"Home\",\"awayTeam\":\"Away\",\"kickoffAt\":\""
+            + now.plusSeconds(3600)
+            + "\"}";
+    jdbc.update(
+        "INSERT INTO quarantine_buffer (topic, partition, kafka_offset, series_id, message_id, sequence_number, schema_version, payload, headers, error_code, is_quarantine_trigger, received_at) VALUES ('vs.soccer.match-events.v1', 0, 78, 'vf-replay-null', ?, 1, 1, ?, '{}'::jsonb, 'INVALID_JSON', true, ?)",
+        UUID.randomUUID(),
+        fixturePayload.getBytes(StandardCharsets.UTF_8),
+        Timestamp.from(now.minusSeconds(7200)));
+    assertThat(
+            jdbc.update(
+                "UPDATE matches SET replay_state='REQUESTED' WHERE series_id='vf-replay-null' AND quarantined=true AND replay_state='NONE'"))
+        .isZero();
+    MatchRow claimed =
+        replayClaimService.claim("new-worker-null").stream()
+            .filter(match -> match.seriesId().equals("vf-replay-null"))
+            .findFirst()
+            .orElseThrow();
+    assertThat(claimed.replayState()).isEqualTo(ReplayState.IN_PROGRESS);
+    assertThat(claimed.replayLeaseToken()).isNotNull();
+    assertThat(claimed.replayLeaseExpiresAt()).isNotNull();
+    QuarantineBufferRow buffered =
+        quarantineBuffer.findByCoordinates("vs.soccer.match-events.v1", 0, 78L).orElseThrow();
+    assertThat(feedApplyService.applyReplay(buffered, "vf-replay-null", UUID.randomUUID()))
+        .isEqualTo(ReplayApplyResult.LEASE_LOST);
+    jdbc.update(
+        "UPDATE matches SET replay_lease_expires_at = now() - interval '1 minute' WHERE series_id='vf-replay-null'");
+    assertThat(replayWorker.replayOnce()).isGreaterThanOrEqualTo(1);
+    Map<String, Object> after =
+        jdbc.queryForMap(
+            "SELECT quarantined, replay_state, replay_lease_owner, replay_lease_token, replay_lease_expires_at FROM matches WHERE series_id='vf-replay-null'");
+    assertThat(after.get("quarantined")).isEqualTo(false);
+    assertThat(after.get("replay_state")).isEqualTo("NONE");
+    assertThat(after.get("replay_lease_owner")).isNull();
+    assertThat(after.get("replay_lease_token")).isNull();
+    assertThat(after.get("replay_lease_expires_at")).isNull();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_applied_sequence FROM matches WHERE series_id='vf-replay-null'",
+                Long.class))
+        .isEqualTo(1L);
+  }
 }
