@@ -87,9 +87,7 @@ public class KafkaOutboxRelay implements OutboxRelay {
             event.id(),
             event.eventType(),
             event.seriesId(),
-            ex.getCause() == null
-                ? ex.getClass().getSimpleName()
-                : ex.getCause().getClass().getSimpleName());
+            ex.failureCause());
         return RelayResult.of(published, 1);
       }
       publicationService.markPublished(event.id(), clock.instant());
@@ -139,9 +137,15 @@ public class KafkaOutboxRelay implements OutboxRelay {
 
   private static final class OutboxPublishException extends RuntimeException {
     private static final long serialVersionUID = 1L;
+    private final String failureCause;
 
     private OutboxPublishException(String message, Throwable cause) {
       super(message, cause);
+      this.failureCause = cause.getClass().getSimpleName();
+    }
+
+    private String failureCause() {
+      return failureCause;
     }
   }
 }

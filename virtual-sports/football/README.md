@@ -120,9 +120,11 @@ Configuration. `bootRun` activates `dev` by default.
      runtime role cannot `CREATE TABLE`.
    - `KafkaTopicProvisioningIntegrationTest` — Testcontainers Kafka + expected topic
      partitions/cleanup/retention.
-5. **JaCoCo** — 85% line / 80% branch with non-vacuous `verifyJacocoScope` over scaffold
-   packages (`engine.config.*`, `engine.simulation.*`; `sportsbook.config.*`). Feature slices
-   widen the gated package list.
+5. **JaCoCo** — 85% line / 80% branch with non-vacuous `verifyJacocoScope`; Engine gates every
+   production package and subpackage (`engine` root plus `engine.*`, including `config`,
+   `infrastructure.outbox`, `league`, `match`, `odds`, `outbox`, `shared`, `simulation`,
+   `snapshot`) and `verifyJacocoScope` rejects ungated production packages or zero-line packages;
+   Sportsbook gates `sportsbook.config.*`. Feature slices widen the gated package list.
 
 Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%, reports under
 `build/reports/pitest/`). **Skeleton note:** Engine `simulation.*` is non-vacuous and keeps

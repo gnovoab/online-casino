@@ -134,6 +134,14 @@ class SnapshotExceptionHandlerTest {
     assertThat(body(typeMismatch).getDetail()).isEqualTo("Request validation failed.");
     assertThat(String.valueOf(typeMismatch.getBody())).doesNotContain("abc");
 
+    TypeMismatchException namedMismatch = new TypeMismatchException("abc", Integer.class);
+    namedMismatch.initPropertyName("page");
+    ResponseEntity<Object> named =
+        handler.handleTypeMismatch(
+            namedMismatch, new HttpHeaders(), HttpStatus.BAD_REQUEST, mock(WebRequest.class));
+    assertThat(named.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    assertThat(String.valueOf(named.getBody())).contains("page").doesNotContain("abc");
+
     ResponseEntity<Object> notReadable =
         handler.handleHttpMessageNotReadable(
             mock(HttpMessageNotReadableException.class),

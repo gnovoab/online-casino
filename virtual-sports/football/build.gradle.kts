@@ -134,15 +134,8 @@ subprojects {
 
     val gatedPackageIncludes =
         if (name == "engine") {
-            listOf(
-                "$basePackage.config",
-                "$basePackage.league",
-                "$basePackage.match",
-                "$basePackage.odds",
-                "$basePackage.outbox",
-                "$basePackage.snapshot",
-                "$basePackage.simulation",
-            )
+            // Engine root bootstrap class plus every Engine production package/subpackage.
+            listOf("$basePackage", "$basePackage.*")
         } else {
             listOf("$basePackage.config")
         }
@@ -164,6 +157,8 @@ subprojects {
                 false)
             val root = factory.newDocumentBuilder().parse(report.get().asFile).documentElement
             val totalLines = mutableMapOf<String, Int>()
+            val matchedPackageLines = mutableMapOf<String, Int>()
+            val modulePackages = mutableListOf<String>()
             val matchers =
                 includes.associateWith { pattern ->
                     Regex(
@@ -181,7 +176,11 @@ subprojects {
             for (i in 0 until packages.length) {
                 val pkg = packages.item(i) as org.w3c.dom.Element
                 val name = pkg.getAttribute("name").replace('/', '.')
+                if (name == basePackage || name.startsWith("$basePackage.")) {
+                    modulePackages.add(name)
+                }
                 val counters = pkg.childNodes
+                var packageTotal = 0
                 for (j in 0 until counters.length) {
                     val node = counters.item(j)
                     if (
@@ -189,18 +188,29 @@ subprojects {
                             node.tagName == "counter" &&
                             node.getAttribute("type") == "LINE"
                     ) {
-                        val total =
+                        packageTotal =
                             node.getAttribute("missed").toInt() +
                                 node.getAttribute("covered").toInt()
-                        matchers
-                            .filter { it.value.matches(name) }
-                            .forEach { totalLines.merge(it.key, total, Int::plus) }
+                        val matched = matchers.filter { it.value.matches(name) }
+                        matched.forEach {
+                            totalLines.merge(it.key, packageTotal, Int::plus)
+                            matchedPackageLines.merge(name, packageTotal, Int::plus)
+                        }
                     }
                 }
             }
             val empty = includes.filter { (totalLines[it] ?: 0) == 0 }
             check(empty.isEmpty()) {
                 "JaCoCo report measures no lines for includes $empty; the coverage gate would be vacuous"
+            }
+            val zeroLinePackages = matchedPackageLines.filterValues { it == 0 }.keys
+            check(zeroLinePackages.isEmpty()) {
+                "JaCoCo report measures no lines for gated packages $zeroLinePackages; coverage would be vacuous"
+            }
+            val ungatedPackages =
+                modulePackages.filter { it != basePackage && it !in matchedPackageLines.keys }
+            check(ungatedPackages.isEmpty()) {
+                "JaCoCo report contains production packages outside gated includes: $ungatedPackages"
             }
         }
     }
@@ -231,24 +241,29 @@ subprojects {
 
     extensions.configure<PitestPluginExtension> {
         junit5PluginVersion.set("1.2.1")
-        // Engine simulation.* has real mutation targets. Sportsbook business packages are
-        // intentionally empty until the #129 feature slices, so only Sportsbook keeps
+        // Engine mutates every production package; Sportsbook business packages are intended
+        // to arrive with the #129 feature slices, so only Sportsbook keeps
         // failWhenNoMutations=false as an explicit temporary gate-wiring allowance.
-        targetClasses.set(
-            listOf(
-                "$basePackage.league.*",
-                "$basePackage.match.*",
-                "$basePackage.odds.*",
-                "$basePackage.outbox.*",
-                "$basePackage.feed.*",
-                "$basePackage.readmodel.*",
-                "$basePackage.quarantine.*",
-                "$basePackage.bet.*",
-                "$basePackage.settlement.*",
-                "$basePackage.walletclient.*",
-                "$basePackage.auth.*",
-                "$basePackage.simulation.*",
-            ))
+        val pitestTargets =
+            if (name == "engine") {
+                listOf("$basePackage.*")
+            } else {
+                listOf(
+                    "$basePackage.league.*",
+                    "$basePackage.match.*",
+                    "$basePackage.odds.*",
+                    "$basePackage.outbox.*",
+                    "$basePackage.feed.*",
+                    "$basePackage.readmodel.*",
+                    "$basePackage.quarantine.*",
+                    "$basePackage.bet.*",
+                    "$basePackage.settlement.*",
+                    "$basePackage.walletclient.*",
+                    "$basePackage.auth.*",
+                    "$basePackage.simulation.*",
+                )
+            }
+        targetClasses.set(pitestTargets)
         excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
         mutationThreshold.set(80)
         failWhenNoMutations.set(name == "engine")

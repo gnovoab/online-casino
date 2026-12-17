@@ -263,6 +263,149 @@ class OutboxPayloadTest {
                 1, MESSAGE_ID, "vf-1", 3, OutboxEventType.RESULT, NOW, List.of()))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() ->
+            new ResultEventPayload(
+                1, MESSAGE_ID, "vf-1", 1, OutboxEventType.RESULT, NOW, List.of(outcome())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new ResultEventPayload(
+                1, MESSAGE_ID, "vf-1", 3, OutboxEventType.ODDS, NOW, List.of(outcome())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new ResultEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                3,
+                OutboxEventType.RESULT,
+                NullValues.nullInstant(),
+                List.of(outcome())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new ResultEventPayload(
+                1, MESSAGE_ID, "vf-1", 3, OutboxEventType.RESULT, NOW, NullValues.nullList()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                1,
+                OutboxEventType.ODDS,
+                NOW,
+                OddsSnapshotType.PRE_MATCH,
+                LATER,
+                1,
+                new OddsContextInfo("a", "b", "c", "d"),
+                List.of(market())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                2,
+                OutboxEventType.RESULT,
+                NOW,
+                OddsSnapshotType.PRE_MATCH,
+                LATER,
+                1,
+                new OddsContextInfo("a", "b", "c", "d"),
+                List.of(market())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                2,
+                OutboxEventType.ODDS,
+                NullValues.nullInstant(),
+                OddsSnapshotType.PRE_MATCH,
+                LATER,
+                1,
+                new OddsContextInfo("a", "b", "c", "d"),
+                List.of(market())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                2,
+                OutboxEventType.ODDS,
+                NOW,
+                OddsSnapshotType.PRE_MATCH,
+                NullValues.nullInstant(),
+                1,
+                new OddsContextInfo("a", "b", "c", "d"),
+                List.of(market())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                2,
+                OutboxEventType.ODDS,
+                NOW,
+                OddsSnapshotType.PRE_MATCH,
+                LATER,
+                0,
+                new OddsContextInfo("a", "b", "c", "d"),
+                List.of(market())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                2,
+                OutboxEventType.ODDS,
+                NOW,
+                OddsSnapshotType.PRE_MATCH,
+                LATER,
+                1,
+                NullValues.nullOddsContextInfo(),
+                List.of(market())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                2,
+                OutboxEventType.ODDS,
+                NOW,
+                OddsSnapshotType.PRE_MATCH,
+                LATER,
+                1,
+                new OddsContextInfo("a", "b", "c", "d"),
+                NullValues.nullList()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new OddsMarket(
+                "1X2", "Match Result", NullValues.nullMarketStatus(), List.of(selection())))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () -> new OddsMarket("1X2", "Match Result", MarketStatus.OPEN, NullValues.nullList()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new OddsSelection("HOME", MarketStatus.OPEN, NullValues.nullString()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
+            new FixtureEventPayload(
+                1,
+                MESSAGE_ID,
+                "vf-1",
+                1,
+                OutboxEventType.FIXTURE,
+                NullValues.nullInstant(),
+                "league",
+                "League",
+                "A",
+                "B",
+                LATER))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() ->
             new SelectionResultOutcome("1X2", "HOME", NullValues.nullSelectionResultValue(), false))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> WireValidation.requireId("../bad", "field"))
@@ -297,6 +440,18 @@ class OutboxPayloadTest {
         new ArrayList<>(fieldNames(MAPPER.readTree(MAPPER.writeValueAsString(fixture))));
     assertThat(names)
         .allSatisfy(name -> assertThat(forbidden).doesNotContain(name.toLowerCase(Locale.ROOT)));
+  }
+
+  private static OddsSelection selection() {
+    return new OddsSelection("HOME", MarketStatus.OPEN, "2.10");
+  }
+
+  private static OddsMarket market() {
+    return new OddsMarket("1X2", "Match Result (1X2)", MarketStatus.OPEN, List.of(selection()));
+  }
+
+  private static SelectionResultOutcome outcome() {
+    return new SelectionResultOutcome("1X2", "HOME", SelectionResultValue.WON, false);
   }
 
   private static List<String> fieldNames(JsonNode node) {

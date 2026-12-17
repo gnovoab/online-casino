@@ -3,6 +3,7 @@ package com.gnovoab.virtualsports.football.engine.outbox.payload;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gnovoab.virtualsports.football.engine.testsupport.NullValues;
 import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -34,15 +35,23 @@ class WireValidationTest {
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> WireValidation.requireId("", "id"))
         .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> WireValidation.requireId(NullValues.nullString(), "id"))
+        .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> WireValidation.requireText("x".repeat(129), "text", 128))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> WireValidation.requireText(" ", "text", 128))
         .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> WireValidation.requireText(NullValues.nullString(), "text", 128))
+        .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> WireValidation.requireUuid("short-uuid", "uuid"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> WireValidation.requireUuid(NullValues.nullString(), "uuid"))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> WireValidation.requireDecimalOdds("0", "odds"))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> WireValidation.requireDecimalOdds("01.20", "odds"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> WireValidation.requireDecimalOdds(NullValues.nullString(), "odds"))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() ->
             WireValidation.requireInstant(

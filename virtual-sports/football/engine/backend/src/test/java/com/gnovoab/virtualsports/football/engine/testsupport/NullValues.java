@@ -53,4 +53,13 @@ public final class NullValues {
   public static UUID nullUuid() {
     return null;
   }
+
+  public static <T> java.util.List<T> nullList() {
+    return null;
+  }
+
+  public static com.gnovoab.virtualsports.football.engine.outbox.payload.OddsContextInfo
+      nullOddsContextInfo() {
+    return null;
+  }
 }
