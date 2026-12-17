@@ -14,15 +14,6 @@ public record SnapshotProperties(
     @DefaultValue("0") long clockSkewSeconds,
     Map<String, Reader> readers) {
 
-  public SnapshotProperties(
-      boolean enabled,
-      String audience,
-      long maxTokenTtlSeconds,
-      int rateLimitPerMinute,
-      Map<String, Reader> readers) {
-    this(enabled, audience, maxTokenTtlSeconds, rateLimitPerMinute, 0L, readers);
-  }
-
   public SnapshotProperties {
     if (audience == null || audience.isBlank()) {
       throw new IllegalArgumentException("engine.snapshot.audience must not be blank");

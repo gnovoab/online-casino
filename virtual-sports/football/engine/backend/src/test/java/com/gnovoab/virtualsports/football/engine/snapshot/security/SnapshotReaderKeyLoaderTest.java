@@ -25,7 +25,7 @@ class SnapshotReaderKeyLoaderTest {
   }
 
   private static SnapshotProperties props(Map<String, SnapshotProperties.Reader> readers) {
-    return new SnapshotProperties(true, "virtual-football-engine-snapshot", 60, 120, readers);
+    return new SnapshotProperties(true, "virtual-football-engine-snapshot", 60, 120, 0, readers);
   }
 
   @Test
@@ -52,7 +52,7 @@ class SnapshotReaderKeyLoaderTest {
   @Test
   @DisplayName("disabled snapshot toggle skips reader key requirements")
   void disabledSnapshotSkipsValidation() {
-    SnapshotProperties disabled = new SnapshotProperties(false, "aud", 60, 120, Map.of());
+    SnapshotProperties disabled = new SnapshotProperties(false, "aud", 60, 120, 0, Map.of());
 
     assertThat(SnapshotReaderKeyLoader.load(disabled)).isEmpty();
   }

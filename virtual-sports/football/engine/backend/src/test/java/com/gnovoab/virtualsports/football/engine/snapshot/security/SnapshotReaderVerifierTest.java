@@ -41,6 +41,7 @@ class SnapshotReaderVerifierTest {
             AUDIENCE,
             maxTtl,
             120,
+            0,
             Map.of(READER, new SnapshotProperties.Reader(readerEnabled, keysJson)));
     return new SnapshotReaderVerifier(properties, clock);
   }
@@ -267,6 +268,7 @@ class SnapshotReaderVerifierTest {
             AUDIENCE,
             60,
             120,
+            0,
             Map.of(
                 READER,
                 new SnapshotProperties.Reader(

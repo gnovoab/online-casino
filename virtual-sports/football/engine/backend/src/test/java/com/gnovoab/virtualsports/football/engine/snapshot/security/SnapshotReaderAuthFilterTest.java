@@ -53,6 +53,7 @@ class SnapshotReaderAuthFilterTest {
         AUDIENCE,
         60,
         limit,
+        0,
         Map.of(
             READER,
             new SnapshotProperties.Reader(

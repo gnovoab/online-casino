@@ -17,7 +17,7 @@ class SnapshotRateLimiterTest {
   private final MutableClock clock = new MutableClock(Instant.parse("2026-12-17T12:00:00Z"));
 
   private SnapshotRateLimiter limiter(int limit) {
-    SnapshotProperties props = new SnapshotProperties(false, "aud", 60, limit, Map.of());
+    SnapshotProperties props = new SnapshotProperties(false, "aud", 60, limit, 0, Map.of());
     return new SnapshotRateLimiter(props, clock);
   }
 

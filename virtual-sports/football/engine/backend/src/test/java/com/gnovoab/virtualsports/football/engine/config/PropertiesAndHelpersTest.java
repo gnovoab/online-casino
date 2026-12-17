@@ -122,6 +122,7 @@ class PropertiesAndHelpersTest {
             "virtual-football-engine-snapshot",
             60,
             120,
+            0,
             Map.of(
                 "virtual-football-sportsbook",
                 new SnapshotProperties.Reader(true, NullValues.nullString())));
@@ -132,16 +133,16 @@ class PropertiesAndHelpersTest {
         .isEmpty();
 
     SnapshotProperties nullReaders =
-        new SnapshotProperties(true, "aud", 300, 1, NullValues.nullReaders());
+        new SnapshotProperties(true, "aud", 300, 1, 0, NullValues.nullReaders());
     assertThat(nullReaders.readers()).isEmpty();
 
-    assertThatThrownBy(() -> new SnapshotProperties(false, " ", 60, 120, Map.of()))
+    assertThatThrownBy(() -> new SnapshotProperties(false, " ", 60, 120, 0, Map.of()))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 0, 120, Map.of()))
+    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 0, 120, 0, Map.of()))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 301, 120, Map.of()))
+    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 301, 120, 0, Map.of()))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 60, 0, Map.of()))
+    assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 60, 0, 0, Map.of()))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new SnapshotProperties(false, "aud", 60, 120, -1, Map.of()))
         .isInstanceOf(IllegalArgumentException.class);
