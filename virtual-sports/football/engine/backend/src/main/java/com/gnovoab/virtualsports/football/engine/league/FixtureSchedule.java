@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -66,6 +67,6 @@ public final class FixtureSchedule {
     long midnight = date.atStartOfDay(ZoneOffset.UTC).toEpochSecond();
     long secondsIntoDay = ChronoUnit.SECONDS.between(Instant.ofEpochSecond(midnight), kickoff);
     long slotOfDay = (secondsIntoDay / slotDurationSeconds) + 1;
-    return "vf-" + SERIES_DATE.format(kickoff) + "-" + String.format("%03d", slotOfDay);
+    return String.format(Locale.ROOT, "vf-%s-%03d", SERIES_DATE.format(kickoff), slotOfDay);
   }
 }
