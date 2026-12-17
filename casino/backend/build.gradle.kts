@@ -85,13 +85,6 @@ spotless {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     finalizedBy(tasks.jacocoTestReport)
-    // TestContainers Docker host for colima + disable Ryuk (reaper) which fails on colima
-    // Must use environment() not systemProperty() — TestContainers reads these at class init time
-    // Also set as systemProperty for any code that reads via System.getProperty()
-    environment("DOCKER_HOST", "unix:///Users/gnovoab/.colima/default/docker.sock")
-    environment("TESTCONTAINERS_RYUK_DISABLED", "true")
-    systemProperty("DOCKER_HOST", "unix:///Users/gnovoab/.colima/default/docker.sock")
-    systemProperty("TESTCONTAINERS_RYUK_DISABLED", "true")
 }
 
 tasks.jacocoTestReport {

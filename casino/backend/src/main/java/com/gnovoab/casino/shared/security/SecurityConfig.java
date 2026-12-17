@@ -113,31 +113,6 @@ public class SecurityConfig {
     return source;
   }
 
-  @Bean
-  public InternalServiceJwtAuthenticationFilter internalServiceJwtAuthenticationFilter(
-      InternalSecurityProperties internalSecurityProperties, Clock clock) {
-    return new InternalServiceJwtAuthenticationFilter(internalSecurityProperties, clock);
-  }
-
-  @Bean
-  public JwtAuthenticationFilter jwtAuthenticationFilter(
-      JwtService jwtService,
-      PlayerAccessStatusPort playerAccessStatusPort,
-      RefreshCookieSupport refreshCookieSupport) {
-    LOG.info("Creating JwtAuthenticationFilter bean");
-    return new JwtAuthenticationFilter(jwtService, playerAccessStatusPort, refreshCookieSupport);
-  }
-
-  @Bean
-  public InternalRateLimitFilter internalRateLimitFilter(
-      InternalSecurityProperties internalSecurityProperties,
-      Clock clock,
-      @org.springframework.beans.factory.annotation.Value(
-              "${spring.datasource.hikari.maximum-pool-size:10}")
-          int maxPoolSize) {
-    return new InternalRateLimitFilter(internalSecurityProperties, clock, maxPoolSize);
-  }
-
   /**
    * Chain 1 (@Order(1)): Protects /v1/internal/** with service-to-service JWT authentication.
    * Always registered. When internal-services.enabled=false, denies all access to /v1/internal/**.
@@ -149,13 +124,18 @@ public class SecurityConfig {
   @Order(1)
   public SecurityFilterChain internalApiFilterChain(
       HttpSecurity http,
-      Environment env,
       InternalSecurityProperties internalSecurityProperties,
-      InternalServiceJwtAuthenticationFilter internalServiceJwtAuthenticationFilter,
-      InternalRateLimitFilter internalRateLimitFilter,
+      Clock clock,
+      @org.springframework.beans.factory.annotation.Value(
+              "${spring.datasource.hikari.maximum-pool-size:10}")
+          int maxPoolSize,
       CorsProperties corsProperties)
       throws Exception {
     boolean enabled = internalSecurityProperties.enabled();
+    InternalServiceJwtAuthenticationFilter internalServiceJwtAuthenticationFilter =
+        new InternalServiceJwtAuthenticationFilter(internalSecurityProperties, clock);
+    InternalRateLimitFilter internalRateLimitFilter =
+        new InternalRateLimitFilter(internalSecurityProperties, clock, maxPoolSize);
 
     return http.securityMatcher("/v1/internal/**")
         .cors(AbstractHttpConfigurer::disable)
@@ -217,12 +197,16 @@ public class SecurityConfig {
   public SecurityFilterChain playerApiFilterChain(
       HttpSecurity http,
       Environment env,
-      JwtAuthenticationFilter jwtAuthenticationFilter,
+      JwtService jwtService,
+      PlayerAccessStatusPort playerAccessStatusPort,
+      RefreshCookieSupport refreshCookieSupport,
       CorsProperties corsProperties,
       CorsConfigurationSource corsConfigurationSource)
       throws Exception {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
     CookieAuthCsrfFilter cookieAuthCsrfFilter = new CookieAuthCsrfFilter(corsProperties);
+    JwtAuthenticationFilter jwtAuthenticationFilter =
+        new JwtAuthenticationFilter(jwtService, playerAccessStatusPort, refreshCookieSupport);
 
     return http.cors(cors -> cors.configurationSource(corsConfigurationSource))
         .csrf(AbstractHttpConfigurer::disable)

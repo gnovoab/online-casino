@@ -9,12 +9,16 @@ import java.util.Locale;
 import org.springframework.stereotype.Component;
 
 /**
- * Strips any observation key-value whose key references {@code cookie}, {@code set-cookie}, or
- * {@code authorization} so sensitive authentication headers can never leak into OpenTelemetry spans
- * or Micrometer metrics (ADR-005 / SEC-3).
+ * Strips any observation key-value whose key references sensitive credential material ({@code
+ * cookie}, {@code authorization}, {@code token}, {@code secret}, {@code jwt}, {@code password}) so
+ * authentication data can never leak into OpenTelemetry spans or Micrometer metrics (ADR-005 /
+ * ADR-006 TM-M3).
  */
 @Component
 public class SensitiveHeaderObservationFilter implements ObservationFilter {
+
+  private static final List<String> SENSITIVE_KEY_FRAGMENTS =
+      List.of("cookie", "authorization", "token", "secret", "jwt", "password");
 
   @Override
   public Observation.Context map(Observation.Context context) {
@@ -42,6 +46,6 @@ public class SensitiveHeaderObservationFilter implements ObservationFilter {
 
   private static boolean isSensitiveKey(String key) {
     String normalized = key.toLowerCase(Locale.ROOT);
-    return normalized.contains("cookie") || normalized.contains("authorization");
+    return SENSITIVE_KEY_FRAGMENTS.stream().anyMatch(normalized::contains);
   }
 }

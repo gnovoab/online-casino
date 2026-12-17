@@ -110,10 +110,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
       throws ServletException, IOException {
     String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
     LOG.debug(
-        "JwtAuthenticationFilter: processing request {} {} with auth header: {}",
+        "JwtAuthenticationFilter: processing request method={} authHeader={}",
         request.getMethod(),
-        request.getRequestURI(),
-        authHeader != null ? "present" : "null");
+        authHeader != null ? "present" : "absent");
     if (authHeader != null && authHeader.startsWith(BEARER_PREFIX)) {
       String token = authHeader.substring(BEARER_PREFIX.length()).trim();
       Optional<AuthenticatedPlayer> verified;

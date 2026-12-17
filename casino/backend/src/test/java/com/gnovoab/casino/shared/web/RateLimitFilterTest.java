@@ -256,6 +256,40 @@ class RateLimitFilterTest {
 
   @Test
   @DisplayName(
+      "TM-M2 & AC-WG-13: GET /.well-known/jwks.json is limited to 120 req/min per IP and emits"
+          + " RateLimit-* plus Retry-After on the 121st")
+  void rateLimitsJwksAt120PerMinute() throws Exception {
+    RateLimitFilter filter =
+        new RateLimitFilter(
+            new RateLimitProperties(true, 5, 5, 20, 20, 60, 5),
+            DEV_CORS,
+            Clock.fixed(WINDOW_1, ZoneOffset.UTC));
+    FilterChain passThrough = (req, res) -> {};
+
+    for (int i = 1; i <= 120; i++) {
+      MockHttpServletRequest req = new MockHttpServletRequest("GET", "/.well-known/jwks.json");
+      req.setRemoteAddr("198.51.100.77");
+      MockHttpServletResponse res = new MockHttpServletResponse();
+      filter.doFilter(req, res, passThrough);
+      assertThat(res.getStatus()).isEqualTo(HttpStatus.OK.value());
+      assertThat(res.getHeader(RateLimitFilter.HEADER_LIMIT)).isEqualTo("120");
+      assertThat(res.getHeader(RateLimitFilter.HEADER_REMAINING))
+          .isEqualTo(String.valueOf(120 - i));
+    }
+
+    MockHttpServletRequest blocked = new MockHttpServletRequest("GET", "/.well-known/jwks.json");
+    blocked.setRemoteAddr("198.51.100.77");
+    MockHttpServletResponse res = new MockHttpServletResponse();
+    filter.doFilter(blocked, res, passThrough);
+
+    assertThat(res.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    assertThat(res.getHeader(HttpHeaders.RETRY_AFTER)).isNotNull();
+    assertThat(res.getHeader(RateLimitFilter.HEADER_REMAINING)).isEqualTo("0");
+    assertThat(res.getContentAsString()).contains("RATE_LIMIT_EXCEEDED");
+  }
+
+  @Test
+  @DisplayName(
       "WI-OC-04: Throwing counter clock is contained as RFC 7807 503 without invoking the filter"
           + " chain")
   void throwingCounterClockReturns503WithoutChain() throws Exception {

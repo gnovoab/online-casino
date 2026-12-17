@@ -23,3 +23,10 @@ ALTER TABLE ledger_entries
                 AND game_id IS NOT NULL
                 AND LENGTH(TRIM(game_id)) >= 1)
         );
+
+-- Permanent deduplication for game ledger rows (immune to 24h idempotency_records purge)
+-- AND fast O(log N) lookup for PAYOUT prior-WAGER verification. The partial predicate keeps
+-- DEPOSIT/WITHDRAWAL rows out of the index so V2 expired-key reuse semantics stay intact.
+CREATE UNIQUE INDEX uq_ledger_entries_wallet_ext_ref_type
+    ON ledger_entries (wallet_id, external_reference_id, type)
+    WHERE external_reference_id IS NOT NULL;

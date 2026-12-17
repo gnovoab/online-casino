@@ -22,6 +22,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
 
   public static final String HEADER_NAME = "X-Correlation-Id";
   public static final String MDC_KEY = "correlationId";
+  private static final String VALID_CORRELATION_ID = "^[A-Za-z0-9._-]{1,128}$";
 
   private static final Logger LOG = LoggerFactory.getLogger(CorrelationIdFilter.class);
 
@@ -39,8 +40,8 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     try {
       String incoming = request.getHeader(HEADER_NAME);
       String correlationId =
-          (incoming != null && !incoming.isBlank() && incoming.length() <= 128)
-              ? incoming.trim()
+          (incoming != null && incoming.matches(VALID_CORRELATION_ID))
+              ? incoming
               : UUID.randomUUID().toString();
       MDC.put(MDC_KEY, correlationId);
       response.setHeader(HEADER_NAME, correlationId);
