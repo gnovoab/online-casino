@@ -11,6 +11,8 @@ import com.gnovoab.virtualsports.football.sportsbook.support.MutableClock;
 import com.gnovoab.virtualsports.football.sportsbook.support.TestKeys;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.http.HttpWalletClient;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.http.ServiceJwtMinter;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletResilienceRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -90,12 +92,16 @@ class ConfigBeansTest {
     ServiceJwtMinter provided =
         config.serviceJwtMinter(wallet(privateKeyBase64), clock, JSON, new MockEnvironment());
     assertThat(provided).isNotNull();
+    WalletResilienceRegistry resilience =
+        config.walletResilienceRegistry(
+            wallet(privateKeyBase64), config.walletSleeper(), clock, new SimpleMeterRegistry());
+    assertThat(resilience).isNotNull();
     HttpWalletClient client =
         config.httpWalletClient(
             wallet(privateKeyBase64),
             provided,
             config.walletPacerRegistry(wallet(""), clock),
-            config.walletSleeper(),
+            resilience,
             JSON);
     assertThat(client).isNotNull();
   }

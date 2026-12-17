@@ -735,7 +735,9 @@ class Slice1FlowIntegrationTest {
     betStakes.put(fourthId, "1.00");
     jdbc.update(
         "UPDATE bets SET reconcile_next_at = now() - interval '1 second' WHERE id = ?", fourthId);
-    CASINO.enqueue(StubResponse.of(503, ""));
+    for (int i = 0; i < 4; i++) {
+      CASINO.enqueue(StubResponse.of(503, ""));
+    }
     sweeper.sweepOnce();
     Map<String, Object> rescheduled =
         jdbc.queryForMap(
@@ -1253,7 +1255,9 @@ class Slice1FlowIntegrationTest {
 
     jdbc.update(
         "UPDATE settlement_outbox o SET next_attempt_at = now() - interval '1 second' FROM bets b WHERE b.id = o.bet_id AND b.series_id = 'vf-retry'");
-    CASINO.enqueue(StubResponse.of(503, ""));
+    for (int i = 0; i < 4; i++) {
+      CASINO.enqueue(StubResponse.of(503, ""));
+    }
     settlementDispatcher.dispatchOnce();
     Map<String, Object> retry =
         jdbc.queryForMap(

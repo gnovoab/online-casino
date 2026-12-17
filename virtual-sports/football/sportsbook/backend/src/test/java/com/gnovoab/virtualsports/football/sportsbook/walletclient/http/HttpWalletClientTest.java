@@ -15,7 +15,11 @@ import com.gnovoab.virtualsports.football.sportsbook.walletclient.WagerOutcome;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCallContext;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCreditOutcome;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.Sleeper;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletOperation;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletPacerRegistry;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletResilienceRegistry;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.security.KeyPair;
@@ -25,6 +29,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +49,8 @@ class HttpWalletClientTest {
   private final UUID playerId = UUID.randomUUID();
   private final UUID betId = UUID.randomUUID();
   private final List<Duration> sleeps = new ArrayList<>();
+  private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+  private WalletResilienceRegistry resilience;
   private HttpStubServer server;
   private HttpWalletClient client;
   private WalletProperties properties;
@@ -71,22 +83,74 @@ class HttpWalletClientTest {
   }
 
   private HttpWalletClient build(WalletProperties props) {
+    return build(props, sleeps::add, meterRegistry);
+  }
+
+  private HttpWalletClient build(
+      WalletProperties props, Sleeper sleeper, SimpleMeterRegistry registry) {
     ServiceJwtMinter minter =
         new ServiceJwtMinter(
             (java.security.interfaces.RSAPrivateKey) pair.getPrivate(),
             props.serviceJwt(),
             clock,
             JSON);
+    WalletResilienceRegistry resilience =
+        new WalletResilienceRegistry(props, sleeper, clock, registry);
+    this.resilience = resilience;
     return new HttpWalletClient(
         props,
         minter,
         new WalletPacerRegistry(props, clock),
-        sleeps::add,
+        resilience,
         JSON,
         org.springframework.web.client.RestClient.builder().build(),
         org.springframework.web.client.RestClient.builder().build(),
         org.springframework.web.client.RestClient.builder().build(),
         org.springframework.web.client.RestClient.builder().build());
+  }
+
+  private WalletProperties propertiesWithRetry(
+      String baseUrl, Duration baseBackoff, Duration maxBackoff) {
+    return new WalletProperties(
+        URI.create(baseUrl),
+        "virtual-football",
+        List.of("virtual-football"),
+        new WalletProperties.RateLimits(100, 100, 100, 100),
+        new WalletProperties.Timeouts(
+            Duration.ofSeconds(1), Duration.ofSeconds(3), Duration.ofSeconds(6)),
+        new WalletProperties.Retry(4, baseBackoff, maxBackoff),
+        Duration.ofSeconds(60),
+        Duration.ofMinutes(10),
+        new WalletProperties.ServiceJwt(
+            "virtual-football",
+            "virtual-football",
+            "casino-wallet-internal",
+            "kid-1",
+            "",
+            Duration.ofSeconds(60)),
+        new WalletProperties.Concurrency(4));
+  }
+
+  private WalletProperties properties(
+      String baseUrl, int perMinute, int maxConcurrentCalls, Duration maxBackoff) {
+    return new WalletProperties(
+        URI.create(baseUrl),
+        "virtual-football",
+        List.of("virtual-football"),
+        new WalletProperties.RateLimits(perMinute, perMinute, perMinute, perMinute),
+        new WalletProperties.Timeouts(
+            Duration.ofSeconds(1), Duration.ofSeconds(3), Duration.ofSeconds(6)),
+        new WalletProperties.Retry(4, Duration.ofMillis(1), maxBackoff),
+        Duration.ofSeconds(60),
+        Duration.ofMinutes(10),
+        new WalletProperties.ServiceJwt(
+            "virtual-football",
+            "virtual-football",
+            "casino-wallet-internal",
+            "kid-1",
+            "",
+            Duration.ofSeconds(60)),
+        new WalletProperties.Concurrency(maxConcurrentCalls));
   }
 
   @AfterEach
@@ -113,6 +177,12 @@ class HttpWalletClientTest {
   private StubResponse ok(String type, String amount) {
     return StubResponse.of(
         200, receipt(type, amount, betId, "virtual-football", UUID.randomUUID()));
+  }
+
+  private void enqueueTransient(StubResponse response) {
+    for (int i = 0; i < 4; i++) {
+      server.enqueue(response);
+    }
   }
 
   @Test
@@ -198,16 +268,17 @@ class HttpWalletClientTest {
 
   @Test
   void createFactoryBuildsProductionClient() {
+    WalletProperties props = properties(server.baseUrl(), 100);
     HttpWalletClient created =
         HttpWalletClient.create(
-            properties(server.baseUrl(), 100),
+            props,
             new ServiceJwtMinter(
                 (java.security.interfaces.RSAPrivateKey) pair.getPrivate(),
-                properties(server.baseUrl(), 100).serviceJwt(),
+                props.serviceJwt(),
                 clock,
                 JSON),
-            new WalletPacerRegistry(properties(server.baseUrl(), 100), clock),
-            Sleeper.noOp(),
+            new WalletPacerRegistry(props, clock),
+            new WalletResilienceRegistry(props, Sleeper.noOp(), clock, new SimpleMeterRegistry()),
             JSON);
     assertThat(created).isNotNull();
   }
@@ -298,7 +369,7 @@ class HttpWalletClientTest {
                   clock,
                   JSON),
               new WalletPacerRegistry(props, clock),
-              Sleeper.noOp(),
+              new WalletResilienceRegistry(props, Sleeper.noOp(), clock, new SimpleMeterRegistry()),
               JSON,
               org.springframework.web.client.RestClient.builder().build(),
               org.springframework.web.client.RestClient.builder().build(),
@@ -356,19 +427,19 @@ class HttpWalletClientTest {
     assertThat(client.payout(playerId, betId, new BigDecimal("5.25"), WalletCallContext.empty()))
         .isEqualTo(new WalletCreditOutcome.Rejected(400, "WALLET_REJECTED"));
 
-    server.enqueue(StubResponse.of(399, ""));
+    enqueueTransient(StubResponse.of(399, ""));
     assertThat(client.payout(playerId, betId, new BigDecimal("5.25"), WalletCallContext.empty()))
         .isEqualTo(new WalletCreditOutcome.Retryable("WALLET_UNAVAILABLE", null));
 
-    server.enqueue(StubResponse.of(500, ""));
+    enqueueTransient(StubResponse.of(500, ""));
     assertThat(client.payout(playerId, betId, new BigDecimal("5.25"), WalletCallContext.empty()))
         .isEqualTo(new WalletCreditOutcome.Retryable("WALLET_UNAVAILABLE", null));
 
-    server.enqueue(StubResponse.of(503, ""));
+    enqueueTransient(StubResponse.of(503, ""));
     assertThat(client.payout(playerId, betId, new BigDecimal("5.25"), WalletCallContext.empty()))
         .isEqualTo(new WalletCreditOutcome.Retryable("WALLET_UNAVAILABLE", null));
 
-    server.enqueue(
+    enqueueTransient(
         new StubResponse(
             503, Map.of("Retry-After", "bad"), "{\"errorCode\":\"SERVICE_UNAVAILABLE\"}"));
     assertThat(client.payout(playerId, betId, new BigDecimal("5.25"), WalletCallContext.empty()))
@@ -431,7 +502,7 @@ class HttpWalletClientTest {
                   clock,
                   JSON),
               new WalletPacerRegistry(props, clock),
-              Sleeper.noOp(),
+              new WalletResilienceRegistry(props, Sleeper.noOp(), clock, new SimpleMeterRegistry()),
               JSON,
               org.springframework.web.client.RestClient.builder().build(),
               org.springframework.web.client.RestClient.builder().build(),
@@ -493,11 +564,11 @@ class HttpWalletClientTest {
     assertThat(client.lookupWager(playerId, betId, WalletCallContext.empty()))
         .isEqualTo(new LookupOutcome.Rejected(400, "WALLET_REJECTED"));
 
-    server.enqueue(StubResponse.of(399, ""));
+    enqueueTransient(StubResponse.of(399, ""));
     assertThat(client.lookupWager(playerId, betId, WalletCallContext.empty()))
         .isEqualTo(new LookupOutcome.Retryable("WALLET_UNAVAILABLE", null));
 
-    server.enqueue(StubResponse.of(500, ""));
+    enqueueTransient(StubResponse.of(500, ""));
     assertThat(client.lookupWager(playerId, betId, WalletCallContext.empty()))
         .isEqualTo(new LookupOutcome.Retryable("WALLET_UNAVAILABLE", null));
 
@@ -513,7 +584,7 @@ class HttpWalletClientTest {
     assertThat(client.lookupWager(playerId, betId, WalletCallContext.empty()))
         .isEqualTo(new LookupOutcome.Retryable("RATE_LIMIT_EXCEEDED", null));
 
-    server.enqueue(StubResponse.of(503, ""));
+    enqueueTransient(StubResponse.of(503, ""));
     assertThat(client.lookupWager(playerId, betId, WalletCallContext.empty()))
         .isEqualTo(new LookupOutcome.Retryable("WALLET_UNAVAILABLE", null));
 
@@ -540,7 +611,7 @@ class HttpWalletClientTest {
                 clock,
                 JSON),
             new WalletPacerRegistry(props, clock),
-            Sleeper.noOp(),
+            new WalletResilienceRegistry(props, Sleeper.noOp(), clock, new SimpleMeterRegistry()),
             JSON,
             org.springframework.web.client.RestClient.builder().build(),
             org.springframework.web.client.RestClient.builder().build(),
@@ -548,5 +619,160 @@ class HttpWalletClientTest {
             org.springframework.web.client.RestClient.builder().build());
     assertThat(broken.lookupWager(playerId, betId, WalletCallContext.empty()))
         .isEqualTo(new LookupOutcome.Retryable("WALLET_UNAVAILABLE", null));
+  }
+
+  @Test
+  void wagerHonors429RetryAfterBeforeRetrying() {
+    HttpWalletClient retryClient =
+        build(properties(server.baseUrl(), 100, 4, Duration.ofSeconds(5)));
+    server.enqueue(
+        new StubResponse(
+            429, Map.of("Retry-After", "1"), "{\"errorCode\":\"RATE_LIMIT_EXCEEDED\"}"));
+    server.enqueue(ok("WAGER", "1.00"));
+    assertThat(retryClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WagerOutcome.Confirmed.class);
+    assertThat(server.requests()).hasSize(2);
+    assertThat(sleeps).containsExactly(Duration.ofSeconds(1));
+  }
+
+  @Test
+  void wagerStopsRetryingWhenRetryAfterExceedsMaxBackoff() {
+    HttpWalletClient retryClient =
+        build(properties(server.baseUrl(), 100, 4, Duration.ofSeconds(2)));
+    server.enqueue(
+        new StubResponse(
+            429, Map.of("Retry-After", "10"), "{\"errorCode\":\"RATE_LIMIT_EXCEEDED\"}"));
+    assertThat(retryClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WagerOutcome.Ambiguous.class);
+    assertThat(server.requests()).hasSize(1);
+    assertThat(sleeps).isEmpty();
+  }
+
+  @Test
+  void wagerBackoffIsBoundedJitteredExponential() {
+    HttpWalletClient retryClient =
+        build(propertiesWithRetry(server.baseUrl(), Duration.ofMillis(200), Duration.ofSeconds(2)));
+    enqueueTransient(StubResponse.of(502, ""));
+    assertThat(retryClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WagerOutcome.Ambiguous.class);
+    assertThat(sleeps).hasSize(3);
+    assertThat(sleeps.get(0)).isBetween(Duration.ofMillis(150), Duration.ofMillis(200));
+    assertThat(sleeps.get(1)).isBetween(Duration.ofMillis(300), Duration.ofMillis(400));
+    assertThat(sleeps.get(2)).isBetween(Duration.ofMillis(600), Duration.ofMillis(800));
+    assertThat(sleeps).allMatch(sleep -> sleep.compareTo(Duration.ofSeconds(2)) <= 0);
+  }
+
+  @Test
+  void circuitBreakerIgnoresBusiness4xxAndOpensOnTransientFailures() {
+    HttpWalletClient cbClient = build(properties(server.baseUrl(), 100, 4, Duration.ofSeconds(2)));
+    String wagerPath = "/v1/internal/wallets/" + playerId + "/wagers";
+    server.respondWith(wagerPath, req -> StubResponse.of(403, "{\"errorCode\":\"SELF_EXCLUDED\"}"));
+    for (int i = 0; i < 20; i++) {
+      assertThat(cbClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+          .isInstanceOf(WagerOutcome.Rejected.class);
+    }
+    assertThat(server.requests()).hasSize(20);
+    assertThat(resilience.policies(WalletOperation.WAGER).circuitBreaker().getState())
+        .isEqualTo(CircuitBreaker.State.CLOSED);
+
+    String payoutPath = "/v1/internal/wallets/" + playerId + "/payouts";
+    AtomicBoolean failing = new AtomicBoolean(true);
+    server.respondWith(
+        payoutPath,
+        req ->
+            failing.get()
+                ? StubResponse.of(503, "{}")
+                : StubResponse.of(
+                    200, receipt("PAYOUT", "1.00", betId, "virtual-football", UUID.randomUUID())));
+    for (int i = 0; i < 20; i++) {
+      assertThat(cbClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+          .isInstanceOf(WalletCreditOutcome.Retryable.class);
+    }
+    CircuitBreaker payoutBreaker = resilience.policies(WalletOperation.PAYOUT).circuitBreaker();
+    assertThat(payoutBreaker.getState()).isEqualTo(CircuitBreaker.State.OPEN);
+    int requestsBeforeOpenCall = server.requests().size();
+    assertThat(cbClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("CIRCUIT_OPEN", null));
+    assertThat(server.requests()).hasSize(requestsBeforeOpenCall);
+    assertThat(
+            meterRegistry
+                .get("vs.wallet.resilience.circuit.rejected")
+                .tag("operation", "wallet-payout")
+                .counter()
+                .count())
+        .isEqualTo(1.0);
+    assertThat(
+            meterRegistry
+                .get("vs.wallet.resilience.retries")
+                .tag("operation", "wallet-payout")
+                .counter()
+                .count())
+        .isGreaterThan(0.0);
+    assertThat(
+            meterRegistry
+                .get("vs.wallet.resilience.circuit.transitions")
+                .tag("operation", "wallet-payout")
+                .tag("transition", "CLOSED_TO_OPEN")
+                .counter()
+                .count())
+        .isEqualTo(1.0);
+
+    clock.advance(Duration.ofSeconds(31));
+    failing.set(false);
+    for (int i = 0; i < 3; i++) {
+      assertThat(cbClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+          .isInstanceOf(WalletCreditOutcome.Succeeded.class);
+    }
+    assertThat(payoutBreaker.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+  }
+
+  @Test
+  void bulkheadLimitsPerOperationWithoutStarvingOtherOperations() throws Exception {
+    HttpWalletClient bulkheadClient =
+        build(properties(server.baseUrl(), 100, 1, Duration.ofSeconds(2)));
+    CountDownLatch payoutStarted = new CountDownLatch(1);
+    CountDownLatch releasePayout = new CountDownLatch(1);
+    String payoutPath = "/v1/internal/wallets/" + playerId + "/payouts";
+    server.respondWith(
+        payoutPath,
+        req -> {
+          payoutStarted.countDown();
+          try {
+            releasePayout.await(5, TimeUnit.SECONDS);
+          } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+          }
+          return StubResponse.of(
+              200, receipt("PAYOUT", "1.00", betId, "virtual-football", UUID.randomUUID()));
+        });
+    String ledgerPath = "/v1/internal/wallets/" + playerId + "/ledger-entries";
+    server.respondWith(
+        ledgerPath,
+        req ->
+            StubResponse.of(
+                200, receipt("WAGER", "1.00", betId, "virtual-football", UUID.randomUUID())));
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<WalletCreditOutcome> first =
+          pool.submit(() ->
+              bulkheadClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()));
+      assertThat(payoutStarted.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(bulkheadClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+          .isEqualTo(new WalletCreditOutcome.Retryable("LOCAL_CONCURRENCY_LIMIT", 1));
+      assertThat(bulkheadClient.lookupWager(playerId, betId, WalletCallContext.empty()))
+          .isInstanceOf(LookupOutcome.Found.class);
+      assertThat(
+              meterRegistry
+                  .get("vs.wallet.resilience.bulkhead.rejected")
+                  .tag("operation", "wallet-payout")
+                  .counter()
+                  .count())
+          .isEqualTo(1.0);
+      releasePayout.countDown();
+      assertThat(first.get(5, TimeUnit.SECONDS)).isInstanceOf(WalletCreditOutcome.Succeeded.class);
+    } finally {
+      releasePayout.countDown();
+      pool.shutdownNow();
+    }
   }
 }

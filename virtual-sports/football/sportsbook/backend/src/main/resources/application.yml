@@ -93,6 +93,8 @@ football:
       max-attempts: ${FOOTBALL_WALLET_WAGER_MAX_ATTEMPTS:4}
       base-backoff: ${FOOTBALL_WALLET_RETRY_BASE_BACKOFF:200ms}
       max-backoff: ${FOOTBALL_WALLET_RETRY_MAX_BACKOFF:2s}
+    concurrency:
+      max-concurrent-calls: ${FOOTBALL_WALLET_MAX_CONCURRENT_CALLS:4}
     in-flight-grace: ${FOOTBALL_WALLET_IN_FLIGHT_GRACE:60s}
     finalize-window: ${FOOTBALL_BET_FINALIZE_WINDOW:10m}
     service-jwt:

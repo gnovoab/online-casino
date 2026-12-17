@@ -77,7 +77,8 @@ not create fixtures or publish events; enable both in a running feed deployment
 | `football.wallet.game-id` / `allowed-game-ids` | `virtual-football` / `virtual-football` | Literal `gameId` sent on every wallet call |
 | `football.wallet.rate-limits.{wager,payout,refund,lookup}-per-minute` | `480` each (`FOOTBALL_WALLET_*_RATE_PER_MINUTE`) | Paced peak = 80% of `casino`'s `600 req/min` per-operation budget (`OQ-FB-10` mirror; keep aligned in deployment) |
 | `football.wallet.timeouts.{connect,wager-read,async-read}` | `1s` / `3s` / `6s` | Outbound wallet HTTP timeouts |
-| `football.wallet.retry.{max-attempts,base-backoff,max-backoff}` | `4` / `200ms` / `2s` | Bounded synchronous WAGER retries with same `wager:{betId}` key |
+| `football.wallet.retry.{max-attempts,base-backoff,max-backoff}` | `4` / `200ms` / `2s` | Bounded retries (3 retries / 4 total attempts) with same deterministic key; jittered exponential backoff, `max-backoff` also bounds honored `Retry-After` |
+| `football.wallet.concurrency.max-concurrent-calls` | `4` (`FOOTBALL_WALLET_MAX_CONCURRENT_CALLS`) | Separate Resilience4j bulkhead cap per wallet operation (wager/payout/refund/lookup) |
 | `football.wallet.in-flight-grace` | `60s` (`FOOTBALL_WALLET_IN_FLIGHT_GRACE`) | Placement lease/in-flight grace; startup-validated strictly greater than worst-case WAGER retry envelope + casino `5s` lock timeout |
 | `football.wallet.finalize-window` | `10m` (`FOOTBALL_BET_FINALIZE_WINDOW`) | Finalize deadline for confirmed late debits |
 | `football.wallet.service-jwt.{issuer,subject,audience,kid,private-key,ttl}` | `virtual-football` / `virtual-football` / `casino-wallet-internal` / `virtual-football-2026-01` / `${FOOTBALL_SERVICE_JWT_PRIVATE_KEY:}` / `60s` | Per-service RS256 Service JWT for ADR-006/ADR-007 wallet calls; missing/invalid private key fails startup outside `dev` |

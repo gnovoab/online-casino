@@ -75,6 +75,11 @@ subprojects {
         add("implementation", "org.springframework.boot:spring-boot-starter-kafka")
         add("implementation", catalog.springdoc.openapi.starter.webmvc.ui)
         add("implementation", catalog.jspecify)
+        if (name == "sportsbook") {
+            add("implementation", catalog.resilience4j.circuitbreaker)
+            add("implementation", catalog.resilience4j.retry)
+            add("implementation", catalog.resilience4j.bulkhead)
+        }
 
         add("runtimeOnly", "org.postgresql:postgresql")
 

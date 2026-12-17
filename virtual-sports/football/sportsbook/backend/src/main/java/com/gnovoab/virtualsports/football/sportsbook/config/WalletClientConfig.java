@@ -5,6 +5,8 @@ import com.gnovoab.virtualsports.football.sportsbook.walletclient.http.ServiceJw
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.Sleeper;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.ThreadSleeper;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletPacerRegistry;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletResilienceRegistry;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
@@ -31,6 +33,12 @@ public class WalletClientConfig {
   }
 
   @Bean
+  public WalletResilienceRegistry walletResilienceRegistry(
+      WalletProperties properties, Sleeper sleeper, Clock clock, MeterRegistry meterRegistry) {
+    return new WalletResilienceRegistry(properties, sleeper, clock, meterRegistry);
+  }
+
+  @Bean
   public ServiceJwtMinter serviceJwtMinter(
       WalletProperties properties, Clock clock, JsonMapper jsonMapper, Environment environment) {
     WalletProperties.ServiceJwt jwt = properties.serviceJwt();
@@ -52,10 +60,10 @@ public class WalletClientConfig {
       WalletProperties properties,
       ServiceJwtMinter serviceJwtMinter,
       WalletPacerRegistry pacerRegistry,
-      Sleeper sleeper,
+      WalletResilienceRegistry resilienceRegistry,
       JsonMapper jsonMapper) {
     return HttpWalletClient.create(
-        properties, serviceJwtMinter, pacerRegistry, sleeper, jsonMapper);
+        properties, serviceJwtMinter, pacerRegistry, resilienceRegistry, jsonMapper);
   }
 
   private static RSAPrivateKey generateEphemeralDevKey() {

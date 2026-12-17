@@ -72,6 +72,7 @@ class ConfigPropertiesTest {
     assertThat(props.retry().maxAttempts()).isEqualTo(4);
     assertThat(props.serviceJwt().kid()).isEqualTo("virtual-football-2026-01");
     assertThat(props.serviceJwt().privateKey()).isEmpty();
+    assertThat(props.concurrency().maxConcurrentCalls()).isEqualTo(4);
   }
 
   @Test
@@ -229,7 +230,7 @@ class ConfigPropertiesTest {
             base.rateLimits(),
             base.timeouts(),
             base.retry(),
-            Duration.ofMillis(22400),
+            Duration.ofMillis(27000),
             base.finalizeWindow(),
             base.serviceJwt()));
   }
@@ -262,7 +263,11 @@ class ConfigPropertiesTest {
             new WalletProperties.Timeouts(
                 Duration.ofSeconds(1), Duration.ofSeconds(3), Duration.ofSeconds(6)),
             retry);
-    assertThat(envelope).isEqualTo(Duration.ofSeconds(16).plusMillis(400));
+    assertThat(envelope).isEqualTo(Duration.ofSeconds(16).plusMillis(450));
+
+    invalid(() -> new WalletProperties.Concurrency(0));
+    invalid(() -> new WalletProperties.Concurrency(65));
+    assertThat(new WalletProperties.Concurrency(4).maxConcurrentCalls()).isEqualTo(4);
 
     invalid(() ->
         jwt(

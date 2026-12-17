@@ -13,15 +13,25 @@ import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletLookupPo
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletPayoutPort;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletRefundPort;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletWagerPort;
-import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.Sleeper;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.RetryableAttempt;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletOperation;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletOperationPolicies;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletPacerRegistry;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.WalletResilienceRegistry;
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
@@ -35,7 +45,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * HTTP adapter for the four casino wallet operations (ADR-006/ADR-007). Builds all casino internal
  * wallet URLs, attaches the per-service Service JWT, trace/correlation headers and deterministic
- * idempotency keys, enforces timeouts/pacing, and classifies outcomes without ever forwarding a
+ * idempotency keys, enforces timeouts/pacing and per-operation Resilience4j policies (separate
+ * circuit breakers ignoring business 4xx, bounded retry with jittered backoff for idempotent
+ * operations, and per-operation bulkheads), and classifies outcomes without ever forwarding a
  * player JWT.
  */
 public class HttpWalletClient
@@ -46,7 +58,7 @@ public class HttpWalletClient
   private final WalletProperties properties;
   private final ServiceJwtMinter jwtMinter;
   private final WalletPacerRegistry pacers;
-  private final Sleeper sleeper;
+  private final WalletResilienceRegistry resilience;
   private final JsonMapper jsonMapper;
   private final RestClient wagerClient;
   private final RestClient payoutClient;
@@ -58,7 +70,7 @@ public class HttpWalletClient
       WalletProperties properties,
       ServiceJwtMinter jwtMinter,
       WalletPacerRegistry pacers,
-      Sleeper sleeper,
+      WalletResilienceRegistry resilience,
       JsonMapper jsonMapper,
       RestClient wagerClient,
       RestClient payoutClient,
@@ -67,7 +79,7 @@ public class HttpWalletClient
     this.properties = properties;
     this.jwtMinter = jwtMinter;
     this.pacers = pacers;
-    this.sleeper = sleeper;
+    this.resilience = resilience;
     this.jsonMapper = jsonMapper;
     this.wagerClient = wagerClient;
     this.payoutClient = payoutClient;
@@ -82,14 +94,14 @@ public class HttpWalletClient
       WalletProperties properties,
       ServiceJwtMinter jwtMinter,
       WalletPacerRegistry pacers,
-      Sleeper sleeper,
+      WalletResilienceRegistry resilience,
       JsonMapper jsonMapper) {
     WalletProperties.Timeouts timeouts = properties.timeouts();
     return new HttpWalletClient(
         properties,
         jwtMinter,
         pacers,
-        sleeper,
+        resilience,
         jsonMapper,
         restClient(timeouts.connect(), timeouts.wagerRead()),
         restClient(timeouts.connect(), timeouts.asyncRead()),
@@ -97,7 +109,7 @@ public class HttpWalletClient
         restClient(timeouts.connect(), timeouts.asyncRead()));
   }
 
-  private static RestClient restClient(java.time.Duration connect, java.time.Duration read) {
+  private static RestClient restClient(Duration connect, Duration read) {
     SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
     factory.setConnectTimeout(connect);
     factory.setReadTimeout(read);
@@ -108,57 +120,112 @@ public class HttpWalletClient
   public WagerOutcome wager(
       UUID playerId, UUID betId, BigDecimal amount, WalletCallContext context) {
     if (!pacers.wager().tryAcquire()) {
-      return new WagerOutcome.Rejected(
-          SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
-          503,
-          SportsbookErrorCode.SERVICE_UNAVAILABLE);
+      return localUnavailableWager();
     }
     URI uri = walletUri(playerId, "wagers");
     Map<String, Object> body = baseBody(amount, betId);
-    int maxAttempts = properties.retry().maxAttempts();
-    boolean ambiguousSeen = false;
-    for (int attempt = 0; attempt < maxAttempts; attempt++) {
-      if (attempt > 0) {
-        sleeper.sleep(properties.retry().delayForAttempt(attempt - 1));
+    AtomicBoolean ambiguousSeen = new AtomicBoolean(false);
+    WalletOperationPolicies policies = resilience.policies(WalletOperation.WAGER);
+    return executeWithResilience(
+        WalletOperation.WAGER,
+        () -> {
+          WagerAttempt last =
+              policies
+                  .retry()
+                  .executeSupplier(
+                      () -> wagerAttempt(uri, body, betId, amount, context, ambiguousSeen));
+          return classifyWager(last, ambiguousSeen.get(), betId, amount);
+        },
+        localUnavailableWager(),
+        localUnavailableWager(),
+        outcome -> outcome instanceof WagerOutcome.Confirmed,
+        outcome -> outcome instanceof WagerOutcome.Rejected);
+  }
+
+  private WagerOutcome localUnavailableWager() {
+    return new WagerOutcome.Rejected(
+        SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
+        503,
+        SportsbookErrorCode.SERVICE_UNAVAILABLE);
+  }
+
+  private WagerAttempt wagerAttempt(
+      URI uri,
+      Map<String, Object> body,
+      UUID betId,
+      BigDecimal amount,
+      WalletCallContext context,
+      AtomicBoolean ambiguousSeen) {
+    HttpResult result;
+    try {
+      result = postJson(wagerClient, uri, body, "wager:" + betId, context);
+    } catch (RuntimeException ex) {
+      ambiguousSeen.set(true);
+      return new WagerAttempt(null, true, null);
+    }
+    int status = result.status();
+    if (status == 200) {
+      TransactionReceipt receipt = parseReceipt(result.body());
+      if (receipt != null && receipt.matches("WAGER", betId, amount, properties.gameId())) {
+        return new WagerAttempt(result, false, null);
       }
-      HttpResult result;
-      try {
-        result = postJson(wagerClient, uri, body, "wager:" + betId, context);
-      } catch (RuntimeException ex) {
-        ambiguousSeen = true;
-        continue;
+      ambiguousSeen.set(true);
+      return new WagerAttempt(result, true, null);
+    }
+    if (status == 503
+        && SportsbookErrorCode.SERVICE_UNAVAILABLE.name().equals(errorCode(result.body()))) {
+      // Verified terminal pre-commit rejection; never retried.
+      return new WagerAttempt(result, false, null);
+    }
+    if (status == 429) {
+      Integer retryAfter = retryAfterSeconds(result);
+      boolean tooLongToRetry =
+          retryAfter != null
+              && retryAfter > 0
+              && Duration.ofSeconds(retryAfter).compareTo(properties.retry().maxBackoff()) > 0;
+      ambiguousSeen.set(true);
+      return new WagerAttempt(result, !tooLongToRetry, retryAfter);
+    }
+    if (status == 502 || status == 504) {
+      // Unverified proxy/rate-limited response: retry bounded, but sticky ambiguity is kept.
+      ambiguousSeen.set(true);
+      return new WagerAttempt(result, true, null);
+    }
+    if (status >= 400 && status < 500) {
+      // Sticky ambiguity: a prior ambiguous attempt can never be lost to a later rejection.
+      return new WagerAttempt(result, false, null);
+    }
+    // Unclassified server/transient response stays ambiguous and retryable within bounds.
+    ambiguousSeen.set(true);
+    return new WagerAttempt(result, true, null);
+  }
+
+  private WagerOutcome classifyWager(
+      WagerAttempt last, boolean ambiguousSeen, UUID betId, BigDecimal amount) {
+    HttpResult result = last.response();
+    if (result == null) {
+      return new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS");
+    }
+    if (result.status() == 200) {
+      TransactionReceipt receipt = parseReceipt(result.body());
+      if (receipt != null && receipt.matches("WAGER", betId, amount, properties.gameId())) {
+        return new WagerOutcome.Confirmed(receipt.transactionId(), receipt.balanceAfter());
       }
-      if (result.status() == 200) {
-        TransactionReceipt receipt = parseReceipt(result.body());
-        if (receipt != null && receipt.matches("WAGER", betId, amount, properties.gameId())) {
-          return new WagerOutcome.Confirmed(receipt.transactionId(), receipt.balanceAfter());
-        }
-        ambiguousSeen = true;
-        continue;
-      }
-      if (result.status() == 503
-          && SportsbookErrorCode.SERVICE_UNAVAILABLE.name().equals(errorCode(result.body()))) {
-        if (ambiguousSeen) {
-          return new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS");
-        }
-        return new WagerOutcome.Rejected(
-            SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
-            503,
-            SportsbookErrorCode.SERVICE_UNAVAILABLE);
-      }
-      if (result.status() == 429 || result.status() == 502 || result.status() == 504) {
-        // Unverified proxy/rate-limited response: retry bounded, but sticky ambiguity is kept.
-        ambiguousSeen = true;
-        continue;
-      }
-      if (result.status() >= 400 && result.status() < 500) {
-        // Sticky ambiguity: a prior ambiguous attempt can never be lost to a later rejection.
-        return ambiguousSeen
-            ? new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS")
-            : mapWagerRejection(result);
-      }
-      // Unclassified server/transient response stays ambiguous and retryable within bounds.
-      ambiguousSeen = true;
+      return new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS");
+    }
+    if (result.status() == 503
+        && SportsbookErrorCode.SERVICE_UNAVAILABLE.name().equals(errorCode(result.body()))) {
+      return ambiguousSeen
+          ? new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS")
+          : new WagerOutcome.Rejected(
+              SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
+              503,
+              SportsbookErrorCode.SERVICE_UNAVAILABLE);
+    }
+    if (result.status() >= 400 && result.status() < 500 && result.status() != 429) {
+      return ambiguousSeen
+          ? new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS")
+          : mapWagerRejection(result);
     }
     return new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS");
   }
@@ -185,19 +252,23 @@ public class HttpWalletClient
     if (!pacers.payout().tryAcquire()) {
       return new WalletCreditOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
     }
-    HttpResult result;
-    try {
-      result =
-          postJson(
-              payoutClient,
-              walletUri(playerId, "payouts"),
-              baseBody(amount, betId),
-              "payout:" + betId,
-              context);
-    } catch (RuntimeException ex) {
-      return new WalletCreditOutcome.Retryable("WALLET_UNAVAILABLE", null);
-    }
-    return classifyCredit(result, "PAYOUT", betId, amount);
+    WalletOperationPolicies policies = resilience.policies(WalletOperation.PAYOUT);
+    URI uri = walletUri(playerId, "payouts");
+    return executeWithResilience(
+        WalletOperation.PAYOUT,
+        () -> {
+          CreditAttempt last =
+              policies
+                  .retry()
+                  .executeSupplier(() ->
+                      creditAttempt(
+                          payoutClient, uri, baseBody(amount, betId), "payout:" + betId, context));
+          return classifyCreditAttempt(last, "PAYOUT", betId, amount);
+        },
+        new WalletCreditOutcome.Retryable("CIRCUIT_OPEN", null),
+        new WalletCreditOutcome.Retryable("LOCAL_CONCURRENCY_LIMIT", 1),
+        outcome -> outcome instanceof WalletCreditOutcome.Succeeded,
+        outcome -> outcome instanceof WalletCreditOutcome.Rejected);
   }
 
   @Override
@@ -210,16 +281,58 @@ public class HttpWalletClient
     if (!pacers.refund().tryAcquire()) {
       return new WalletCreditOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
     }
+    WalletOperationPolicies policies = resilience.policies(WalletOperation.REFUND);
     Map<String, Object> body = baseBody(amount, betId);
     body.put("reason", reason.name());
+    URI uri = walletUri(playerId, "refunds");
+    return executeWithResilience(
+        WalletOperation.REFUND,
+        () -> {
+          CreditAttempt last =
+              policies
+                  .retry()
+                  .executeSupplier(
+                      () -> creditAttempt(refundClient, uri, body, "refund:" + betId, context));
+          return classifyCreditAttempt(last, "REFUND", betId, amount);
+        },
+        new WalletCreditOutcome.Retryable("CIRCUIT_OPEN", null),
+        new WalletCreditOutcome.Retryable("LOCAL_CONCURRENCY_LIMIT", 1),
+        outcome -> outcome instanceof WalletCreditOutcome.Succeeded,
+        outcome -> outcome instanceof WalletCreditOutcome.Rejected);
+  }
+
+  private CreditAttempt creditAttempt(
+      RestClient client,
+      URI uri,
+      Map<String, Object> body,
+      String idempotencyKey,
+      WalletCallContext context) {
     HttpResult result;
     try {
-      result =
-          postJson(refundClient, walletUri(playerId, "refunds"), body, "refund:" + betId, context);
+      result = postJson(client, uri, body, idempotencyKey, context);
     } catch (RuntimeException ex) {
+      return new CreditAttempt(null, true, null);
+    }
+    int status = result.status();
+    if (status == 200) {
+      return new CreditAttempt(result, false, null);
+    }
+    if (status == 429) {
+      return new CreditAttempt(result, false, retryAfterSeconds(result));
+    }
+    if (status >= 400 && status < 500) {
+      return new CreditAttempt(result, false, null);
+    }
+    return new CreditAttempt(result, true, retryAfterSeconds(result));
+  }
+
+  private WalletCreditOutcome classifyCreditAttempt(
+      CreditAttempt attempt, String expectedType, UUID betId, BigDecimal amount) {
+    HttpResult result = attempt.response();
+    if (result == null) {
       return new WalletCreditOutcome.Retryable("WALLET_UNAVAILABLE", null);
     }
-    return classifyCredit(result, "REFUND", betId, amount);
+    return classifyCredit(result, expectedType, betId, amount);
   }
 
   private WalletCreditOutcome classifyCredit(
@@ -250,16 +363,49 @@ public class HttpWalletClient
     if (!pacers.lookup().tryAcquire()) {
       return new LookupOutcome.Retryable("LOCAL_RATE_LIMIT", 1);
     }
+    WalletOperationPolicies policies = resilience.policies(WalletOperation.LOOKUP);
     String query =
         "?externalReferenceId="
             + URLEncoder.encode(betId.toString(), StandardCharsets.UTF_8)
             + "&type=WAGER&gameId="
             + URLEncoder.encode(WalletGameIds.GAME_ID, StandardCharsets.UTF_8);
     URI uri = URI.create(baseUrl + "/v1/internal/wallets/" + playerId + "/ledger-entries" + query);
+    return executeWithResilience(
+        WalletOperation.LOOKUP,
+        () -> {
+          LookupAttempt last = policies.retry().executeSupplier(() -> lookupAttempt(uri, context));
+          return classifyLookupAttempt(last);
+        },
+        new LookupOutcome.Retryable("CIRCUIT_OPEN", null),
+        new LookupOutcome.Retryable("LOCAL_CONCURRENCY_LIMIT", 1),
+        outcome -> outcome instanceof LookupOutcome.Found,
+        outcome ->
+            outcome instanceof LookupOutcome.Rejected || outcome instanceof LookupOutcome.NotFound);
+  }
+
+  private LookupAttempt lookupAttempt(URI uri, WalletCallContext context) {
     HttpResult result;
     try {
       result = get(lookupClient, uri, context);
     } catch (RuntimeException ex) {
+      return new LookupAttempt(null, true, null);
+    }
+    int status = result.status();
+    if (status == 200 || status == 404) {
+      return new LookupAttempt(result, false, null);
+    }
+    if (status == 429) {
+      return new LookupAttempt(result, false, retryAfterSeconds(result));
+    }
+    if (status >= 400 && status < 500) {
+      return new LookupAttempt(result, false, null);
+    }
+    return new LookupAttempt(result, true, retryAfterSeconds(result));
+  }
+
+  private LookupOutcome classifyLookupAttempt(LookupAttempt attempt) {
+    HttpResult result = attempt.response();
+    if (result == null) {
       return new LookupOutcome.Retryable("WALLET_UNAVAILABLE", null);
     }
     int status = result.status();
@@ -283,6 +429,54 @@ public class HttpWalletClient
     }
     return new LookupOutcome.Retryable(
         code == null ? "WALLET_UNAVAILABLE" : code, retryAfterSeconds(result));
+  }
+
+  private <T> T executeWithResilience(
+      WalletOperation operation,
+      Supplier<T> call,
+      T circuitOpenFallback,
+      T bulkheadRejectedFallback,
+      Predicate<T> success,
+      Predicate<T> ignored) {
+    WalletOperationPolicies policy = resilience.policies(operation);
+    Bulkhead bulkhead = policy.bulkhead();
+    if (!bulkhead.tryAcquirePermission()) {
+      resilience.recordBulkheadRejected(operation);
+      return bulkheadRejectedFallback;
+    }
+    try {
+      CircuitBreaker circuitBreaker = policy.circuitBreaker();
+      if (!circuitBreaker.tryAcquirePermission()) {
+        resilience.recordCircuitRejected(operation);
+        return circuitOpenFallback;
+      }
+      long startNanos = System.nanoTime();
+      boolean recorded = false;
+      try {
+        T outcome = call.get();
+        long elapsedNanos = System.nanoTime() - startNanos;
+        if (ignored.test(outcome)) {
+          circuitBreaker.releasePermission();
+        } else if (success.test(outcome)) {
+          circuitBreaker.onSuccess(elapsedNanos, TimeUnit.NANOSECONDS);
+        } else {
+          circuitBreaker.onError(
+              elapsedNanos, TimeUnit.NANOSECONDS, new WalletDownstreamFailureException());
+        }
+        recorded = true;
+        return outcome;
+      } catch (RuntimeException ex) {
+        circuitBreaker.onError(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS, ex);
+        recorded = true;
+        throw ex;
+      } finally {
+        if (!recorded) {
+          circuitBreaker.releasePermission();
+        }
+      }
+    } finally {
+      bulkhead.onComplete();
+    }
   }
 
   private Map<String, Object> baseBody(BigDecimal amount, UUID betId) {
@@ -449,6 +643,18 @@ public class HttpWalletClient
     }
   }
 
+  private record WagerAttempt(
+      @Nullable HttpResult response, boolean retryable, @Nullable Integer retryAfterSeconds)
+      implements RetryableAttempt {}
+
+  private record CreditAttempt(
+      @Nullable HttpResult response, boolean retryable, @Nullable Integer retryAfterSeconds)
+      implements RetryableAttempt {}
+
+  private record LookupAttempt(
+      @Nullable HttpResult response, boolean retryable, @Nullable Integer retryAfterSeconds)
+      implements RetryableAttempt {}
+
   private record TransactionReceipt(
       UUID transactionId,
       String type,
@@ -467,4 +673,12 @@ public class HttpWalletClient
   }
 
   private record HttpResult(int status, HttpHeaders headers, String body) {}
+
+  private static final class WalletDownstreamFailureException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    WalletDownstreamFailureException() {
+      super("wallet downstream transient failure");
+    }
+  }
 }

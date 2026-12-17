@@ -28,6 +28,12 @@ public class HttpStubServer implements AutoCloseable {
   }
 
   private final HttpServer server;
+  private final java.util.concurrent.ExecutorService executor =
+      java.util.concurrent.Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "http-stub-server");
+        thread.setDaemon(true);
+        return thread;
+      });
   private final Deque<StubResponse> responses = new ArrayDeque<>();
   private final List<RecordedRequest> requests = new ArrayList<>();
   private final Map<String, StubResponse> staticResponses =
@@ -89,6 +95,7 @@ public class HttpStubServer implements AutoCloseable {
           }
           exchange.close();
         });
+    server.setExecutor(executor);
     server.start();
   }
 
@@ -127,5 +134,6 @@ public class HttpStubServer implements AutoCloseable {
   @Override
   public void close() {
     server.stop(0);
+    executor.shutdownNow();
   }
 }

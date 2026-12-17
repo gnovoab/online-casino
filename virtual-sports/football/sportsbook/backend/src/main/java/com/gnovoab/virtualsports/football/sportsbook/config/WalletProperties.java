@@ -4,6 +4,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /** Sportsbook to casino internal-wallet client configuration and safety bounds. */
@@ -17,10 +18,12 @@ public record WalletProperties(
     Retry retry,
     @DefaultValue("60s") Duration inFlightGrace,
     @DefaultValue("10m") Duration finalizeWindow,
-    ServiceJwt serviceJwt) {
+    ServiceJwt serviceJwt,
+    Concurrency concurrency) {
 
   public static final Duration CASINO_LOCK_TIMEOUT = Duration.ofSeconds(5);
 
+  @ConstructorBinding
   public WalletProperties {
     if (baseUrl == null || !baseUrl.isAbsolute()) {
       throw new IllegalArgumentException("football.wallet.base-url must be an absolute URI");
@@ -39,6 +42,7 @@ public record WalletProperties(
             ? new Timeouts(Duration.ofSeconds(1), Duration.ofSeconds(3), Duration.ofSeconds(6))
             : timeouts;
     retry = retry == null ? new Retry(4, Duration.ofMillis(200), Duration.ofSeconds(2)) : retry;
+    concurrency = concurrency == null ? new Concurrency(4) : concurrency;
     serviceJwt =
         serviceJwt == null
             ? new ServiceJwt(
@@ -64,12 +68,39 @@ public record WalletProperties(
     }
   }
 
-  /** Worst-case synchronous WAGER envelope: attempts x (connect + read) + retry backoffs. */
+  /** Backwards-compatible constructor with default per-operation bulkhead concurrency. */
+  public WalletProperties(
+      URI baseUrl,
+      String gameId,
+      List<String> allowedGameIds,
+      RateLimits rateLimits,
+      Timeouts timeouts,
+      Retry retry,
+      Duration inFlightGrace,
+      Duration finalizeWindow,
+      ServiceJwt serviceJwt) {
+    this(
+        baseUrl,
+        gameId,
+        allowedGameIds,
+        rateLimits,
+        timeouts,
+        retry,
+        inFlightGrace,
+        finalizeWindow,
+        serviceJwt,
+        new Concurrency(4));
+  }
+
+  /**
+   * Worst-case synchronous WAGER envelope: attempts x (connect + read) plus bounded per-gap backoff
+   * (max-backoff also bounds honored Retry-After and downward jitter).
+   */
   public static Duration worstCaseWagerEnvelope(Timeouts timeouts, Retry retry) {
     Duration attemptTimeout = timeouts.connect().plus(timeouts.wagerRead());
     Duration total = attemptTimeout.multipliedBy(retry.maxAttempts());
     for (int attempt = 1; attempt < retry.maxAttempts(); attempt++) {
-      total = total.plus(retry.delayForAttempt(attempt - 1));
+      total = total.plus(retry.maxBackoff());
     }
     return total;
   }
@@ -128,6 +159,16 @@ public record WalletProperties(
       long multiplier = 1L << Math.min(zeroBasedAttempt, 20);
       Duration delay = baseBackoff.multipliedBy(multiplier);
       return delay.compareTo(maxBackoff) > 0 ? maxBackoff : delay;
+    }
+  }
+
+  /** Per-operation Resilience4j bulkhead concurrency cap (separate instance per operation). */
+  public record Concurrency(@DefaultValue("4") int maxConcurrentCalls) {
+    public Concurrency {
+      if (maxConcurrentCalls < 1 || maxConcurrentCalls > 64) {
+        throw new IllegalArgumentException(
+            "football.wallet.concurrency.max-concurrent-calls must be within 1..64");
+      }
     }
   }
 
