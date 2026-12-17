@@ -564,6 +564,11 @@ class Slice1FlowIntegrationTest {
         .andExpect(jsonPath("$.totalItems").value(1))
         .andExpect(jsonPath("$.items[0].betId").value(betId.toString()));
     mockMvc
+        .perform(get("/v1/bets").header("Authorization", "Bearer " + jwt).param("status", "OPEN"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalItems").value(1))
+        .andExpect(jsonPath("$.items[0].betId").value(betId.toString()));
+    mockMvc
         .perform(get("/v1/bets").header("Authorization", "Bearer " + jwt).param("status", "BOGUS"))
         .andExpect(status().isBadRequest());
     mockMvc

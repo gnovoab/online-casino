@@ -142,18 +142,11 @@ subprojects {
             // Engine root bootstrap class plus every Engine production package/subpackage.
             listOf("$basePackage", "$basePackage.*")
         } else {
-            listOf(
-                "$basePackage.auth",
-                "$basePackage.bet",
-                "$basePackage.config",
-                "$basePackage.feed",
-                "$basePackage.quarantine",
-                "$basePackage.readmodel",
-                "$basePackage.settlement",
-                "$basePackage.shared",
-                "$basePackage.walletclient",
-                "$basePackage.web",
-            )
+            // Wildcard covers every Sportsbook production subpackage (including high-risk
+            // subpackages such as bet.placement, bet.reconciliation, settlement.worker,
+            // walletclient.http, walletclient.resilience, auth.jwks, feed.consumer/validation,
+            // quarantine.dlq/replay and readmodel.snapshot).
+            listOf("$basePackage.*")
         }
 
     val verifyJacocoScope = tasks.register("verifyJacocoScope") {
@@ -227,6 +220,7 @@ subprojects {
                 modulePackages.filter { it != basePackage && it !in matchedPackageLines.keys }
             check(ungatedPackages.isEmpty()) {
                 "JaCoCo report contains production packages outside gated includes: $ungatedPackages"
+            }
             }
         }
     }
