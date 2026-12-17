@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setStoredSession } from "../../auth/sessionStore";
 import { mockFetch } from "../../test/mockFetch";
@@ -92,7 +92,7 @@ describe("RegisterPage", () => {
     const email = screen.getByLabelText("Email");
     expect(email).toHaveAttribute("aria-invalid", "true");
     expect(email).toHaveAccessibleDescription("Email taken-ish");
-    expect(email).toHaveFocus();
+    await waitFor(() => expect(email).toHaveFocus());
   });
 
   it("shows duplicate account on 409 and keeps entered values (except password)", async () => {
