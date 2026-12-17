@@ -25,8 +25,9 @@ class FeedEventConsumerTest {
 
   private final FeedIngestionService ingestion = mock(FeedIngestionService.class);
   private final Acknowledgment ack = mock(Acknowledgment.class);
+  private final FeedGapCoordinator gapCoordinator = mock(FeedGapCoordinator.class);
   private final FeedEventConsumer consumer =
-      new FeedEventConsumer(ingestion, JsonMapper.builder().build());
+      new FeedEventConsumer(ingestion, JsonMapper.builder().build(), gapCoordinator);
 
   private ConsumerRecord<String, String> record(
       String key, @org.jspecify.annotations.Nullable String value, RecordHeaders headers) {
@@ -126,8 +127,23 @@ class FeedEventConsumerTest {
 
   @Test
   void exceptionsCarryClassification() {
-    RuntimeException ex =
+    com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException ex =
         new com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException("s", 2, 4);
     assertThat(ex.getMessage()).contains("expected 2");
+    assertThat(ex.seriesId()).isEqualTo("s");
+    assertThat(ex.expectedSequence()).isEqualTo(2);
+    assertThat(ex.actualSequence()).isEqualTo(4);
+  }
+
+  @Test
+  void sequenceGapRecordsGapPausesPartitionAndNeverAcknowledges() {
+    com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException gap =
+        new com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException("vf-1", 3, 4);
+    doThrow(gap).when(ingestion).ingest(any());
+    ConsumerRecord<String, String> record = record("vf-1", "{}", new RecordHeaders());
+    consumer.onRecord(record, ack);
+    verify(ack, never()).acknowledge();
+    verify(gapCoordinator)
+        .recordGap(any(FeedRecordContext.class), org.mockito.ArgumentMatchers.eq(gap));
   }
 }

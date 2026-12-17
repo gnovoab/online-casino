@@ -19,10 +19,19 @@ import com.gnovoab.virtualsports.football.sportsbook.bet.placement.PreCheckResul
 import com.gnovoab.virtualsports.football.sportsbook.bet.reconciliation.WagerReconciliationSweeper;
 import com.gnovoab.virtualsports.football.sportsbook.feed.FeedIngestionService;
 import com.gnovoab.virtualsports.football.sportsbook.feed.FeedRecordContext;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedEventConsumer;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedGapCoordinator;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.ReplayApplyResult;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.SequenceGapRecoveryWorker;
 import com.gnovoab.virtualsports.football.sportsbook.quarantine.QuarantineBufferRepository;
+import com.gnovoab.virtualsports.football.sportsbook.quarantine.QuarantineBufferRow;
 import com.gnovoab.virtualsports.football.sportsbook.quarantine.dlq.DlqAlertRelay;
 import com.gnovoab.virtualsports.football.sportsbook.quarantine.replay.QuarantineReplayWorker;
+import com.gnovoab.virtualsports.football.sportsbook.quarantine.replay.ReplayClaimService;
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.MatchReadModelService;
+import com.gnovoab.virtualsports.football.sportsbook.readmodel.MatchRow;
+import com.gnovoab.virtualsports.football.sportsbook.readmodel.ReplayState;
+import com.gnovoab.virtualsports.football.sportsbook.readmodel.snapshot.ReadModelBootstrap;
 import com.gnovoab.virtualsports.football.sportsbook.settlement.worker.SettlementDispatcher;
 import com.gnovoab.virtualsports.football.sportsbook.support.HttpStubServer;
 import com.gnovoab.virtualsports.football.sportsbook.support.HttpStubServer.StubResponse;
@@ -32,11 +41,13 @@ import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletGameIds;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -45,7 +56,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.record.TimestampType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -58,7 +73,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.MessageListenerContainer;
+import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -111,12 +129,18 @@ class Slice1FlowIntegrationTest {
 
   static final HttpStubServer CASINO = stubServer();
 
+  static {
+    CASINO.respondAlways("/v1/matches/active", StubResponse.of(200, "{\"items\":[]}"));
+  }
+
   @Container @ServiceConnection
   static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
 
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry registry) {
     registry.add("football.wallet.base-url", CASINO::baseUrl);
+    registry.add("football.feed.snapshot-base-url", CASINO::baseUrl);
+    registry.add("football.feed.snapshot-enabled", () -> "true");
     registry.add("football.auth.jwks-uri", () -> CASINO.baseUrl() + "/.well-known/jwks.json");
   }
 
@@ -133,6 +157,17 @@ class Slice1FlowIntegrationTest {
   @Autowired private QuarantineBufferRepository quarantineBuffer;
   @Autowired private DlqAlertRelay dlqRelay;
   @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private FeedEventConsumer feedEventConsumer;
+  @Autowired private FeedGapCoordinator gapCoordinator;
+  @Autowired private SequenceGapRecoveryWorker gapRecoveryWorker;
+  @Autowired private ReadModelBootstrap readModelBootstrap;
+  @Autowired private ReplayClaimService replayClaimService;
+
+  @Autowired
+  private com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedApplyService
+      feedApplyService;
+
+  @Autowired private KafkaListenerEndpointRegistry listenerRegistry;
 
   private UUID playerId;
   private UUID otherPlayerId;
@@ -1284,5 +1319,143 @@ class Slice1FlowIntegrationTest {
     assertThat(retry2.get("last_error_code")).isEqualTo("RATE_LIMIT_EXCEEDED");
     assertThat(((java.sql.Timestamp) retry2.get("next_attempt_at")).toInstant())
         .isAfter(Instant.now().plusSeconds(5));
+  }
+
+  private String snapshotJson(String seriesId, long lastSequence, boolean withResult) {
+    String result = withResult ? ",\"result\":{\"result\":\"WON\",\"partial\":false}" : "";
+    return "{\"seriesId\":\""
+        + seriesId
+        + "\",\"competitionId\":\"virtual-league-s1\",\"competitionName\":\"Virtual Soccer League\","
+        + "\"homeTeam\":\"Northbridge FC\",\"awayTeam\":\"Riverside Athletic\","
+        + "\"kickoffAt\":\""
+        + Instant.now().plusSeconds(3600)
+        + "\",\"lastSequenceNumber\":"
+        + lastSequence
+        + ",\"markets\":[{\"marketId\":\"1X2\",\"name\":\"Match Result (1X2)\","
+        + "\"status\":\"OPEN\",\"selections\":[{\"selectionCode\":\"HOME\",\"status\":\"OPEN\","
+        + "\"odds\":\"2.10\",\"oddsVersion\":1,\"validUntil\":\""
+        + Instant.now().plusSeconds(300)
+        + "\""
+        + result
+        + "}]}]}";
+  }
+
+  private ConsumerRecord<String, String> gapOddsRecord(
+      String seriesId, long sequence, UUID messageId) {
+    Map<String, Object> odds = commonEvent("ODDS", seriesId, sequence);
+    odds.put("messageId", messageId.toString());
+    odds.put("snapshotType", "PRE_MATCH");
+    odds.put("validUntil", Instant.now().plusSeconds(300).toString());
+    odds.put("oddsVersion", 2);
+    Map<String, Object> info = new LinkedHashMap<>();
+    info.put("sc", "pre-match");
+    info.put("co", "virtual-league-s1");
+    info.put("pl", "round-1");
+    info.put("plsc", "seed-smoke");
+    odds.put("info", info);
+    Map<String, Object> selection = new LinkedHashMap<>();
+    selection.put("selectionCode", "HOME");
+    selection.put("status", "OPEN");
+    selection.put("odds", "2.20");
+    Map<String, Object> market = new LinkedHashMap<>();
+    market.put("marketId", "1X2");
+    market.put("name", "Match Result (1X2)");
+    market.put("status", "OPEN");
+    market.put("selections", List.of(selection));
+    odds.put("markets", List.of(market));
+    RecordHeaders headers = new RecordHeaders();
+    headers.add("traceparent", TRACEPARENT.getBytes(StandardCharsets.UTF_8));
+    headers.add("x-correlation-id", "corr-gap".getBytes(StandardCharsets.UTF_8));
+    return new ConsumerRecord<>(
+        "vs.soccer.match-events.v1",
+        0,
+        offsets.getAndIncrement(),
+        -1L,
+        TimestampType.NO_TIMESTAMP_TYPE,
+        -1,
+        -1,
+        seriesId,
+        JSON.writeValueAsString(odds),
+        headers,
+        Optional.empty());
+  }
+
+  @Test
+  void sequenceGapPausesPartitionRecoversViaSnapshotAndFencesWithoutOffsetSkip() throws Exception {
+    seedMatch("vf-gap", "OPEN", Instant.now().plusSeconds(300));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_applied_sequence FROM matches WHERE series_id='vf-gap'", Long.class))
+        .isEqualTo(2L);
+    String snapshot = snapshotJson("vf-gap", 4, false);
+    CASINO.respondWith(
+        "/v1/matches/vf-gap/snapshot",
+        request -> StubResponse.of(200, "{\"snapshot\":" + snapshot + "}"));
+    UUID messageId = UUID.randomUUID();
+    ConsumerRecord<String, String> record = gapOddsRecord("vf-gap", 4, messageId);
+    Acknowledgment ack = org.mockito.Mockito.mock(Acknowledgment.class);
+    feedEventConsumer.onRecord(record, ack);
+    org.mockito.Mockito.verify(ack, org.mockito.Mockito.never()).acknowledge();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_applied_sequence FROM matches WHERE series_id='vf-gap'", Long.class))
+        .isEqualTo(2L);
+    assertThat(gapCoordinator.pendingCount()).isEqualTo(1);
+    MessageListenerContainer container =
+        listenerRegistry.getListenerContainer("football-feed-consumer");
+    TopicPartition partition = new TopicPartition("vs.soccer.match-events.v1", 0);
+    assertThat(container.isPartitionPauseRequested(partition)).isTrue();
+
+    assertThat(gapRecoveryWorker.recoveryTick()).isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_applied_sequence FROM matches WHERE series_id='vf-gap'", Long.class))
+        .isEqualTo(4L);
+    assertThat(gapCoordinator.pendingCount()).isZero();
+    assertThat(container.isPartitionPauseRequested(partition)).isFalse();
+
+    Acknowledgment ackAfterRecovery = org.mockito.Mockito.mock(Acknowledgment.class);
+    feedEventConsumer.onRecord(record, ackAfterRecovery);
+    org.mockito.Mockito.verify(ackAfterRecovery).acknowledge();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM processed_feed_messages WHERE message_id = ?::uuid",
+                Integer.class,
+                messageId))
+        .isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_applied_sequence FROM matches WHERE series_id='vf-gap'", Long.class))
+        .isEqualTo(4L);
+  }
+
+  @Test
+  void readModelBootstrapSeedsSnapshotMonotonically() {
+    String snapshot = snapshotJson("vf-boot", 2, true);
+    CASINO.respondWith(
+        "/v1/matches/active", request -> StubResponse.of(200, "{\"items\":[" + snapshot + "]}"));
+    assertThat(readModelBootstrap.bootstrapOnce()).isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_applied_sequence FROM matches WHERE series_id='vf-boot'", Long.class))
+        .isEqualTo(2L);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM market_selections WHERE series_id='vf-boot' AND selection_code='HOME'",
+                String.class))
+        .isEqualTo("OPEN");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM selection_results r JOIN market_selections s ON s.id = r.selection_id WHERE s.series_id='vf-boot'",
+                Integer.class))
+        .isEqualTo(1);
+    String stale = snapshotJson("vf-boot", 1, false);
+    CASINO.respondWith(
+        "/v1/matches/active", request -> StubResponse.of(200, "{\"items\":[" + stale + "]}"));
+    assertThat(readModelBootstrap.bootstrapOnce()).isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_applied_sequence FROM matches WHERE series_id='vf-boot'", Long.class))
+        .isEqualTo(2L);
   }
 }

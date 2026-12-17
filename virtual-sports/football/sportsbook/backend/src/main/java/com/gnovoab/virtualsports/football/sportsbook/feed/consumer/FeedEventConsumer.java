@@ -3,6 +3,7 @@ package com.gnovoab.virtualsports.football.sportsbook.feed.consumer;
 import com.gnovoab.virtualsports.football.sportsbook.feed.FeedIngestionService;
 import com.gnovoab.virtualsports.football.sportsbook.feed.FeedRecordContext;
 import com.gnovoab.virtualsports.football.sportsbook.feed.FeedTraceHeaders;
+import com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,10 +25,15 @@ public class FeedEventConsumer {
 
   private final FeedIngestionService ingestionService;
   private final JsonMapper jsonMapper;
+  private final FeedGapCoordinator gapCoordinator;
 
-  public FeedEventConsumer(FeedIngestionService ingestionService, JsonMapper jsonMapper) {
+  public FeedEventConsumer(
+      FeedIngestionService ingestionService,
+      JsonMapper jsonMapper,
+      FeedGapCoordinator gapCoordinator) {
     this.ingestionService = ingestionService;
     this.jsonMapper = jsonMapper;
+    this.gapCoordinator = gapCoordinator;
   }
 
   @KafkaListener(
@@ -41,6 +47,9 @@ public class FeedEventConsumer {
       putMdc(context);
       ingestionService.ingest(context);
       acknowledgment.acknowledge();
+    } catch (SequenceGapException gap) {
+      // Record gap, pause this partition and leave the gap offset uncommitted (no ack).
+      gapCoordinator.recordGap(context, gap);
     } finally {
       MDC.remove("traceId");
       MDC.remove("spanId");
