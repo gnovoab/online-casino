@@ -39,7 +39,8 @@ class FlywaySeparateRolesIntegrationTest {
   @Autowired private JdbcTemplate jdbcTemplate;
 
   @Test
-  @DisplayName("Flyway migrates as the DDL role and the runtime role cannot create tables")
+  @DisplayName(
+      "Flyway V1+V2 migrate as DDL role and runtime role reads V2 columns but creates no tables")
   void flywayRoleMigratesAndRuntimeRoleCannotCreateTable() {
     assertThat(jdbcTemplate.queryForObject("SELECT current_user", String.class))
         .isEqualTo("football_engine_app");
@@ -48,6 +49,20 @@ class FlywaySeparateRolesIntegrationTest {
                 "SELECT count(*) FROM flyway_schema_history WHERE version = '1' AND success = true",
                 Integer.class))
         .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE version = '2' AND success = true",
+                Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT l.code, m.competition_id, mk.display_order, s.display_order"
+                    + " FROM leagues l"
+                    + " LEFT JOIN matches m ON m.league_id = l.id"
+                    + " LEFT JOIN markets mk ON mk.series_id = m.series_id"
+                    + " LEFT JOIN selections s ON s.market_id = mk.id"
+                    + " LIMIT 0"))
+        .isEmpty();
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT tableowner FROM pg_tables"
