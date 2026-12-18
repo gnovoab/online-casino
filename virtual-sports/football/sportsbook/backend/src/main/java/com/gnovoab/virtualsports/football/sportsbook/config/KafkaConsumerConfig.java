@@ -11,7 +11,6 @@ import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.listener.ContainerProperties;
-import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * Feed consumer container config: manual acknowledgment strictly after the DB commit and a
@@ -19,7 +18,6 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * failures.
  */
 @Configuration
-@EnableScheduling
 public class KafkaConsumerConfig {
 
   @Bean

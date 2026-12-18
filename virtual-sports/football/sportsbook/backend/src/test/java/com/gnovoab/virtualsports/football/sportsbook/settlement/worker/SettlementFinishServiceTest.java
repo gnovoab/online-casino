@@ -9,7 +9,6 @@ import static org.mockito.Mockito.when;
 
 import com.gnovoab.virtualsports.football.sportsbook.bet.BetRow;
 import com.gnovoab.virtualsports.football.sportsbook.bet.BetStateMachine;
-import com.gnovoab.virtualsports.football.sportsbook.bet.BetStatus;
 import com.gnovoab.virtualsports.football.sportsbook.config.SettlementProperties;
 import com.gnovoab.virtualsports.football.sportsbook.settlement.OutboxOperation;
 import com.gnovoab.virtualsports.football.sportsbook.settlement.OutboxStatus;
@@ -189,18 +188,31 @@ class SettlementFinishServiceTest {
     when(outbox.markRetry(any(), any(), any(), any(), any())).thenReturn(true);
     assertThat(service.finishRetryable(claimed(OutboxOperation.PAYOUT, null, 0), "E", 42, now))
         .isTrue();
-    verify(outbox).markRetry(outboxId, token, now, now.plusSeconds(42), "E");
+    verify(outbox).markRetry(outboxId, token, now, now.plusSeconds(30), "E");
+    when(outbox.lockForUpdateById(outboxId))
+        .thenReturn(Optional.of(lockedOutbox(token, OutboxStatus.IN_FLIGHT)));
+    assertThat(service.finishRetryable(claimed(OutboxOperation.PAYOUT, null, 0), "E", 9999, now))
+        .isTrue();
+    verify(outbox, org.mockito.Mockito.times(2))
+        .markRetry(outboxId, token, now, now.plusSeconds(30), "E");
+    when(outbox.lockForUpdateById(outboxId))
+        .thenReturn(Optional.of(lockedOutbox(token, OutboxStatus.IN_FLIGHT)));
+    assertThat(service.finishRetryable(claimed(OutboxOperation.PAYOUT, null, 0), "E", -5, now))
+        .isTrue();
+    verify(outbox).markRetry(outboxId, token, now, now.plusSeconds(5), "E");
     when(outbox.lockForUpdateById(outboxId))
         .thenReturn(Optional.of(lockedOutbox(token, OutboxStatus.IN_FLIGHT, 3)));
     assertThat(service.finishRetryable(claimed(OutboxOperation.PAYOUT, null, 3), "E", null, now))
         .isTrue();
-    verify(outbox).markRetry(outboxId, token, now, now.plusSeconds(30), "E");
+    verify(outbox, org.mockito.Mockito.times(3))
+        .markRetry(outboxId, token, now, now.plusSeconds(30), "E");
     when(outbox.lockForUpdateById(outboxId))
         .thenReturn(Optional.of(lockedOutbox(token, OutboxStatus.IN_FLIGHT)));
     when(outbox.markRetry(any(), any(), any(), any(), any())).thenReturn(true);
     assertThat(service.finishRetryable(claimed(OutboxOperation.PAYOUT, null, 0), "E", 0, now))
         .isTrue();
-    verify(outbox).markRetry(outboxId, token, now, now.plusSeconds(5), "E");
+    verify(outbox, org.mockito.Mockito.times(2))
+        .markRetry(outboxId, token, now, now.plusSeconds(5), "E");
     when(outbox.lockForUpdateById(outboxId)).thenReturn(Optional.empty());
     assertThat(service.finishRetryable(claimed(OutboxOperation.PAYOUT, null, 0), "E", null, now))
         .isFalse();
@@ -229,17 +241,5 @@ class SettlementFinishServiceTest {
     assertThat(service.finishTerminal(claimed(OutboxOperation.PAYOUT, null, 0), "E", now, false))
         .isFalse();
     verify(opsAlert, never()).warn(any(), any());
-  }
-
-  @Test
-  void expectedBetStatusMapping() {
-    assertThat(SettlementFinishService.expectedBetStatus(OutboxOperation.PAYOUT, null))
-        .isEqualTo(BetStatus.SETTLED_WIN_PAYOUT_PENDING);
-    assertThat(SettlementFinishService.expectedBetStatus(OutboxOperation.REFUND, RefundReason.VOID))
-        .isEqualTo(BetStatus.SETTLED_VOID_REFUND_PENDING);
-    assertThat(
-            SettlementFinishService.expectedBetStatus(
-                OutboxOperation.REFUND, RefundReason.REJECTED_WAGER))
-        .isEqualTo(BetStatus.REJECTED_REFUND_PENDING);
   }
 }

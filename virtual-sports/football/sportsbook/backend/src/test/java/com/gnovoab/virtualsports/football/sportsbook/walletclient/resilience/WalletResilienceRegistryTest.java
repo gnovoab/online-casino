@@ -105,5 +105,10 @@ class WalletResilienceRegistryTest {
     assertThat(WalletResilienceRegistry.retryDelay(props, 1, 0))
         .isBetween(Duration.ofMillis(150), Duration.ofMillis(200));
     assertThat(WalletResilienceRegistry.retryDelay(props, 1, null).isNegative()).isFalse();
+    // Huge Retry-After is clamped to configured max-backoff; negative falls back to backoff.
+    assertThat(WalletResilienceRegistry.retryDelay(props, 1, 999_999))
+        .isEqualTo(Duration.ofSeconds(2));
+    assertThat(WalletResilienceRegistry.retryDelay(props, 1, -5))
+        .isBetween(Duration.ofMillis(150), Duration.ofMillis(200));
   }
 }

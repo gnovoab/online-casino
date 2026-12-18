@@ -86,7 +86,10 @@ public class WalletResilienceRegistry {
     Duration base = properties.retry().delayForAttempt(Math.max(0, completedAttempts - 1));
     if (retryAfterSeconds != null && retryAfterSeconds > 0) {
       Duration requested = Duration.ofSeconds(retryAfterSeconds);
-      return requested.compareTo(base) > 0 ? requested : base;
+      Duration selected = requested.compareTo(base) > 0 ? requested : base;
+      return selected.compareTo(properties.retry().maxBackoff()) > 0
+          ? properties.retry().maxBackoff()
+          : selected;
     }
     long baseMillis = base.toMillis();
     if (baseMillis <= 1) {

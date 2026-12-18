@@ -9,11 +9,18 @@ import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCallCont
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCreditOutcome;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletPayoutPort;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletRefundPort;
+import jakarta.annotation.PreDestroy;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,8 +32,9 @@ import org.springframework.stereotype.Component;
 /**
  * Rate-paced settlement dispatcher decoupled from Kafka and ingestion transactions. Claims due rows
  * with FOR UPDATE SKIP LOCKED and a fresh lease (committed before any HTTP), calls one wallet
- * operation per claimed row, then records the result in a short finish transaction. LOST bets have
- * no outbox row and therefore zero wallet calls.
+ * operation per claimed row with bounded worker concurrency, then records the result in a short
+ * finish transaction. LOST bets have no outbox row and therefore zero wallet calls. Scheduled ticks
+ * offload work to executor threads so HTTP/retry sleeps never block the shared scheduler thread.
  */
 @Component
 @ConditionalOnProperty(
@@ -45,6 +53,9 @@ public class SettlementDispatcher {
   private final Clock clock;
   private final OpsAlert opsAlert;
   private final String leaseOwner = "settlement-" + UUID.randomUUID();
+  private final ExecutorService rowWorkers;
+  private final ExecutorService dispatchRunner;
+  private final AtomicBoolean dispatchInFlight = new AtomicBoolean(false);
 
   private final boolean schedulingEnabled;
 
@@ -65,29 +76,83 @@ public class SettlementDispatcher {
     this.properties = properties;
     this.clock = clock;
     this.opsAlert = opsAlert;
+    this.rowWorkers =
+        Executors.newFixedThreadPool(
+            Math.max(1, properties.workerConcurrency()), daemonFactory("settlement-worker"));
+    this.dispatchRunner = Executors.newSingleThreadExecutor(daemonFactory("settlement-dispatch"));
+  }
+
+  private static java.util.concurrent.ThreadFactory daemonFactory(String prefix) {
+    return runnable -> {
+      Thread thread = new Thread(runnable, prefix);
+      thread.setDaemon(true);
+      return thread;
+    };
+  }
+
+  @PreDestroy
+  public void shutdown() {
+    dispatchRunner.shutdownNow();
+    rowWorkers.shutdownNow();
   }
 
   @Scheduled(fixedDelayString = "${football.settlement.poll-interval-ms:1000}")
   public void scheduledDispatch() {
-    if (!schedulingEnabled) {
+    if (!schedulingEnabled || !dispatchInFlight.compareAndSet(false, true)) {
       return;
     }
-    dispatchOnce();
+    try {
+      dispatchRunner.execute(() -> {
+        try {
+          dispatchOnce();
+        } catch (RuntimeException ex) {
+          LOG.warn("settlement_dispatch_deferred error={}", ex.getClass().getSimpleName());
+        } finally {
+          dispatchInFlight.set(false);
+        }
+      });
+    } catch (RuntimeException ex) {
+      dispatchInFlight.set(false);
+      LOG.warn("settlement_dispatch_rejected error={}", ex.getClass().getSimpleName());
+    }
   }
 
-  /** Processes one claim batch; returns the number of claimed rows handled. */
+  /** Processes one claim batch with bounded worker concurrency; returns number handled. */
   public int dispatchOnce() {
     Instant claimNow = clock.instant();
     List<SettlementOutboxRow> claimed =
         claimService.claimDue(claimNow, leaseOwner + ":" + UUID.randomUUID());
-    int handled = 0;
+    if (claimed.isEmpty()) {
+      return 0;
+    }
+    List<Future<Boolean>> futures = new ArrayList<>(claimed.size());
     for (SettlementOutboxRow row : claimed) {
+      futures.add(
+          rowWorkers.submit(() -> {
+            try {
+              process(row);
+              return true;
+            } catch (RuntimeException ex) {
+              // Lease remains IN_FLIGHT and expires for safe retry by any replica.
+              LOG.warn("settlement_dispatch_deferred error={}", ex.getClass().getSimpleName());
+              return false;
+            }
+          }));
+    }
+    int handled = 0;
+    for (Future<Boolean> future : futures) {
       try {
-        process(row);
-        handled++;
-      } catch (RuntimeException ex) {
-        // Lease remains IN_FLIGHT and expires for safe retry by any replica.
-        LOG.warn("settlement_dispatch_deferred error={}", ex.getClass().getSimpleName());
+        if (Boolean.TRUE.equals(future.get())) {
+          handled++;
+        }
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+      } catch (ExecutionException ex) {
+        LOG.warn(
+            "settlement_dispatch_failed error={}",
+            ex.getCause() == null
+                ? ex.getClass().getSimpleName()
+                : ex.getCause().getClass().getSimpleName());
       }
     }
     return handled;
@@ -136,10 +201,14 @@ public class SettlementDispatcher {
     finishService.finishRetryable(row, errorCode, retryable.retryAfterSeconds(), now);
   }
 
-  /** Exposed for diagnostics/tests: the bounded retry delay for an attempt count. */
-  public Duration retryDelay(int attemptCount, @Nullable Integer retryAfterSeconds) {
+  /** Bounded retry delay shared with finish transactions (Retry-After capped to max backoff). */
+  static Duration retryDelay(
+      SettlementProperties properties, int attemptCount, @Nullable Integer retryAfterSeconds) {
     if (retryAfterSeconds != null && retryAfterSeconds > 0) {
-      return Duration.ofSeconds(retryAfterSeconds);
+      Duration requested = Duration.ofSeconds(retryAfterSeconds);
+      return requested.compareTo(properties.retryMaxBackoff()) > 0
+          ? properties.retryMaxBackoff()
+          : requested;
     }
     long multiplier = 1L << Math.min(attemptCount, 20);
     Duration delay = properties.retryBaseBackoff().multipliedBy(multiplier);

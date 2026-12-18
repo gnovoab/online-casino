@@ -1,9 +1,7 @@
 package com.gnovoab.virtualsports.football.sportsbook.settlement.worker;
 
 import com.gnovoab.virtualsports.football.sportsbook.bet.BetStateMachine;
-import com.gnovoab.virtualsports.football.sportsbook.bet.BetStatus;
 import com.gnovoab.virtualsports.football.sportsbook.config.SettlementProperties;
-import com.gnovoab.virtualsports.football.sportsbook.settlement.OutboxOperation;
 import com.gnovoab.virtualsports.football.sportsbook.settlement.SettlementOutboxRepository;
 import com.gnovoab.virtualsports.football.sportsbook.settlement.SettlementOutboxRow;
 import com.gnovoab.virtualsports.football.sportsbook.shared.OpsAlert;
@@ -91,16 +89,8 @@ public class SettlementFinishService {
       return false;
     }
     SettlementOutboxRow current = lockedOutbox.get();
-    Duration delay;
-    if (retryAfterSeconds != null && retryAfterSeconds > 0) {
-      delay = Duration.ofSeconds(retryAfterSeconds);
-    } else {
-      long multiplier = 1L << Math.min(current.attemptCount(), 20);
-      delay = properties.retryBaseBackoff().multipliedBy(multiplier);
-      if (delay.compareTo(properties.retryMaxBackoff()) > 0) {
-        delay = properties.retryMaxBackoff();
-      }
-    }
+    Duration delay =
+        SettlementDispatcher.retryDelay(properties, current.attemptCount(), retryAfterSeconds);
     return outbox.markRetry(claimed.id(), token, now, now.plus(delay), errorCode);
   }
 
@@ -135,16 +125,5 @@ public class SettlementFinishService {
             == com.gnovoab.virtualsports.football.sportsbook.settlement.OutboxStatus.IN_FLIGHT
         && claimedToken != null
         && claimedToken.equals(lockedOutbox.get().leaseToken());
-  }
-
-  /** Expected bet status for an operation/reason (diagnostic/test helper). */
-  public static BetStatus expectedBetStatus(
-      OutboxOperation operation, @Nullable RefundReason reason) {
-    if (operation == OutboxOperation.PAYOUT) {
-      return BetStatus.SETTLED_WIN_PAYOUT_PENDING;
-    }
-    return reason == RefundReason.VOID
-        ? BetStatus.SETTLED_VOID_REFUND_PENDING
-        : BetStatus.REJECTED_REFUND_PENDING;
   }
 }

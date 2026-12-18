@@ -24,7 +24,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.springframework.scheduling.TaskScheduler;
 
 @SuppressWarnings("NullAway")
 class SettlementDispatcherTest {
@@ -181,12 +185,97 @@ class SettlementDispatcherTest {
 
   @Test
   void retryDelayHelperAndScheduledInvocation() {
-    assertThat(dispatcher.retryDelay(0, 7)).isEqualTo(Duration.ofSeconds(7));
-    assertThat(dispatcher.retryDelay(0, null)).isEqualTo(Duration.ofSeconds(5));
-    assertThat(dispatcher.retryDelay(2, 0)).isEqualTo(Duration.ofSeconds(20));
-    assertThat(dispatcher.retryDelay(10, null)).isEqualTo(Duration.ofSeconds(30));
+    assertThat(SettlementDispatcher.retryDelay(props, 0, 7)).isEqualTo(Duration.ofSeconds(7));
+    assertThat(SettlementDispatcher.retryDelay(props, 0, 9999)).isEqualTo(Duration.ofSeconds(30));
+    assertThat(SettlementDispatcher.retryDelay(props, 0, -1)).isEqualTo(Duration.ofSeconds(5));
+    assertThat(SettlementDispatcher.retryDelay(props, 0, null)).isEqualTo(Duration.ofSeconds(5));
+    assertThat(SettlementDispatcher.retryDelay(props, 2, 0)).isEqualTo(Duration.ofSeconds(20));
+    assertThat(SettlementDispatcher.retryDelay(props, 10, null)).isEqualTo(Duration.ofSeconds(30));
     when(claim.claimDue(any(), any())).thenReturn(List.of());
     dispatcher.scheduledDispatch();
-    verify(claim).claimDue(any(), any());
+    verify(claim, org.mockito.Mockito.timeout(2000)).claimDue(any(), any());
+    dispatcher.shutdown();
+  }
+
+  @Test
+  void scheduledDispatchOffloadsHttpWorkAndIsolatesStalledPayoutFromOtherWorkers()
+      throws Exception {
+    SettlementOutboxRow payoutRow = row(OutboxOperation.PAYOUT, null, clock.instant());
+    when(claim.claimDue(any(), any())).thenReturn(List.of(payoutRow));
+    CountDownLatch payoutStarted = new CountDownLatch(1);
+    CountDownLatch releasePayout = new CountDownLatch(1);
+    when(payout.payout(any(), any(), any(), any()))
+        .thenAnswer(invocation -> {
+          payoutStarted.countDown();
+          releasePayout.await(5, TimeUnit.SECONDS);
+          return new WalletCreditOutcome.Retryable("WALLET_UNAVAILABLE", null);
+        });
+    dispatcher.scheduledDispatch();
+    assertThat(payoutStarted.await(2, TimeUnit.SECONDS)).isTrue();
+    // Scheduler/dispatch caller returned without waiting for payout HTTP/retry sleep.
+    dispatcher.scheduledDispatch();
+    verify(claim, org.mockito.Mockito.times(1))
+        .claimDue(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+    TaskScheduler scheduler =
+        new com.gnovoab.virtualsports.football.sportsbook.config.SchedulingConfig().taskScheduler();
+    CountDownLatch gapRecoveryRan = new CountDownLatch(1);
+    scheduler.schedule(gapRecoveryRan::countDown, Instant.now());
+    assertThat(gapRecoveryRan.await(2, TimeUnit.SECONDS)).isTrue();
+    releasePayout.countDown();
+    verify(finish, org.mockito.Mockito.timeout(2000))
+        .finishRetryable(payoutRow, "WALLET_UNAVAILABLE", null, clock.instant());
+    dispatcher.shutdown();
+    if (scheduler
+        instanceof org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler tpts) {
+      tpts.shutdown();
+    }
+  }
+
+  @Test
+  void workerConcurrencyBoundsParallelPayouts() throws Exception {
+    SettlementProperties limited =
+        new SettlementProperties(
+            20,
+            2,
+            Duration.ofSeconds(60),
+            1000,
+            Duration.ofSeconds(5),
+            Duration.ofSeconds(30),
+            Duration.ofHours(1),
+            Duration.ofHours(20),
+            List.of(Duration.ofSeconds(30)),
+            Duration.ofSeconds(60),
+            20);
+    SettlementDispatcher bounded =
+        new SettlementDispatcher(claim, finish, payout, refund, limited, clock, opsAlert, false);
+    List<SettlementOutboxRow> rows =
+        List.of(
+            row(OutboxOperation.PAYOUT, null, clock.instant()),
+            row(OutboxOperation.PAYOUT, null, clock.instant()),
+            row(OutboxOperation.PAYOUT, null, clock.instant()),
+            row(OutboxOperation.PAYOUT, null, clock.instant()));
+    when(claim.claimDue(any(), any())).thenReturn(rows);
+    CountDownLatch twoStarted = new CountDownLatch(2);
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger active = new AtomicInteger();
+    AtomicInteger maxActive = new AtomicInteger();
+    when(payout.payout(any(), any(), any(), any()))
+        .thenAnswer(invocation -> {
+          int nowActive = active.incrementAndGet();
+          maxActive.accumulateAndGet(nowActive, Math::max);
+          twoStarted.countDown();
+          release.await(5, TimeUnit.SECONDS);
+          active.decrementAndGet();
+          return new WalletCreditOutcome.Succeeded(UUID.randomUUID(), BigDecimal.TEN);
+        });
+    java.util.concurrent.Future<Integer> future =
+        java.util.concurrent.Executors.newSingleThreadExecutor()
+            .submit(() -> bounded.dispatchOnce());
+    assertThat(twoStarted.await(2, TimeUnit.SECONDS)).isTrue();
+    Thread.sleep(100);
+    release.countDown();
+    assertThat(future.get(5, TimeUnit.SECONDS)).isEqualTo(4);
+    assertThat(maxActive.get()).isLessThanOrEqualTo(2);
+    bounded.shutdown();
   }
 }
