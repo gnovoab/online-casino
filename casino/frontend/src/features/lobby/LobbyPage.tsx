@@ -14,9 +14,11 @@ const SKELETON_CARD_COUNT = 6;
 
 export function LobbyPage() {
   const location = useLocation();
-  const { session } = useAuth();
+  const { session, loading: sessionLoading } = useAuth();
   // The session gates only the card CTA (guest Play -> auth modal, §2.1);
   // the public catalog fetch itself never reads the session (auth: false).
+  // While the bootstrap refresh is pending the session is unknown, so the
+  // card CTA must not be classified as guest yet (board #102).
   const isGuest = !session;
   const [playGame, setPlayGame] = useState<GameCatalogItem | null>(null);
   const signedOut = (location.state as { signedOut?: boolean } | null)?.signedOut;
@@ -65,7 +67,12 @@ export function LobbyPage() {
           <ul className="lobby-grid">
             {games.map((game) => (
               <li key={game.gameId}>
-                <GameCard game={game} isGuest={isGuest} onPlay={setPlayGame} />
+                <GameCard
+                  game={game}
+                  isGuest={isGuest}
+                  sessionLoading={sessionLoading && !session}
+                  onPlay={setPlayGame}
+                />
               </li>
             ))}
           </ul>

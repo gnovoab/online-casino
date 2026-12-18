@@ -19,18 +19,23 @@ const STATUS_LABELS = {
  *
  * - `COMING_SOON` (all Phase 1 games): honest disabled `Coming Soon` button
  *   plus helper text, for guests and active players alike.
+ * - `AVAILABLE` + session bootstrap still loading: disabled `Play <name>`
+ *   until the silent refresh resolves so a returning player is never treated
+ *   as a guest (board #102).
  * - `AVAILABLE` + guest: enabled `Play <name>` opens the Guest Auth modal
  *   (`onPlay`, ui-spec §2.1 / AC-SITE-2).
  * - `AVAILABLE` + active player: enabled primary `Play <name>` (ui-spec
- *   §5.1 Phase 2+ treatment; no launch target exists in Phase 1).
+ *   §5.1 Phase 2+ treatment; navigates validated `launchPath` when present).
  */
 export function GameCard({
   game,
   isGuest,
+  sessionLoading = false,
   onPlay,
 }: {
   game: GameCatalogItem;
   isGuest: boolean;
+  sessionLoading?: boolean;
   onPlay: (game: GameCatalogItem) => void;
 }) {
   const hintId = `${useId().replace(/:/g, "")}-coming-soon-hint`;
@@ -59,6 +64,10 @@ export function GameCard({
             This game is not available yet.
           </p>
         </>
+      ) : sessionLoading ? (
+        <Button type="button" disabled>
+          Play {game.name}
+        </Button>
       ) : isGuest ? (
         <Button type="button" onClick={() => onPlay(game)}>
           Play {game.name}
