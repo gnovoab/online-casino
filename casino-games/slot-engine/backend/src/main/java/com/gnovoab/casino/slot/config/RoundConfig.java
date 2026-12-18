@@ -9,6 +9,7 @@ import com.gnovoab.casino.slot.round.RoundService;
 import com.gnovoab.casino.slot.round.RoundSettings;
 import com.gnovoab.casino.slot.round.persistence.GameRoundRepository;
 import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
+import com.gnovoab.casino.slot.round.saga.RoundSaga;
 import com.gnovoab.casino.slot.shared.SlotMetrics;
 import com.gnovoab.casino.slot.walletclient.UnconfiguredWalletPort;
 import com.gnovoab.casino.slot.walletclient.WalletPort;
@@ -43,6 +44,15 @@ public class RoundConfig {
   }
 
   @Bean
+  public RoundSaga roundSaga(
+      RoundPersistence roundPersistence,
+      SlotEvaluator slotEvaluator,
+      RngPort rngPort,
+      Clock clock) {
+    return new RoundSaga(roundPersistence, slotEvaluator, rngPort, clock);
+  }
+
+  @Bean
   @ConditionalOnMissingBean(WalletPort.class)
   public WalletPort walletPort() {
     return new UnconfiguredWalletPort();
@@ -52,10 +62,9 @@ public class RoundConfig {
   public RoundService roundService(
       GameCatalog gameCatalog,
       MathPackCatalog mathPackCatalog,
-      SlotEvaluator slotEvaluator,
-      RngPort rngPort,
       WalletPort walletPort,
       RoundPersistence roundPersistence,
+      RoundSaga roundSaga,
       PlayerRateLimiter playerRateLimiter,
       Clock clock,
       SlotMetrics slotMetrics,
@@ -63,10 +72,9 @@ public class RoundConfig {
     return new RoundService(
         gameCatalog,
         mathPackCatalog,
-        slotEvaluator,
-        rngPort,
         walletPort,
         roundPersistence,
+        roundSaga,
         playerRateLimiter,
         clock,
         slotMetrics,
