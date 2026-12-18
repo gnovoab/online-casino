@@ -153,8 +153,15 @@ diffs the PR against its base ref.
   backoffice control plane, skew guard, scale-up, cashout/early payout, and all backoffice/replay
   HTTP endpoints (`A4`; ops replay remains the documented runbook procedure).
 - Refund paths are implemented against the accepted ADR-007 contract (`POST /refunds`,
-  `reason ∈ {VOID, REJECTED_WAGER}`, `refund:{betId}`); live end-to-end refund integration depends
-  on the `casino` ADR-007 wallet implementation (`#139`) and must be exercised once merged.
+  `reason ∈ {VOID, REJECTED_WAGER}`, `refund:{betId}`) and live cross-service verification against
+  the merged `casino` ADR-007 wallet implementation (`#139`, PR #74) is exercised through the
+  opt-in `:sportsbook:liveAdr007Test` task: build `casino/backend` (`./gradlew bootJar` from
+  `casino/backend`) and run `./gradlew :sportsbook:liveAdr007Test` from `virtual-sports/football`
+  (requires Docker). The task starts both PostgreSQL containers and a live `casino` backend process,
+  then verifies `REQ-FB-019` (TOCTOU barrier → `REFUND`/`REJECTED_WAGER`), `REQ-FB-020`
+  (`WAGER_UNKNOWN` read-only lookup → late-debit refund and 404 → `FAILED`), the `VOID` branch of
+  `REQ-FB-021`, and `REQ-FB-022` dispatcher `/payouts` vs `/refunds` routing against the live
+  ledger. It is tagged `live` and excluded from the standard `test`/`check` task.
 - Contracts are read-only inputs: [`api-contracts.md`](api-contracts.md),
   [`asyncapi.yaml`](asyncapi.yaml), [`openapi-engine-snapshot.yaml`](openapi-engine-snapshot.yaml),
   [`openapi-sportsbook-player.yaml`](openapi-sportsbook-player.yaml), plus
