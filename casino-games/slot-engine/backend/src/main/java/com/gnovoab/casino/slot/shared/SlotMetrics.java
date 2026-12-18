@@ -10,6 +10,11 @@ public final class SlotMetrics {
   public static final String JWKS_COUNTER = "slot.jwks.requests";
   public static final String ROUND_OUTCOMES_COUNTER = "slot.rounds.outcomes";
   public static final String RATE_LIMIT_REJECTED_COUNTER = "slot.rate_limit.rejected";
+  public static final String WALLET_OUTCOMES_COUNTER = "slot.wallet.outcomes";
+
+  private static final Set<String> WALLET_OPERATIONS = Set.of("wager", "payout", "lookup");
+  private static final Set<String> WALLET_OUTCOMES =
+      Set.of("success", "replayed", "nonretryable", "transient", "ambiguous", "circuit_open");
 
   private static final Set<String> KNOWN_STATUSES =
       Set.of(
@@ -60,6 +65,18 @@ public final class SlotMetrics {
   public void recordRateLimitRejected() {
     Counter.builder(RATE_LIMIT_REJECTED_COUNTER)
         .description("POST /rounds requests rejected by the per-player rate limiter")
+        .register(meterRegistry)
+        .increment();
+  }
+
+  public void recordWalletOutcome(String operation, String outcome) {
+    if (!WALLET_OPERATIONS.contains(operation) || !WALLET_OUTCOMES.contains(outcome)) {
+      return;
+    }
+    Counter.builder(WALLET_OUTCOMES_COUNTER)
+        .description("Slot wallet client outcomes")
+        .tag("operation", operation)
+        .tag("outcome", outcome)
         .register(meterRegistry)
         .increment();
   }
