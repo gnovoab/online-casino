@@ -9,6 +9,7 @@ import com.gnovoab.casino.slot.round.GameRound;
 import com.gnovoab.casino.slot.round.StepJsonCodec;
 import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -21,6 +22,8 @@ import java.util.UUID;
  */
 public final class RoundSaga {
 
+  private static final long[] BACKOFF_SECONDS = {30L, 60L, 120L, 300L, 900L};
+
   private final RoundPersistence persistence;
   private final SlotEvaluator evaluator;
   private final RngPort rngPort;
@@ -32,6 +35,17 @@ public final class RoundSaga {
     this.evaluator = evaluator;
     this.rngPort = rngPort;
     this.clock = clock;
+  }
+
+  /**
+   * Shared per-round exponential backoff schedule (ADR-SL-08): {@code 30s → 1m → 2m → 5m → 15m
+   * cap}, indexed by the round's persisted {@code attempt_count} before this evaluation. The sync
+   * entry backoff ({@code slot.rounds.initial-wager-backoff-seconds}) is a compatibility alias
+   * validated to equal stage 0 of this single schedule (N4).
+   */
+  public static Duration backoff(int attemptCount) {
+    int index = Math.max(0, Math.min(attemptCount, BACKOFF_SECONDS.length - 1));
+    return Duration.ofSeconds(BACKOFF_SECONDS[index]);
   }
 
   /**

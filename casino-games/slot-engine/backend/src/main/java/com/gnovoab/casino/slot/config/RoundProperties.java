@@ -1,10 +1,15 @@
 package com.gnovoab.casino.slot.config;
 
 import com.gnovoab.casino.slot.round.RoundSettings;
+import com.gnovoab.casino.slot.round.saga.RoundSaga;
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-/** Tunable saga lease/grace/retry timings for the round service. */
+/**
+ * Tunable saga lease/grace/retry timings for the round service. {@code
+ * initial-wager-backoff-seconds} is kept as a compatibility alias validated to equal stage 0 of the
+ * shared {@code round.saga} backoff schedule (single source of truth, N4).
+ */
 @ConfigurationProperties(prefix = "slot.rounds")
 public class RoundProperties {
 
@@ -51,6 +56,13 @@ public class RoundProperties {
         || initialWagerBackoffSeconds <= 0
         || pollRetryAfterSeconds <= 0) {
       throw new IllegalStateException("slot.rounds timings must all be positive");
+    }
+    long stageZeroSeconds = RoundSaga.backoff(0).toSeconds();
+    if (initialWagerBackoffSeconds != stageZeroSeconds) {
+      throw new IllegalStateException(
+          "slot.rounds.initial-wager-backoff-seconds is a compatibility alias and must equal "
+              + stageZeroSeconds
+              + " (stage 0 of the shared round.saga backoff schedule)");
     }
     return new RoundSettings(
         Duration.ofSeconds(syncWagerGraceSeconds),
