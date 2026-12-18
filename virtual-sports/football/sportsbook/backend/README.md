@@ -41,5 +41,8 @@ model + fail-closed precedence lattice/TTL; per-`seriesId` deterministic poison 
 `POST/GET /v1/bets` Player API; `WAGER_UNKNOWN`/stale-`PENDING_WAGER` sweeper reconciled only
 through read-only `GET /ledger-entries`; and the rate-paced `settlement_outbox` dispatcher
 (ADR-006 `/payouts`, ADR-007 `/refunds` with `VOID`/`REJECTED_WAGER`, zero calls for `LOST`,
-1h WARN / <20h halt bounds). Refund end-to-end integration depends on the `casino` ADR-007 refund
-implementation (`#139`).
+1h WARN / <20h halt bounds). Live refund-dependent verification against the merged `casino`
+ADR-007 `POST /refunds` endpoint runs via `./gradlew :sportsbook:liveAdr007Test` after building
+`casino/backend` (`bootJar`, PR #74); override jar discovery with `CASINO_LIVE_JAR` or
+`-Dcasino.live.jar` if the bootJar lives elsewhere. The task is tagged `live` and excluded from
+`test`/`check`.

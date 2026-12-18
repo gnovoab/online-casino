@@ -125,8 +125,34 @@ subprojects {
     }
 
     tasks.withType<Test>().configureEach {
-        useJUnitPlatform()
-        finalizedBy(tasks.named("jacocoTestReport"))
+        useJUnitPlatform {
+            if (name == "test") {
+                excludeTags("live")
+            }
+        }
+        if (name != "liveAdr007Test") {
+            finalizedBy(tasks.named("jacocoTestReport"))
+        }
+    }
+
+    if (name == "sportsbook") {
+        val standardTest = tasks.named<Test>("test")
+        tasks.register<Test>("liveAdr007Test") {
+            group = "verification"
+            description =
+                "Opt-in live cross-service verification of ADR-007 refund paths against a built casino/backend bootJar"
+            shouldRunAfter(standardTest)
+            testClassesDirs = standardTest.get().testClassesDirs
+            classpath = standardTest.get().classpath
+            useJUnitPlatform { includeTags("live") }
+            // The live task starts an external casino bootJar and discovers it outside Gradle
+            // inputs; always execute so UP-TO-DATE cannot hide a changed casino jar/runtime.
+            outputs.upToDateWhen { false }
+            val liveJar = providers.systemProperty("casino.live.jar").orNull
+            if (liveJar != null) {
+                systemProperty("casino.live.jar", liveJar)
+            }
+        }
     }
 
     tasks.named<JacocoReport>("jacocoTestReport") {
