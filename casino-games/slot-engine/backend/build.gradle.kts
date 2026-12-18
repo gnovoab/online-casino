@@ -61,6 +61,9 @@ dependencies {
     implementation("io.micrometer:micrometer-registry-prometheus")
     implementation(libs.springdoc.openapi.starter.webmvc.ui)
     implementation(libs.jspecify)
+    implementation(libs.resilience4j.circuitbreaker)
+    implementation(libs.resilience4j.retry)
+    implementation(libs.resilience4j.bulkhead)
 
     runtimeOnly("org.postgresql:postgresql")
 
