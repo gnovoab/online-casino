@@ -24,4 +24,35 @@ public record ClaimedRound(
     Instant claimedAt,
     Instant lockedUntil,
     String leaseOwner,
-    UUID leaseToken) {}
+    UUID leaseToken) {
+
+  /** Redacts player identifier and fencing token so diagnostics cannot leak PII/tokens. */
+  @Override
+  public String toString() {
+    return "ClaimedRound[roundId="
+        + roundId
+        + ", playerId=<redacted>, gameId="
+        + gameId
+        + ", status="
+        + status
+        + ", coinValueMinorUnits="
+        + coinValueMinorUnits
+        + ", totalBetMinorUnits="
+        + totalBetMinorUnits
+        + ", totalWinMinorUnits="
+        + totalWinMinorUnits
+        + ", attemptCount="
+        + attemptCount
+        + ", scheduledRetryAt="
+        + scheduledRetryAt
+        + ", createdAt="
+        + createdAt
+        + ", claimedAt="
+        + claimedAt
+        + ", lockedUntil="
+        + lockedUntil
+        + ", leaseOwner="
+        + leaseOwner
+        + ", leaseToken=<redacted>]";
+  }
+}

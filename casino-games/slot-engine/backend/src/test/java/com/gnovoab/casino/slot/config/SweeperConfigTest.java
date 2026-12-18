@@ -1,6 +1,7 @@
 package com.gnovoab.casino.slot.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 import com.gnovoab.casino.slot.math.config.GameCatalog;
@@ -120,5 +121,42 @@ class SweeperConfigTest {
       assertThat(context.getBeansOfType(RoundSweeper.class)).hasSize(1);
       assertThat(context.getBeansOfType(ScheduledAnnotationBeanPostProcessor.class)).hasSize(1);
     }
+  }
+
+  @Test
+  @DisplayName("Default wallet retry budget is 34s and fits inside the default 5m sweeper lease")
+  void defaultLeaseFloorCoversWalletRetryBudget() {
+    assertThat(new WalletProperties().sweeperLeaseFloor())
+        .isEqualTo(java.time.Duration.ofSeconds(34));
+    assertThat(SweeperSettings.defaults().leaseDuration())
+        .isGreaterThanOrEqualTo(new WalletProperties().sweeperLeaseFloor());
+  }
+
+  @Test
+  @DisplayName("Enabled sweeper+wallet rejects a lease shorter than the configured wallet budget")
+  void leaseShorterThanWalletBudgetFailsFast() {
+    assertThatThrownBy(
+            () -> {
+              try (AnnotationConfigApplicationContext context =
+                  contextWith(
+                      Map.of(
+                          "slot.wallet.enabled", "true",
+                          "slot.sweeper.enabled", "true",
+                          "slot.wallet.base-url", "https://casino.example:8443",
+                          "slot.wallet.signing-private-key-pem", privatePem(),
+                          "slot.sweeper.lease-duration", "30s"))) {
+                context.refresh();
+              }
+            })
+        .satisfies(ex -> {
+          Throwable root = ex;
+          while (root.getCause() != null) {
+            root = root.getCause();
+          }
+          assertThat(root)
+              .isInstanceOf(IllegalStateException.class)
+              .hasMessageContaining("lease-duration must be at least")
+              .hasMessageContaining("PT34S");
+        });
   }
 }

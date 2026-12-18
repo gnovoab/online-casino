@@ -6,7 +6,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /**
  * Multi-replica leased reconciliation sweeper configuration ({@code slot.sweeper.*}, architecture
  * §10). Disabled by default; activation is symmetric with {@code slot.wallet.enabled} (see {@code
- * WalletConfig}).
+ * WalletConfig}). When both features are enabled, startup also fails fast if {@code lease-duration}
+ * is shorter than the configured wallet lookup/payout worst-case retry budget (see {@code
+ * WalletProperties#sweeperLeaseFloor()}).
  */
 @ConfigurationProperties(prefix = "slot.sweeper")
 public class SweeperProperties {

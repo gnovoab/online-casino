@@ -1,13 +1,18 @@
 package com.gnovoab.casino.slot.round.sweeper;
 
+import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
 import java.time.Duration;
 
-/** Validated sweeper timings and bounds (architecture §10). */
+/**
+ * Validated sweeper timings and bounds (architecture §10). When wallet and sweeper are both
+ * enabled, composition additionally enforces that {@code leaseDuration} covers the configured
+ * wallet lookup/payout worst-case retry budget (see {@code SweeperConfig}).
+ */
 public record SweeperSettings(
     Duration leaseDuration, Duration wagerConfirmationWindow, int batchSize, int concurrency) {
 
   public static final int DEFAULT_BATCH_SIZE = 20;
-  public static final int MAX_BATCH_SIZE = 100;
+  public static final int MAX_BATCH_SIZE = RoundPersistence.MAX_CLAIM_BATCH_SIZE;
   public static final int DEFAULT_CONCURRENCY = 4;
   public static final int MAX_CONCURRENCY = 16;
 

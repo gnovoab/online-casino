@@ -183,23 +183,24 @@ public final class RoundSweeper {
             new WagerLookupCommand(
                 claim.roundId(), claim.playerId(), claim.gameId(), claim.totalBetMinorUnits()));
     Instant now = clock.instant();
-    if (outcome instanceof LookupOutcome.Found found) {
-      settleConfirmedWager(claim, fence, found, now);
-    } else if (outcome instanceof LookupOutcome.NotFound) {
-      handleLookupNotFound(claim, fence, now);
-    } else if (outcome instanceof LookupOutcome.Mismatch) {
-      recordReconciliation(saga.markReconciliationRequired(fence), claim, "lookup_mismatch");
-    } else if (outcome instanceof LookupOutcome.Unavailable) {
-      LOG.error("sweeper lookup_unavailable roundId={} status={}", claim.roundId(), claim.status());
-      applyTransition(
-          saga.markWagerUnknown(fence, nextRetryAfterLookupFailure(claim, now)),
-          claim,
-          "wager_unknown");
-    } else {
-      applyTransition(
-          saga.markWagerUnknown(fence, nextRetryAfterLookupFailure(claim, now)),
-          claim,
-          "wager_unknown");
+    switch (outcome) {
+      case LookupOutcome.Found found -> settleConfirmedWager(claim, fence, found, now);
+      case LookupOutcome.NotFound ignored -> handleLookupNotFound(claim, fence, now);
+      case LookupOutcome.Mismatch ignored ->
+          recordReconciliation(saga.markReconciliationRequired(fence), claim, "lookup_mismatch");
+      case LookupOutcome.Unavailable ignored -> {
+        LOG.error(
+            "sweeper lookup_unavailable roundId={} status={}", claim.roundId(), claim.status());
+        applyTransition(
+            saga.markWagerUnknown(fence, nextRetryAfterLookupFailure(claim, now)),
+            claim,
+            "wager_unknown");
+      }
+      case LookupOutcome.TransientFailure ignored ->
+          applyTransition(
+              saga.markWagerUnknown(fence, nextRetryAfterLookupFailure(claim, now)),
+              claim,
+              "wager_unknown");
     }
   }
 
@@ -277,16 +278,18 @@ public final class RoundSweeper {
 
   private void finishPayout(
       ClaimedRound claim, RoundFence fence, PayoutOutcome payoutOutcome, Instant now) {
-    if (payoutOutcome instanceof PayoutOutcome.Confirmed confirmed) {
-      applyTransition(
-          saga.settlePayout(fence, confirmed.balanceAfterMinorUnits()), claim, "settled");
-    } else if (payoutOutcome instanceof PayoutOutcome.TransientFailure) {
-      applyTransition(
-          saga.releasePayoutTransient(fence, now.plus(RoundSaga.backoff(claim.attemptCount()))),
-          claim,
-          "payout_pending");
-    } else {
-      recordReconciliation(saga.markReconciliationRequired(fence), claim, "payout_nonretryable");
+    switch (payoutOutcome) {
+      case PayoutOutcome.Confirmed confirmed ->
+          applyTransition(
+              saga.settlePayout(fence, confirmed.balanceAfterMinorUnits()), claim, "settled");
+      case PayoutOutcome.TransientFailure ignored ->
+          applyTransition(
+              saga.releasePayoutTransient(fence, now.plus(RoundSaga.backoff(claim.attemptCount()))),
+              claim,
+              "payout_pending");
+      case PayoutOutcome.NonRetryable ignored ->
+          recordReconciliation(
+              saga.markReconciliationRequired(fence), claim, "payout_nonretryable");
     }
   }
 

@@ -13,7 +13,10 @@ import com.gnovoab.casino.slot.math.kernel.KernelPurityFixture;
 import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
 import com.gnovoab.casino.slot.round.saga.RoundSaga;
 import com.gnovoab.casino.slot.round.saga.SagaWalletFixture;
+import com.gnovoab.casino.slot.round.sweeper.RoundSweeper;
+import com.gnovoab.casino.slot.round.sweeper.SweeperPersistenceFixture;
 import com.gnovoab.casino.slot.round.sweeper.SweeperSqlFixture;
+import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -32,8 +35,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.random.RandomGenerator;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -249,13 +254,15 @@ class ArchitectureRulesTest {
               "jakarta.persistence..",
               "org.springframework.jdbc..",
               "org.springframework.transaction..",
+              "java.sql..",
+              "javax.sql..",
               "java.net.http..",
               "org.springframework.web.client..",
               "org.springframework.web.reactive.function.client..")
           .as(
               "round.sweeper must reach game_rounds only through RoundPersistence claim/read and"
-                  + " round.saga guarded finishes: no web, auth, JPA, JDBC, transaction API, or"
-                  + " direct HTTP clients");
+                  + " round.saga guarded finishes: no web, auth, JPA, JDBC, java.sql, transaction"
+                  + " API, or direct HTTP clients");
 
   private static final ArchRule SWEEPER_USES_SHARED_SAGA_WRITE_PATH =
       classes()
@@ -274,12 +281,39 @@ class ArchitectureRulesTest {
     WEB_LAYER_NO_PERSISTENCE_OR_WALLET.check(CLASSES);
   }
 
+  private static Set<String> persistenceCallsFrom(JavaClass clazz) {
+    return clazz.getMethodCallsFromSelf().stream()
+        .filter(call -> call.getTarget().getOwner().isEquivalentTo(RoundPersistence.class))
+        .map(call -> call.getTarget().getName())
+        .collect(Collectors.toSet());
+  }
+
   @Test
   @DisplayName(
       "Sweeper is isolated from SQL/web/auth/HTTP and uses the shared round.saga write path")
   void sweeperIsolationAndSingleWritePath() {
     SWEEPER_LAYER_ISOLATION.check(CLASSES);
     SWEEPER_USES_SHARED_SAGA_WRITE_PATH.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName(
+      "RoundSweeper calls only RoundPersistence.claimDueRounds, never guarded persistence"
+          + " finishes; the negative fixture proves that assertion would fail")
+  void sweeperUsesOnlyClaimPersistenceSurface() {
+    JavaClass sweeperClass = CLASSES.get(RoundSweeper.class.getName());
+    Set<String> sweeperCalls = persistenceCallsFrom(sweeperClass);
+    assertThat(sweeperCalls)
+        .as("RoundSweeper direct RoundPersistence calls")
+        .containsExactly("claimDueRounds");
+
+    JavaClasses fixture = new ClassFileImporter().importClasses(SweeperPersistenceFixture.class);
+    Set<String> fixtureCalls =
+        persistenceCallsFrom(fixture.get(SweeperPersistenceFixture.class.getName()));
+    assertThat(fixtureCalls)
+        .as("negative fixture guarded persistence mutation call")
+        .contains("markFailed")
+        .doesNotContain("claimDueRounds");
   }
 
   @Test

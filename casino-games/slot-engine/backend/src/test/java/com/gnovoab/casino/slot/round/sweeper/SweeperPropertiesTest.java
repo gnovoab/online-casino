@@ -16,6 +16,8 @@ class SweeperPropertiesTest {
   void defaultsMatchArchitectureSection10() {
     SweeperProperties properties = new SweeperProperties();
     assertThat(properties.isEnabled()).isFalse();
+    properties.setEnabled(true);
+    assertThat(properties.isEnabled()).isTrue();
     assertThat(properties.getPollInterval()).isEqualTo(Duration.ofSeconds(30));
     assertThat(properties.getLeaseDuration()).isEqualTo(Duration.ofMinutes(5));
     assertThat(properties.getWagerConfirmationWindow()).isEqualTo(Duration.ofSeconds(60));
@@ -26,6 +28,22 @@ class SweeperPropertiesTest {
     assertThat(settings.wagerConfirmationWindow()).isEqualTo(Duration.ofSeconds(60));
     assertThat(settings.batchSize()).isEqualTo(20);
     assertThat(settings.concurrency()).isEqualTo(4);
+  }
+
+  @Test
+  @DisplayName("Minimum valid boundaries (batch 1, concurrency 1) are accepted")
+  void minimumValidBoundsAccepted() {
+    SweeperProperties properties = new SweeperProperties();
+    properties.setBatchSize(1);
+    properties.setConcurrency(1);
+    properties.setPollInterval(Duration.ofSeconds(1));
+    properties.setLeaseDuration(Duration.ofSeconds(1));
+    properties.setWagerConfirmationWindow(Duration.ofSeconds(1));
+    SweeperSettings settings = properties.toSettings();
+    assertThat(settings.batchSize()).isEqualTo(1);
+    assertThat(settings.concurrency()).isEqualTo(1);
+    assertThat(new SweeperSettings(Duration.ofSeconds(1), Duration.ofSeconds(1), 1, 1))
+        .isEqualTo(settings);
   }
 
   @Test

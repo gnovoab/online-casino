@@ -28,6 +28,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 public final class RoundPersistence {
 
+  /** Upper bound for a single TX-A claim arm batch; mirrors {@code slot.sweeper.batch-size}. */
+  public static final int MAX_CLAIM_BATCH_SIZE = 100;
+
   private static final int MAX_CREATION_ATTEMPTS = 5;
 
   private final GameRoundRepository repository;
@@ -208,8 +211,15 @@ public final class RoundPersistence {
    */
   public List<ClaimedRound> claimDueRounds(
       Instant now, Duration leaseDuration, String leaseOwner, int batchSize) {
-    if (batchSize <= 0) {
-      return List.of();
+    Objects.requireNonNull(now, "now");
+    Objects.requireNonNull(leaseDuration, "leaseDuration");
+    Objects.requireNonNull(leaseOwner, "leaseOwner");
+    if (leaseDuration.isZero() || leaseDuration.isNegative()) {
+      throw new IllegalArgumentException("claim leaseDuration must be positive");
+    }
+    if (batchSize < 1 || batchSize > MAX_CLAIM_BATCH_SIZE) {
+      throw new IllegalArgumentException(
+          "claim batchSize must be between 1 and " + MAX_CLAIM_BATCH_SIZE);
     }
     return Objects.requireNonNull(
         transactionTemplate.execute(

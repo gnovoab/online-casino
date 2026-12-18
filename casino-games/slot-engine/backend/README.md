@@ -131,7 +131,7 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 | `SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE` | Per-verified-player `POST /rounds` fixed-window limit (process-local per replica; stale windows pruned and tracked-player map bounded to 10,000 per process, oldest evicted at cap) | `120` |
 | `SLOT_SWEEPER_ENABLED` | Enables the multi-replica leased reconciliation sweeper and scheduling; must equal `SLOT_WALLET_ENABLED` (symmetric fail-fast guard in all profiles). Default disabled | `false` |
 | `SLOT_SWEEPER_POLL_INTERVAL` | Sweeper poll fixed delay | `30s` |
-| `SLOT_SWEEPER_LEASE_DURATION` | Per-claim lease (`locked_until`) written before any HTTP call | `5m` |
+| `SLOT_SWEEPER_LEASE_DURATION` | Per-claim lease (`locked_until`) written before any HTTP call. When both wallet and sweeper are enabled, startup requires this to be at least the configured wallet lookup/payout retry budget: `max-attempts × (connect-timeout + max(payout-read-timeout, lookup-read-timeout)) + (max-attempts − 1) × retry-max-backoff` (default budget 34s) | `5m` |
 | `SLOT_SWEEPER_WAGER_CONFIRMATION_WINDOW` | Stale-`INITIATED` revocation confirmation wait after lookup `404` before a confirmation `404` may mark synthetic `FAILED` | `60s` |
 | `SLOT_SWEEPER_BATCH_SIZE` | Bounded claim batch per sweep arm (`1..100`) | `20` |
 | `SLOT_SWEEPER_CONCURRENCY` | Bounded sweeper worker concurrency (`1..16`) | `4` |
@@ -168,6 +168,9 @@ and the sweeper reconciles them (or they reach the 20h halt).
 only). It reconciles wagers read-only via `wallet-lookup` (never re-POSTs `WAGER`), retries
 `PAYOUT` with the same deterministic `payout:{roundId}` key, and finishes every transition through
 the shared `round.saga` status+lease-token guarded methods (zero rows re-read, never overwrite).
+`slot.sweeper.lease-duration` must cover the configured wallet lookup/payout worst-case retry
+budget whenever both features are enabled (fail-fast at startup; default 5m lease vs default 34s
+budget).
 A stale-`INITIATED` `404 LEDGER_ENTRY_NOT_FOUND` first moves to `WAGER_UNKNOWN` with
 `next_retry_at = now + wagerConfirmationWindow`; only a confirmation `404` at/after that due marks
 synthetic `FAILED` (`WAGER_NOT_COMMITTED`/503). `Unavailable` (`401`/`403`/`404 PLAYER_NOT_FOUND`)

@@ -205,6 +205,19 @@ public class WalletProperties {
         maxAttempts, retryBaseBackoff, retryMaxBackoff, maxConcurrentCalls, clock);
   }
 
+  /**
+   * Conservative upper bound for one sweeper lookup/payout HTTP call including retries: {@code
+   * maxAttempts × (connectTimeout + max(payoutReadTimeout, lookupReadTimeout)) + (maxAttempts - 1)
+   * × retryMaxBackoff}. With defaults this is 34s, well below the default 5m sweeper lease.
+   */
+  public Duration sweeperLeaseFloor() {
+    Duration maxReadTimeout =
+        payoutReadTimeout.compareTo(lookupReadTimeout) >= 0 ? payoutReadTimeout : lookupReadTimeout;
+    Duration attemptsBudget = connectTimeout.plus(maxReadTimeout).multipliedBy(maxAttempts);
+    Duration retryBudget = retryMaxBackoff.multipliedBy(Math.max(0, maxAttempts - 1));
+    return attemptsBudget.plus(retryBudget);
+  }
+
   private static final java.util.Set<String> LOOPBACK_HOSTS =
       java.util.Set.of("localhost", "127.0.0.1", "::1", "[::1]");
 

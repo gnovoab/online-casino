@@ -29,6 +29,8 @@ public final class ControllableWalletPort implements WalletPort {
   private volatile LookupOutcome lookupOutcome = new LookupOutcome.Found(9_900L);
   private volatile @Nullable CountDownLatch wagerEntered;
   private volatile @Nullable CountDownLatch wagerRelease;
+  private volatile @Nullable CountDownLatch wagerPreGuardEntered;
+  private volatile @Nullable CountDownLatch wagerPreGuardRelease;
   private volatile @Nullable CountDownLatch payoutEntered;
   private volatile @Nullable CountDownLatch payoutRelease;
   private volatile @Nullable CountDownLatch lookupEntered;
@@ -46,6 +48,8 @@ public final class ControllableWalletPort implements WalletPort {
     lookupOutcome = new LookupOutcome.Found(9_900L);
     wagerEntered = null;
     wagerRelease = null;
+    wagerPreGuardEntered = null;
+    wagerPreGuardRelease = null;
     payoutEntered = null;
     payoutRelease = null;
     lookupEntered = null;
@@ -81,6 +85,29 @@ public final class ControllableWalletPort implements WalletPort {
 
   public void releaseWagers() {
     CountDownLatch release = wagerRelease;
+    if (release != null) {
+      release.countDown();
+    }
+  }
+
+  /** Blocks the handler inside {@code wager()} before the pre-send {@code WagerAttemptGuard}. */
+  public void blockWagersBeforeGuardUntilReleased() {
+    wagerPreGuardEntered = new CountDownLatch(1);
+    wagerPreGuardRelease = new CountDownLatch(1);
+  }
+
+  public boolean awaitWagerPreGuardEntered(long timeoutSeconds) {
+    try {
+      CountDownLatch entered = wagerPreGuardEntered;
+      return entered != null && entered.await(timeoutSeconds, TimeUnit.SECONDS);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  public void releaseWagersBeforeGuard() {
+    CountDownLatch release = wagerPreGuardRelease;
     if (release != null) {
       release.countDown();
     }
@@ -164,6 +191,7 @@ public final class ControllableWalletPort implements WalletPort {
 
   @Override
   public WagerOutcome wager(WagerCommand command, WagerAttemptGuard beforeAttempt) {
+    waitIfBlocked(wagerPreGuardRelease, wagerPreGuardEntered);
     if (!beforeAttempt.allowAttempt()) {
       return WagerOutcome.LeaseLost.INSTANCE;
     }

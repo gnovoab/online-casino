@@ -30,9 +30,13 @@ import com.gnovoab.casino.slot.testsupport.IntegrationJwksServer;
 import com.gnovoab.casino.slot.testsupport.MutableClock;
 import com.gnovoab.casino.slot.testsupport.SlotApiTestConfig;
 import com.gnovoab.casino.slot.walletclient.LookupOutcome;
+import com.gnovoab.casino.slot.walletclient.PayoutCommand;
 import com.gnovoab.casino.slot.walletclient.PayoutOutcome;
+import com.gnovoab.casino.slot.walletclient.WagerAttemptGuard;
+import com.gnovoab.casino.slot.walletclient.WagerCommand;
 import com.gnovoab.casino.slot.walletclient.WagerLookupCommand;
 import com.gnovoab.casino.slot.walletclient.WagerOutcome;
+import com.gnovoab.casino.slot.walletclient.WalletPort;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -46,6 +50,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -116,12 +121,16 @@ class SlotSweeperIntegrationTest {
     sweepers.clear();
   }
 
-  private RoundSweeper newSweeper(SweeperSettings settings) {
+  private RoundSweeper newSweeper(WalletPort port, SweeperSettings settings) {
     RoundSweeper sweeper =
         new RoundSweeper(
-            persistence, saga, wallet, gameCatalog, mathPackCatalog, clock, metrics, settings);
+            persistence, saga, port, gameCatalog, mathPackCatalog, clock, metrics, settings);
     sweepers.add(sweeper);
     return sweeper;
+  }
+
+  private RoundSweeper newSweeper(SweeperSettings settings) {
+    return newSweeper(wallet, settings);
   }
 
   private RoundSweeper newSweeper() {
@@ -380,7 +389,19 @@ class SlotSweeperIntegrationTest {
     assertThat(string(freshInitiated, "lease_owner")).isEqualTo("handler-old");
 
     assertThat(persistence.claimDueRounds(T0, LEASE, "test-owner", 2)).isEmpty();
-    assertThat(persistence.claimDueRounds(T0, LEASE, "test-owner", 0)).isEmpty();
+    assertThatThrownBy(() -> persistence.claimDueRounds(T0, LEASE, "test-owner", 0))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("batchSize");
+    assertThatThrownBy(() -> persistence.claimDueRounds(T0, LEASE, "test-owner", 101))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("batchSize");
+    assertThatThrownBy(() -> persistence.claimDueRounds(T0, Duration.ZERO, "test-owner", 1))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("leaseDuration");
+    assertThatThrownBy(
+            () -> persistence.claimDueRounds(T0, Duration.ofSeconds(-1), "test-owner", 1))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("leaseDuration");
 
     Instant afterLease = T0.plus(LEASE).plusSeconds(1);
     List<ClaimedRound> reclaimed = persistence.claimDueRounds(afterLease, LEASE, "test-owner", 1);
@@ -393,27 +414,63 @@ class SlotSweeperIntegrationTest {
   }
 
   @Test
-  @DisplayName("Multiple claimed rows are processed with bounded worker concurrency")
-  void multipleClaimedRowsProcessWithBoundedConcurrency() {
+  @DisplayName(
+      "Bounded worker concurrency (2) processes multiple claimed rows with genuine concurrent"
+          + " wallet calls and never exceeds the configured bound")
+  void multipleClaimedRowsProcessWithBoundedConcurrency() throws Exception {
     UUID first = insertWagerUnknown(UUID.randomUUID(), "parallel-01", T0, 0, T0);
     UUID second = insertWagerUnknown(UUID.randomUUID(), "parallel-02", T0, 0, T0);
+    UUID third = insertWagerUnknown(UUID.randomUUID(), "parallel-03", T0, 0, T0);
     wallet.nextLookupOutcome(new LookupOutcome.Found(9_900L));
     rng.resetLosing();
-    RoundSweeper sweeper = newSweeper(new SweeperSettings(LEASE, WINDOW, 20, 2));
+    CountDownLatch concurrentEntered = new CountDownLatch(2);
+    CountDownLatch release = new CountDownLatch(1);
+    TrackingWalletPort tracking = new TrackingWalletPort(wallet, concurrentEntered, release);
+    RoundSweeper sweeper = newSweeper(tracking, new SweeperSettings(LEASE, WINDOW, 20, 2));
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> run = pool.submit(sweeper::sweepOnce);
+      assertThat(concurrentEntered.await(10, TimeUnit.SECONDS)).isTrue();
+      assertThat(tracking.maxInFlight()).isEqualTo(2).isLessThanOrEqualTo(2);
+      release.countDown();
+      run.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+
+    assertThat(tracking.maxInFlight()).isEqualTo(2).isLessThanOrEqualTo(2);
+    assertThat(wallet.lookupCalls()).isEqualTo(3);
+    assertThat(rng.invocations()).isEqualTo(9);
+    for (UUID id : List.of(first, second, third)) {
+      assertThat(status(id)).isEqualTo("SETTLED");
+      assertLeaseReleased(id);
+    }
+  }
+
+  @Test
+  @DisplayName("Bounded worker concurrency (1) serializes wallet calls within the configured bound")
+  void boundedConcurrencyOfOneSerializesWalletCalls() {
+    UUID first = insertWagerUnknown(UUID.randomUUID(), "serial-01", T0, 0, T0);
+    UUID second = insertWagerUnknown(UUID.randomUUID(), "serial-02", T0, 0, T0);
+    wallet.nextLookupOutcome(new LookupOutcome.Found(9_900L));
+    rng.resetLosing();
+    TrackingWalletPort tracking = new TrackingWalletPort(wallet, null, null);
+    RoundSweeper sweeper = newSweeper(tracking, new SweeperSettings(LEASE, WINDOW, 20, 1));
 
     sweeper.sweepOnce();
 
+    assertThat(tracking.maxInFlight()).isEqualTo(1).isLessThanOrEqualTo(1);
     assertThat(wallet.lookupCalls()).isEqualTo(2);
     assertThat(rng.invocations()).isEqualTo(6);
     assertThat(status(first)).isEqualTo("SETTLED");
     assertThat(status(second)).isEqualTo("SETTLED");
-    assertLeaseReleased(first);
-    assertLeaseReleased(second);
   }
 
   @Test
   @DisplayName(
-      "CONC-RND-4: simultaneous sweepers claim a due PAYOUT_PENDING row once and issue one payout")
+      "CONC-RND-4: first sweeper holds the active lease in payout while a second sweep attempt"
+          + " makes no claim/wallet call, then settles deterministically")
   void concurrentSweepersClaimPayoutPendingOnce() throws Exception {
     UUID player = UUID.randomUUID();
     UUID roundId = insertPayoutPending(player, "conc-payout-01", T0, 0, T0);
@@ -421,19 +478,31 @@ class SlotSweeperIntegrationTest {
     wallet.blockPayoutsUntilReleased();
     RoundSweeper first = newSweeper();
     RoundSweeper second = newSweeper();
-
-    ExecutorService pool = Executors.newFixedThreadPool(2);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
     try {
-      CountDownLatch start = new CountDownLatch(1);
-      Future<?> one = pool.submit(() -> awaitAndSweep(start, first));
-      Future<?> two = pool.submit(() -> awaitAndSweep(start, second));
-      start.countDown();
+      Future<?> firstRun = pool.submit(first::sweepOnce);
       assertThat(wallet.awaitPayoutEntered(10)).isTrue();
       assertThat(wallet.payoutCalls()).isEqualTo(1);
+      UUID activeLease =
+          jdbc.queryForObject(
+              "SELECT lease_token FROM game_rounds WHERE id = ?", UUID.class, roundId);
+      assertThat(activeLease).isNotNull();
+
+      second.sweepOnce();
+
+      assertThat(wallet.payoutCalls()).isEqualTo(1);
+      assertThat(wallet.lookupCalls()).isZero();
+      assertThat(wallet.wagerCalls()).isZero();
+      assertThat(status(roundId)).isEqualTo("PAYOUT_PENDING");
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT lease_token FROM game_rounds WHERE id = ?", UUID.class, roundId))
+          .isEqualTo(activeLease);
+
       wallet.releasePayouts();
-      one.get(10, TimeUnit.SECONDS);
-      two.get(10, TimeUnit.SECONDS);
+      firstRun.get(10, TimeUnit.SECONDS);
     } finally {
+      wallet.releasePayouts();
       pool.shutdownNow();
     }
 
@@ -450,8 +519,8 @@ class SlotSweeperIntegrationTest {
 
   @Test
   @DisplayName(
-      "CONC-RND-4: simultaneous sweepers reconcile a due WAGER_UNKNOWN row once via read-only"
-          + " lookup")
+      "CONC-RND-4: first sweeper holds the active lease in lookup while a second sweep attempt"
+          + " makes no claim/wallet call, then reconciles once")
   void concurrentSweepersReconcileWagerUnknownOnce() throws Exception {
     UUID player = UUID.randomUUID();
     UUID roundId = insertWagerUnknown(player, "conc-unknown-01", T0, 0, T0);
@@ -460,19 +529,31 @@ class SlotSweeperIntegrationTest {
     wallet.blockLookupsUntilReleased();
     RoundSweeper first = newSweeper();
     RoundSweeper second = newSweeper();
-
-    ExecutorService pool = Executors.newFixedThreadPool(2);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
     try {
-      CountDownLatch start = new CountDownLatch(1);
-      Future<?> one = pool.submit(() -> awaitAndSweep(start, first));
-      Future<?> two = pool.submit(() -> awaitAndSweep(start, second));
-      start.countDown();
+      Future<?> firstRun = pool.submit(first::sweepOnce);
       assertThat(wallet.awaitLookupEntered(10)).isTrue();
       assertThat(wallet.lookupCalls()).isEqualTo(1);
+      UUID activeLease =
+          jdbc.queryForObject(
+              "SELECT lease_token FROM game_rounds WHERE id = ?", UUID.class, roundId);
+      assertThat(activeLease).isNotNull();
+
+      second.sweepOnce();
+
+      assertThat(wallet.lookupCalls()).isEqualTo(1);
+      assertThat(wallet.wagerCalls()).isZero();
+      assertThat(wallet.payoutCalls()).isZero();
+      assertThat(status(roundId)).isEqualTo("WAGER_UNKNOWN");
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT lease_token FROM game_rounds WHERE id = ?", UUID.class, roundId))
+          .isEqualTo(activeLease);
+
       wallet.releaseLookups();
-      one.get(10, TimeUnit.SECONDS);
-      two.get(10, TimeUnit.SECONDS);
+      firstRun.get(10, TimeUnit.SECONDS);
     } finally {
+      wallet.releaseLookups();
       pool.shutdownNow();
     }
 
@@ -1081,9 +1162,9 @@ class SlotSweeperIntegrationTest {
 
   @Test
   @DisplayName(
-      "Stale INITIATED transient then confirmation 404 after window fails synthetic; 20h halt"
-          + " resolves")
-  void staleInitiatedTransientThenHaltAt20h() {
+      "Stale INITIATED Unavailable moves to WAGER_UNKNOWN with confirmation floor and the 20h"
+          + " halt resolves it to RECONCILIATION_REQUIRED with ERROR before HTTP")
+  void staleInitiatedUnavailableThenHaltAt20hResolves() {
     ListAppender<ILoggingEvent> logs = attachLogs();
     try {
       UUID player = UUID.randomUUID();
@@ -1109,15 +1190,111 @@ class SlotSweeperIntegrationTest {
     }
   }
 
-  private static void awaitAndSweep(CountDownLatch start, RoundSweeper sweeper) {
+  @Test
+  @DisplayName(
+      "Stale-handler resume: handler paused before WAGER after grace expiry loses its lease to"
+          + " the sweeper, sends no WAGER/debit and returns the persisted state")
+  void staleHandlerResumeIsFencedBeforeWagerSend() throws Exception {
+    UUID player = UUID.randomUUID();
+    String key = "stale-handler-resume-01";
+    wallet.blockWagersBeforeGuardUntilReleased();
+    wallet.nextLookupOutcome(LookupOutcome.NotFound.INSTANCE);
+    rng.resetLosing();
+    RoundSweeper sweeper = newSweeper();
+    ExecutorService pool = Executors.newSingleThreadExecutor();
     try {
-      if (!start.await(5, TimeUnit.SECONDS)) {
-        throw new IllegalStateException("Timed out waiting for sweeper start");
-      }
-    } catch (InterruptedException ex) {
-      Thread.currentThread().interrupt();
-      throw new IllegalStateException("Interrupted waiting for sweeper start", ex);
+      Future<CreateRoundOutcome> handler =
+          pool.submit(() -> roundService.createRound(player, GAME, key, COIN20));
+      assertThat(wallet.awaitWagerPreGuardEntered(10)).isTrue();
+      UUID roundId =
+          Objects.requireNonNull(
+              jdbc.queryForObject(
+                  "SELECT id FROM game_rounds WHERE player_id = ? AND client_idempotency_key = ?",
+                  UUID.class,
+                  player,
+                  key));
+      assertThat(status(roundId)).isEqualTo("INITIATED");
+      Instant advanceBeyondGrace = T0.plusSeconds(121);
+      clock.set(advanceBeyondGrace);
+
+      sweeper.sweepOnce();
+
+      assertThat(wallet.lookupCalls()).isEqualTo(1);
+      assertThat(wallet.wagerCalls()).isZero();
+      assertThat(wallet.wagerCommands()).isEmpty();
+      assertThat(rng.invocations()).isZero();
+      assertThat(status(roundId)).isEqualTo("WAGER_UNKNOWN");
+      assertThat(instant(roundId, "next_retry_at")).isEqualTo(advanceBeyondGrace.plus(WINDOW));
+      assertLeaseReleased(roundId);
+
+      wallet.releaseWagersBeforeGuard();
+      CreateRoundOutcome resumed = handler.get(10, TimeUnit.SECONDS);
+
+      assertThat(resumed.httpStatus()).isEqualTo(202);
+      assertThat(resumed.round().roundId()).isEqualTo(roundId);
+      assertThat(resumed.round().status()).isEqualTo(RoundStatus.WAGER_UNKNOWN);
+      assertThat(resumed.retryAfterSeconds()).isEqualTo(2);
+      assertThat(wallet.wagerCalls()).isZero();
+      assertThat(wallet.wagerCommands()).isEmpty();
+      assertThat(wallet.lookupCalls()).isEqualTo(1);
+      assertThat(rng.invocations()).isZero();
+      assertThat(status(roundId)).isEqualTo("WAGER_UNKNOWN");
+    } finally {
+      wallet.releaseWagersBeforeGuard();
+      pool.shutdownNow();
     }
-    sweeper.sweepOnce();
+  }
+
+  private static final class TrackingWalletPort implements WalletPort {
+    private final WalletPort delegate;
+    private final @Nullable CountDownLatch concurrentEntered;
+    private final @Nullable CountDownLatch release;
+    private final AtomicInteger inFlight = new AtomicInteger();
+    private final AtomicInteger maxInFlight = new AtomicInteger();
+
+    TrackingWalletPort(
+        WalletPort delegate,
+        @Nullable CountDownLatch concurrentEntered,
+        @Nullable CountDownLatch release) {
+      this.delegate = delegate;
+      this.concurrentEntered = concurrentEntered;
+      this.release = release;
+    }
+
+    int maxInFlight() {
+      return maxInFlight.get();
+    }
+
+    @Override
+    public WagerOutcome wager(WagerCommand command, WagerAttemptGuard beforeAttempt) {
+      return delegate.wager(command, beforeAttempt);
+    }
+
+    @Override
+    public PayoutOutcome payout(PayoutCommand command) {
+      return delegate.payout(command);
+    }
+
+    @Override
+    public LookupOutcome lookupWager(WagerLookupCommand command) {
+      int active = inFlight.incrementAndGet();
+      maxInFlight.accumulateAndGet(active, Math::max);
+      try {
+        if (concurrentEntered != null && release != null) {
+          concurrentEntered.countDown();
+          try {
+            if (!release.await(20, TimeUnit.SECONDS)) {
+              throw new IllegalStateException("Timed out waiting to release tracked lookup");
+            }
+          } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while tracking lookup", ex);
+          }
+        }
+        return delegate.lookupWager(command);
+      } finally {
+        inFlight.decrementAndGet();
+      }
+    }
   }
 }

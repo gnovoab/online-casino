@@ -152,6 +152,18 @@ class RoundSweeperTest {
   }
 
   @Test
+  @DisplayName("ClaimedRound.toString redacts playerId and leaseToken")
+  void claimedRoundToStringRedactsPlayerAndToken() {
+    ClaimedRound value = claim(RoundStatus.WAGER_UNKNOWN, null, T0, 0);
+
+    assertThat(value.toString())
+        .contains("playerId=<redacted>")
+        .contains("leaseToken=<redacted>")
+        .doesNotContain(playerId.toString())
+        .doesNotContain(token.toString());
+  }
+
+  @Test
   @DisplayName("Claim failure is logged and swallowed without processing rows")
   void claimFailureIsSwallowed() {
     when(persistence.claimDueRounds(any(), any(), anyString(), anyInt()))
