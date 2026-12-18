@@ -47,6 +47,25 @@ logging:
     root: INFO
     com.gnovoab.casino.slot: INFO
 
+slot:
+  auth:
+    issuer: ${SLOT_AUTH_ISSUER:https://casino.gnovoab.com}
+    audience: ${SLOT_AUTH_AUDIENCE:casino-api}
+    jwks-url: ${SLOT_JWKS_URL:http://localhost:8080/.well-known/jwks.json}
+    connect-timeout-ms: ${SLOT_JWKS_CONNECT_TIMEOUT_MS:1000}
+    read-timeout-ms: ${SLOT_JWKS_READ_TIMEOUT_MS:2000}
+    cache-default-max-age-seconds: ${SLOT_JWKS_MAX_AGE_SECONDS:300}
+    unknown-kid-cooldown-seconds: ${SLOT_JWKS_UNKNOWN_KID_COOLDOWN_SECONDS:30}
+    max-token-length: ${SLOT_AUTH_MAX_TOKEN_LENGTH:8192}
+    startup-prefetch-enabled: ${SLOT_JWKS_STARTUP_PREFETCH:true}
+  rounds:
+    sync-wager-grace-seconds: ${SLOT_SYNC_WAGER_GRACE_SECONDS:120}
+    sync-payout-grace-seconds: ${SLOT_SYNC_PAYOUT_GRACE_SECONDS:60}
+    initial-wager-backoff-seconds: ${SLOT_INITIAL_WAGER_BACKOFF_SECONDS:30}
+    poll-retry-after-seconds: ${SLOT_POLL_RETRY_AFTER_SECONDS:2}
+  rate-limit:
+    post-rounds-per-minute: ${SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE:120}
+
 springdoc:
   api-docs:
     enabled: false

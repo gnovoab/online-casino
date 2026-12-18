@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.gnovoab.casino.slot.math.RngPort;
 import com.gnovoab.casino.slot.math.config.ConfigPurityFixture;
 import com.gnovoab.casino.slot.math.kernel.KernelPurityFixture;
+import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -21,6 +22,7 @@ import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -28,6 +30,7 @@ import java.time.LocalDateTime;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.random.RandomGenerator;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.stereotype.Component;
@@ -118,7 +121,16 @@ class ArchitectureRulesTest {
   void ruleScopesMustSelectRealClasses() {
     for (String pkg :
         new String[] {
-          "..math..", "..math.kernel..", "..math.config..", "..shared..", "..config..", "..web.."
+          "..auth..",
+          "..math..",
+          "..math.kernel..",
+          "..math.config..",
+          "..round..",
+          "..round.persistence..",
+          "..shared..",
+          "..walletclient..",
+          "..config..",
+          "..web.."
         }) {
       assertThat(CLASSES.that(resideInAPackage(pkg))).as("classes in %s", pkg).isNotEmpty();
     }
@@ -151,16 +163,91 @@ class ArchitectureRulesTest {
         .isInstanceOf(AssertionError.class);
   }
 
+  private static final ArchRule WEB_LAYER_NO_PERSISTENCE_OR_WALLET =
+      noClasses()
+          .that()
+          .resideInAPackage("..web..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              "..repository..",
+              "..persistence..",
+              "..sweeper..",
+              "..walletclient..",
+              "jakarta.persistence..",
+              "org.springframework.jdbc..",
+              "org.springframework.transaction..")
+          .as(
+              "web controllers/error adapters must only call services and contracts, never"
+                  + " repositories, persistence, wallet clients, JPA, JDBC, or transaction APIs");
+
+  private static final ArchRule ROUND_LAYER_NO_DIRECT_HTTP =
+      noClasses()
+          .that()
+          .resideInAPackage("..round..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              "java.net.http..",
+              "org.springframework.web.client..",
+              "org.springframework.web.reactive.function.client..")
+          .as(
+              "round orchestration/persistence must not perform direct HTTP calls; wallet access"
+                  + " goes through WalletPort and no transaction spans a remote call");
+
+  private static final ArchRule AUTH_LAYER_ISOLATION =
+      noClasses()
+          .that()
+          .resideInAPackage("..auth..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage("..round..", "..walletclient..", "jakarta.persistence..")
+          .as("auth must stay stateless and independent of round/wallet/persistence layers");
+
+  private static final ArchRule WALLETCLIENT_LAYER_ISOLATION =
+      noClasses()
+          .that()
+          .resideInAPackage("..walletclient..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage("..round..", "..auth..", "..web..", "jakarta.persistence..")
+          .as("walletclient must stay an outbound port independent of round/auth/web/persistence");
+
   @Test
-  @DisplayName("Controllers must not access repositories, persistence, or sweepers")
+  @DisplayName("Controllers must not access repositories, persistence, sweepers, or wallet clients")
   void controllersShouldNotAccessRepositoriesOrSweepers() {
-    noClasses()
-        .that()
-        .resideInAPackage("..web..")
-        .should()
-        .dependOnClassesThat()
-        .resideInAnyPackage("..repository..", "..persistence..", "..sweeper..")
-        .check(CLASSES);
+    WEB_LAYER_NO_PERSISTENCE_OR_WALLET.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Web layer purity rule fails on a persistence-dependent fixture")
+  void webPurityRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(WebPersistenceFixture.class);
+    assertThatThrownBy(() -> WEB_LAYER_NO_PERSISTENCE_OR_WALLET.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("web");
+  }
+
+  @Test
+  @DisplayName("Round layer must not call HTTP clients directly")
+  void roundLayerHasNoDirectHttpClients() {
+    ROUND_LAYER_NO_DIRECT_HTTP.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Round HTTP-client rule fails on an HTTP-dependent fixture")
+  void roundHttpRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(RoundHttpFixture.class);
+    assertThatThrownBy(() -> ROUND_LAYER_NO_DIRECT_HTTP.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("round");
+  }
+
+  @Test
+  @DisplayName("Auth and walletclient layers stay isolated from other feature modules")
+  void featureLayerIsolation() {
+    AUTH_LAYER_ISOLATION.check(CLASSES);
+    WALLETCLIENT_LAYER_ISOLATION.check(CLASSES);
   }
 
   private static final ArchRule MATH_KERNEL_PURITY =
@@ -319,6 +406,16 @@ class ArchitectureRulesTest {
     assertThatThrownBy(() -> FILTERS_CONSTRUCTED_IN_CONFIG_NOT_COMPONENT.check(fixture))
         .isInstanceOf(AssertionError.class)
         .hasMessageContaining("Component");
+  }
+
+  /** Test-only fixture proving web-layer persistence access is rejected. */
+  static class WebPersistenceFixture {
+    @Nullable private RoundPersistence persistence;
+  }
+
+  /** Test-only fixture proving direct HTTP client usage in round is rejected. */
+  static class RoundHttpFixture {
+    @Nullable private HttpClient client;
   }
 
   /** Test-only fixture proving the Clock rule rejects Instant.now(). */

@@ -27,7 +27,7 @@ public final class CorrelationIdFilter extends OncePerRequestFilter {
   private static final Pattern VALID_CORRELATION_ID = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
   private static final String SERVICE_UNAVAILABLE_PROBLEM_JSON =
-      "{\"type\":\"https://slot-engine.gnovoab.com/errors/service-unavailable\","
+      "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
           + "\"title\":\"Service Unavailable\","
           + "\"status\":503,"
           + "\"detail\":\"Service temporarily unavailable. Please retry shortly.\","
