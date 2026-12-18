@@ -830,6 +830,66 @@ class HttpWalletClientTest {
   }
 
   @Test
+  void invalidOutboundTraceHeadersAreDroppedWhileValidHeadersAreForwarded() {
+    String validTraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    WalletCallContext valid = new WalletCallContext("corr-1", validTraceParent, "gnovoab=engine");
+    HttpWalletClient client = build(properties(server.baseUrl(), 100));
+
+    server.enqueue(ok("WAGER", "1.00"));
+    assertThat(client.wager(playerId, betId, BigDecimal.ONE, valid))
+        .isInstanceOf(WagerOutcome.Confirmed.class);
+    assertForwardedTraceHeaders(server.requests().get(0), validTraceParent, "gnovoab=engine");
+
+    server.clearRequests();
+    server.enqueue(ok("PAYOUT", "1.00"));
+    assertThat(client.payout(playerId, betId, BigDecimal.ONE, valid))
+        .isInstanceOf(WalletCreditOutcome.Succeeded.class);
+    assertForwardedTraceHeaders(server.requests().get(0), validTraceParent, "gnovoab=engine");
+
+    server.clearRequests();
+    server.enqueue(ok("REFUND", "1.00"));
+    assertThat(client.refund(playerId, betId, BigDecimal.ONE, RefundReason.VOID, valid))
+        .isInstanceOf(WalletCreditOutcome.Succeeded.class);
+    assertForwardedTraceHeaders(server.requests().get(0), validTraceParent, "gnovoab=engine");
+
+    server.clearRequests();
+    server.enqueue(ok("WAGER", "1.00"));
+    assertThat(client.lookupWager(playerId, betId, valid)).isInstanceOf(LookupOutcome.Found.class);
+    assertForwardedTraceHeaders(server.requests().get(0), validTraceParent, "gnovoab=engine");
+
+    WalletCallContext zeroTrace =
+        new WalletCallContext(
+            "corr-2", "00-00000000000000000000000000000000-00f067aa0ba902b7-01", "x".repeat(513));
+    WalletCallContext ffTrace =
+        new WalletCallContext(
+            "corr-3", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "gnovoab=engine");
+    WalletCallContext malformedState = new WalletCallContext("corr-4", validTraceParent, "Bad=x");
+
+    server.clearRequests();
+    server.enqueue(ok("WAGER", "1.00"));
+    client.wager(playerId, betId, BigDecimal.ONE, zeroTrace);
+    assertForwardedTraceHeaders(server.requests().get(0), null, null);
+    server.clearRequests();
+    server.enqueue(ok("PAYOUT", "1.00"));
+    client.payout(playerId, betId, BigDecimal.ONE, ffTrace);
+    assertForwardedTraceHeaders(server.requests().get(0), null, null);
+    server.clearRequests();
+    server.enqueue(ok("REFUND", "1.00"));
+    client.refund(playerId, betId, BigDecimal.ONE, RefundReason.VOID, zeroTrace);
+    assertForwardedTraceHeaders(server.requests().get(0), null, null);
+    server.clearRequests();
+    server.enqueue(ok("WAGER", "1.00"));
+    client.lookupWager(playerId, betId, malformedState);
+    assertForwardedTraceHeaders(server.requests().get(0), validTraceParent, null);
+  }
+
+  private static void assertForwardedTraceHeaders(
+      HttpStubServer.RecordedRequest request, String traceParent, String traceState) {
+    assertThat(request.header("traceparent")).isEqualTo(traceParent);
+    assertThat(request.header("tracestate")).isEqualTo(traceState);
+  }
+
+  @Test
   void largeRetryAfterIsHandedBackAsOutboxRetryableInsteadOfSleepingInClient() {
     WalletProperties props = properties(server.baseUrl(), 100, 4, Duration.ofSeconds(2));
     HttpWalletClient payoutClient = build(props);

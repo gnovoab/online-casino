@@ -4,6 +4,7 @@ import com.gnovoab.virtualsports.football.sportsbook.config.WalletProperties;
 import com.gnovoab.virtualsports.football.sportsbook.shared.BoundedHttpBody;
 import com.gnovoab.virtualsports.football.sportsbook.shared.OutboundHttpSecurity;
 import com.gnovoab.virtualsports.football.sportsbook.shared.SportsbookErrorCode;
+import com.gnovoab.virtualsports.football.sportsbook.shared.TraceHeaderValidator;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.LookupEntry;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.LookupOutcome;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.RefundReason;
@@ -572,12 +573,13 @@ public class HttpWalletClient
   }
 
   private static void applyTraceHeaders(HttpHeaders headers, WalletCallContext context) {
-    String traceParent = context.traceParent();
-    if (traceParent != null && !traceParent.isBlank()) {
-      headers.set("traceparent", traceParent);
+    String traceParent = TraceHeaderValidator.validTraceParent(context.traceParent());
+    if (traceParent == null) {
+      return;
     }
-    String traceState = context.traceState();
-    if (traceState != null && !traceState.isBlank()) {
+    headers.set("traceparent", traceParent);
+    String traceState = TraceHeaderValidator.validTraceState(context.traceState());
+    if (traceState != null) {
       headers.set("tracestate", traceState);
     }
   }
