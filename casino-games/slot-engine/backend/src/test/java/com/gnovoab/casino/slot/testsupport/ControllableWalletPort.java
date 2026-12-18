@@ -29,6 +29,10 @@ public final class ControllableWalletPort implements WalletPort {
   private volatile LookupOutcome lookupOutcome = new LookupOutcome.Found(9_900L);
   private volatile @Nullable CountDownLatch wagerEntered;
   private volatile @Nullable CountDownLatch wagerRelease;
+  private volatile @Nullable CountDownLatch payoutEntered;
+  private volatile @Nullable CountDownLatch payoutRelease;
+  private volatile @Nullable CountDownLatch lookupEntered;
+  private volatile @Nullable CountDownLatch lookupRelease;
 
   public synchronized void reset() {
     wagerCalls.set(0);
@@ -42,6 +46,10 @@ public final class ControllableWalletPort implements WalletPort {
     lookupOutcome = new LookupOutcome.Found(9_900L);
     wagerEntered = null;
     wagerRelease = null;
+    payoutEntered = null;
+    payoutRelease = null;
+    lookupEntered = null;
+    lookupRelease = null;
   }
 
   public void nextWagerOutcome(WagerOutcome outcome) {
@@ -73,6 +81,50 @@ public final class ControllableWalletPort implements WalletPort {
 
   public void releaseWagers() {
     CountDownLatch release = wagerRelease;
+    if (release != null) {
+      release.countDown();
+    }
+  }
+
+  public void blockPayoutsUntilReleased() {
+    payoutEntered = new CountDownLatch(1);
+    payoutRelease = new CountDownLatch(1);
+  }
+
+  public boolean awaitPayoutEntered(long timeoutSeconds) {
+    try {
+      CountDownLatch entered = payoutEntered;
+      return entered != null && entered.await(timeoutSeconds, TimeUnit.SECONDS);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  public void releasePayouts() {
+    CountDownLatch release = payoutRelease;
+    if (release != null) {
+      release.countDown();
+    }
+  }
+
+  public void blockLookupsUntilReleased() {
+    lookupEntered = new CountDownLatch(1);
+    lookupRelease = new CountDownLatch(1);
+  }
+
+  public boolean awaitLookupEntered(long timeoutSeconds) {
+    try {
+      CountDownLatch entered = lookupEntered;
+      return entered != null && entered.await(timeoutSeconds, TimeUnit.SECONDS);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  public void releaseLookups() {
+    CountDownLatch release = lookupRelease;
     if (release != null) {
       release.countDown();
     }
@@ -137,6 +189,7 @@ public final class ControllableWalletPort implements WalletPort {
   public PayoutOutcome payout(PayoutCommand command) {
     payoutCalls.incrementAndGet();
     payoutCommands.add(command);
+    waitIfBlocked(payoutRelease, payoutEntered);
     return payoutOutcome;
   }
 
@@ -144,6 +197,23 @@ public final class ControllableWalletPort implements WalletPort {
   public LookupOutcome lookupWager(WagerLookupCommand command) {
     lookupCalls.incrementAndGet();
     lookupCommands.add(command);
+    waitIfBlocked(lookupRelease, lookupEntered);
     return lookupOutcome;
+  }
+
+  private static void waitIfBlocked(
+      @Nullable CountDownLatch release, @Nullable CountDownLatch entered) {
+    if (release == null || entered == null) {
+      return;
+    }
+    entered.countDown();
+    try {
+      if (!release.await(20, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("Timed out waiting to release blocked wallet response");
+      }
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while blocked in fake wallet response", ex);
+    }
   }
 }

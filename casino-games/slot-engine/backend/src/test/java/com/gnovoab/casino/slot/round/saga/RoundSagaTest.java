@@ -99,6 +99,19 @@ class RoundSagaTest {
   }
 
   @Test
+  @DisplayName("Shared backoff schedule is 30s, 1m, 2m, 5m, 15m cap and clamps negative inputs")
+  void sharedBackoffSchedule() {
+    assertThat(RoundSaga.backoff(0)).isEqualTo(java.time.Duration.ofSeconds(30));
+    assertThat(RoundSaga.backoff(1)).isEqualTo(java.time.Duration.ofMinutes(1));
+    assertThat(RoundSaga.backoff(2)).isEqualTo(java.time.Duration.ofMinutes(2));
+    assertThat(RoundSaga.backoff(3)).isEqualTo(java.time.Duration.ofMinutes(5));
+    assertThat(RoundSaga.backoff(4)).isEqualTo(java.time.Duration.ofMinutes(15));
+    assertThat(RoundSaga.backoff(5)).isEqualTo(java.time.Duration.ofMinutes(15));
+    assertThat(RoundSaga.backoff(99)).isEqualTo(java.time.Duration.ofMinutes(15));
+    assertThat(RoundSaga.backoff(-1)).isEqualTo(java.time.Duration.ofSeconds(30));
+  }
+
+  @Test
   @DisplayName("Zero-win confirmed wager commits SETTLED via guarded single-commit RNG")
   void settleConfirmedWagerZeroWin() {
     GameRound settled = round(roundId, playerId, RoundStatus.SETTLED, 0L, "[]", null, null);

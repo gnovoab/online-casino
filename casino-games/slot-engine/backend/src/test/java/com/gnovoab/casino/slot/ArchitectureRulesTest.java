@@ -2,6 +2,7 @@ package com.gnovoab.casino.slot;
 
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -10,7 +11,9 @@ import com.gnovoab.casino.slot.math.RngPort;
 import com.gnovoab.casino.slot.math.config.ConfigPurityFixture;
 import com.gnovoab.casino.slot.math.kernel.KernelPurityFixture;
 import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
+import com.gnovoab.casino.slot.round.saga.RoundSaga;
 import com.gnovoab.casino.slot.round.saga.SagaWalletFixture;
+import com.gnovoab.casino.slot.round.sweeper.SweeperSqlFixture;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -129,6 +132,7 @@ class ArchitectureRulesTest {
           "..round..",
           "..round.persistence..",
           "..round.saga..",
+          "..round.sweeper..",
           "..shared..",
           "..walletclient..",
           "..config..",
@@ -233,10 +237,58 @@ class ArchitectureRulesTest {
               "round.saga guarded transitions must stay persistence/math-only: no wallet HTTP,"
                   + " web, auth, JPA, or transaction API dependencies");
 
+  private static final ArchRule SWEEPER_LAYER_ISOLATION =
+      noClasses()
+          .that()
+          .resideInAPackage("..round.sweeper..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              "..web..",
+              "..auth..",
+              "jakarta.persistence..",
+              "org.springframework.jdbc..",
+              "org.springframework.transaction..",
+              "java.net.http..",
+              "org.springframework.web.client..",
+              "org.springframework.web.reactive.function.client..")
+          .as(
+              "round.sweeper must reach game_rounds only through RoundPersistence claim/read and"
+                  + " round.saga guarded finishes: no web, auth, JPA, JDBC, transaction API, or"
+                  + " direct HTTP clients");
+
+  private static final ArchRule SWEEPER_USES_SHARED_SAGA_WRITE_PATH =
+      classes()
+          .that()
+          .haveSimpleName("RoundSweeper")
+          .should()
+          .dependOnClassesThat()
+          .haveFullyQualifiedName(RoundSaga.class.getName())
+          .as(
+              "RoundSweeper must drive every settlement/backoff/failure/halt through the shared"
+                  + " round.saga guarded write path (no sweeper-only write path)");
+
   @Test
   @DisplayName("Controllers must not access repositories, persistence, sweepers, or wallet clients")
   void controllersShouldNotAccessRepositoriesOrSweepers() {
     WEB_LAYER_NO_PERSISTENCE_OR_WALLET.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName(
+      "Sweeper is isolated from SQL/web/auth/HTTP and uses the shared round.saga write path")
+  void sweeperIsolationAndSingleWritePath() {
+    SWEEPER_LAYER_ISOLATION.check(CLASSES);
+    SWEEPER_USES_SHARED_SAGA_WRITE_PATH.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Sweeper SQL isolation rule fails on a JDBC-dependent fixture")
+  void sweeperSqlRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(SweeperSqlFixture.class);
+    assertThatThrownBy(() -> SWEEPER_LAYER_ISOLATION.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("SweeperSqlFixture");
   }
 
   @Test

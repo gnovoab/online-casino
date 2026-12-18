@@ -108,4 +108,50 @@ class SlotMetricsTest {
           .containsExactlyInAnyOrder("operation", "outcome");
     }
   }
+
+  @Test
+  @DisplayName("Sweeper metrics use exact bounded outcome allowlist and no player/round tags")
+  void recordsBoundedSweeperMetrics() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    SlotMetrics metrics = new SlotMetrics(registry);
+    metrics.recordSweeperStuck();
+    metrics.recordSweeperReconciliationRequired();
+    java.util.List<String> outcomes =
+        java.util.List.of(
+            "settled",
+            "payout_pending",
+            "wager_unknown",
+            "failed",
+            "reconciliation_required",
+            "lease_lost");
+    for (String outcome : outcomes) {
+      metrics.recordSweeperOutcome(outcome);
+    }
+    metrics.recordSweeperOutcome("UNKNOWN");
+    metrics.recordSweeperOutcome("player-123");
+    metrics.recordSweeperOutcome("");
+
+    assertThat(registry.get(SlotMetrics.SWEEPER_STUCK_COUNTER).counter().count()).isEqualTo(1.0);
+    assertThat(registry.get(SlotMetrics.SWEEPER_RECONCILIATION_COUNTER).counter().count())
+        .isEqualTo(1.0);
+    for (String outcome : outcomes) {
+      assertThat(
+              registry
+                  .get(SlotMetrics.SWEEPER_OUTCOMES_COUNTER)
+                  .tag("outcome", outcome)
+                  .counter()
+                  .count())
+          .isEqualTo(1.0);
+    }
+    assertThat(registry.find(SlotMetrics.SWEEPER_OUTCOMES_COUNTER).counters())
+        .hasSize(outcomes.size());
+    for (Meter meter : registry.getMeters()) {
+      assertThat(
+              meter.getId().getTags().stream()
+                  .map(io.micrometer.core.instrument.Tag::getKey)
+                  .toList())
+          .as("meter %s tags", meter.getId().getName())
+          .doesNotContain("playerId", "roundId", "game_id", "authorization", "cookie");
+    }
+  }
 }
