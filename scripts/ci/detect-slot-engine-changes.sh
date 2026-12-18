@@ -8,7 +8,7 @@ changed=true
 reason="fail_safe_non_pr_or_unresolved_diff"
 if [[ "$event_name" == "pull_request" && -n "$base_sha" ]]; then
   tmp="$(mktemp)"
-  if git -c core.quotePath=false diff --name-only -z "$base_sha"...HEAD > "$tmp" 2>/dev/null; then
+  if git -c core.quotePath=false diff --no-renames --name-only -z "$base_sha"...HEAD > "$tmp" 2>/dev/null; then
     changed=false
     reason="no_slot_engine_paths_changed"
     while IFS= read -r -d '' path; do

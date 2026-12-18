@@ -13,9 +13,12 @@ git init -q "$repo"
 git -C "$repo" config user.email ci@example.invalid
 git -C "$repo" config user.name ci
 printf 'base\n' > "$repo/README.md"
-git -C "$repo" add README.md
+mkdir -p "$repo/casino-games/slot-engine/backend"; printf 'keep\n' > "$repo/casino-games/slot-engine/backend/keep.txt"
+git -C "$repo" add .
 git -C "$repo" commit -qm base
 base="$(git -C "$repo" rev-parse HEAD)"
+git -C "$repo" checkout -qb rename_out "$base"
+git -C "$repo" mv casino-games/slot-engine/backend/keep.txt moved.txt; git -C "$repo" commit -qm rename_out
 branch_commit() {
   local name="$1"; shift
   git -C "$repo" checkout -qb "$name" "$base"
@@ -48,6 +51,8 @@ git -C "$repo" checkout -q slot
 out="$(slot_check pull_request "$base")"; [[ "$out" == *"required: true (slot_engine_paths_changed)"* ]] || fail "slot PR: $out"; pass "slot path change runs full checks"
 git -C "$repo" checkout -q unicode_slot
 out="$(slot_check pull_request "$base")"; [[ "$out" == *"required: true (slot_engine_paths_changed)"* ]] || fail "non-ASCII slot PR: $out"; pass "non-ASCII slot path runs full checks"
+git -C "$repo" checkout -q rename_out
+out="$(slot_check pull_request "$base")"; [[ "$out" == *"required: true (slot_engine_paths_changed)"* ]] || fail "rename out slot PR: $out"; pass "slot file renamed out runs full checks"
 git -C "$repo" checkout -q unrelated
 out="$(slot_check pull_request "$base")"; [[ "$out" == *"required: false (no_slot_engine_paths_changed)"* ]] || fail "unrelated PR: $out"; pass "unrelated PR skips slot checks deterministically"
 out="$(slot_check push "")"; [[ "$out" == *"required: true (fail_safe_non_pr_or_unresolved_diff)"* ]] || fail "push main: $out"; pass "push main runs full checks fail-safe"
