@@ -234,6 +234,16 @@ describe("Shell live balance badge (#90)", () => {
     expect(screen.queryByText(/10\.00/)).not.toBeInTheDocument();
   });
 
+  it("hides the badge for a non-PLAY currency such as XXX", async () => {
+    stubAuthedFetch(() => Promise.resolve(json({ ...walletBody(12.34), currency: "XXX" })));
+
+    renderRouter("/");
+
+    expect(await screen.findByRole("link", { name: "Wallet" })).toBeInTheDocument();
+    expect(screen.queryByText(/12\.34/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/XXX/)).not.toBeInTheDocument();
+  });
+
   it("shows the balance after a wallet 401 triggers refresh and replays with the new token", async () => {
     let refreshCalls = 0;
     const fetchMock = vi.fn((path: string, init?: RequestInit) => {
