@@ -42,14 +42,36 @@ public class PlayerJwtAuthenticationFilter extends OncePerRequestFilter {
 
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {
-    String path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
-    return !V1_PATTERN.matches(org.springframework.http.server.PathContainer.parsePath(path));
+    try {
+      String path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
+      return !V1_PATTERN.matches(org.springframework.http.server.PathContainer.parsePath(path));
+    } catch (IllegalArgumentException ex) {
+      return false;
+    }
   }
 
   @Override
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
+    String path;
+    try {
+      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
+    } catch (IllegalArgumentException ex) {
+      ProblemWriter.write(
+          response,
+          jsonMapper,
+          problemTypeBaseUri,
+          HttpStatus.BAD_REQUEST,
+          "Validation Error",
+          "Request path is invalid.",
+          "VALIDATION_ERROR");
+      return;
+    }
+    if (!V1_PATTERN.matches(org.springframework.http.server.PathContainer.parsePath(path))) {
+      filterChain.doFilter(request, response);
+      return;
+    }
     String header = request.getHeader(HttpHeaders.AUTHORIZATION);
     if (header == null || !header.startsWith(BEARER_PREFIX)) {
       filterChain.doFilter(request, response);

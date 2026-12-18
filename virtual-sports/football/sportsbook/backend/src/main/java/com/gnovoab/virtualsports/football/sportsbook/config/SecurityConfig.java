@@ -7,6 +7,7 @@ import com.gnovoab.virtualsports.football.sportsbook.shared.SportsbookErrorCode;
 import com.gnovoab.virtualsports.football.sportsbook.web.CorrelationIdFilter;
 import com.gnovoab.virtualsports.football.sportsbook.web.PlayerRateLimitFilter;
 import com.gnovoab.virtualsports.football.sportsbook.web.PlayerRateLimiter;
+import com.gnovoab.virtualsports.football.sportsbook.web.RequestBodyLimitFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.util.List;
@@ -52,11 +53,14 @@ public class SecurityConfig {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
     String problemTypeBaseUri =
         env.getProperty("football.errors.problem-type-base-uri", DEFAULT_PROBLEM_TYPE_BASE_URI);
-    CorrelationIdFilter correlationIdFilter = new CorrelationIdFilter();
+    CorrelationIdFilter correlationIdFilter =
+        new CorrelationIdFilter(jsonMapper, problemTypeBaseUri);
     PlayerJwtAuthenticationFilter playerJwtFilter =
         new PlayerJwtAuthenticationFilter(playerJwtVerifier, jsonMapper, problemTypeBaseUri);
     PlayerRateLimitFilter rateLimitFilter =
         new PlayerRateLimitFilter(playerRateLimiter, clock, jsonMapper, problemTypeBaseUri);
+    RequestBodyLimitFilter requestBodyLimitFilter =
+        new RequestBodyLimitFilter(jsonMapper, problemTypeBaseUri);
     return http.csrf(AbstractHttpConfigurer::disable)
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .exceptionHandling(ex ->
@@ -108,6 +112,7 @@ public class SecurityConfig {
         .addFilterBefore(playerJwtFilter, UsernamePasswordAuthenticationFilter.class)
         .addFilterBefore(correlationIdFilter, PlayerJwtAuthenticationFilter.class)
         .addFilterAfter(rateLimitFilter, PlayerJwtAuthenticationFilter.class)
+        .addFilterAfter(requestBodyLimitFilter, PlayerRateLimitFilter.class)
         .build();
   }
 

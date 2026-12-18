@@ -41,7 +41,20 @@ public class PlayerRateLimitFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    String path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
+    String path;
+    try {
+      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
+    } catch (IllegalArgumentException ex) {
+      ProblemWriter.write(
+          response,
+          jsonMapper,
+          problemTypeBaseUri,
+          HttpStatus.BAD_REQUEST,
+          "Validation Error",
+          "Request path is invalid.",
+          "VALIDATION_ERROR");
+      return;
+    }
     if (!path.startsWith("/v1/")) {
       filterChain.doFilter(request, response);
       return;

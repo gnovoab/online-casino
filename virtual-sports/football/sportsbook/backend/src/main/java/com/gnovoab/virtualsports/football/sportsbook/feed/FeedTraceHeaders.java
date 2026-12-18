@@ -1,8 +1,8 @@
 package com.gnovoab.virtualsports.football.sportsbook.feed;
 
+import com.gnovoab.virtualsports.football.sportsbook.shared.TraceHeaderValidator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -15,16 +15,13 @@ public record FeedTraceHeaders(
   public static final String TRACEPARENT = "traceparent";
   public static final String TRACESTATE = "tracestate";
   public static final String CORRELATION_ID = "x-correlation-id";
-  private static final Pattern TRACEPARENT_PATTERN =
-      Pattern.compile("^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$");
-  private static final Pattern CORRELATION_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
   public static FeedTraceHeaders fromHeaders(
       @Nullable String traceParent, @Nullable String traceState, @Nullable String correlationId) {
     return new FeedTraceHeaders(
-        validTraceParent(traceParent),
-        traceState == null || traceState.isBlank() || traceState.length() > 512 ? null : traceState,
-        validCorrelation(correlationId));
+        TraceHeaderValidator.validTraceParent(traceParent),
+        TraceHeaderValidator.validTraceState(traceState),
+        TraceHeaderValidator.validCorrelationId(correlationId));
   }
 
   public static FeedTraceHeaders fromJson(String headersJson, JsonMapper jsonMapper) {
@@ -60,13 +57,5 @@ public record FeedTraceHeaders(
   private static @Nullable String text(JsonNode root, String field) {
     JsonNode node = root.get(field);
     return node != null && node.isString() ? node.asString() : null;
-  }
-
-  private static @Nullable String validTraceParent(@Nullable String value) {
-    return value != null && TRACEPARENT_PATTERN.matcher(value).matches() ? value : null;
-  }
-
-  private static @Nullable String validCorrelation(@Nullable String value) {
-    return value != null && CORRELATION_PATTERN.matcher(value).matches() ? value : null;
   }
 }
