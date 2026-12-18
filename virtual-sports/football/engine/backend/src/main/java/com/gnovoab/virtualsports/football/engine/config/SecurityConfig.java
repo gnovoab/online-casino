@@ -1,10 +1,15 @@
 package com.gnovoab.virtualsports.football.engine.config;
 
+import com.gnovoab.virtualsports.football.engine.shared.SnapshotPaths;
+import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotApiError;
+import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotProperties;
+import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotRateLimiter;
+import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotReaderAuthFilter;
+import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotReaderVerifier;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import java.net.URI;
+import java.io.IOException;
 import java.util.List;
-import java.util.Locale;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -17,6 +22,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
@@ -24,8 +30,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Configuration
 public class SecurityConfig {
-
-  static final String DEFAULT_PROBLEM_TYPE_BASE_URI = "https://engine.gnovoab.com/errors";
 
   private static final List<PathPattern> API_DOCS_PATTERNS =
       List.of(
@@ -38,26 +42,49 @@ public class SecurityConfig {
 
   @Bean
   public SecurityFilterChain securityFilterChain(
-      HttpSecurity http, Environment env, JsonMapper jsonMapper) throws Exception {
+      HttpSecurity http,
+      Environment env,
+      JsonMapper jsonMapper,
+      ErrorProperties errorProperties,
+      SnapshotProperties snapshotProperties,
+      SnapshotReaderVerifier snapshotReaderVerifier,
+      SnapshotRateLimiter snapshotRateLimiter)
+      throws Exception {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
-    String problemTypeBaseUri =
-        env.getProperty("football.errors.problem-type-base-uri", DEFAULT_PROBLEM_TYPE_BASE_URI);
+    SnapshotReaderAuthFilter snapshotFilter =
+        new SnapshotReaderAuthFilter(
+            snapshotProperties,
+            snapshotReaderVerifier,
+            snapshotRateLimiter,
+            errorProperties,
+            jsonMapper);
     return http.csrf(AbstractHttpConfigurer::disable)
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .addFilterBefore(snapshotFilter, AuthorizationFilter.class)
         .exceptionHandling(ex ->
             ex.authenticationEntryPoint((request, response, authException) -> {
               if (isApiDocsPath(request)) {
                 response.setStatus(HttpStatus.FORBIDDEN.value());
                 return;
               }
+              if (SnapshotPaths.matches(request)) {
+                writeProblem(
+                    response,
+                    jsonMapper,
+                    SnapshotApiError.UNAUTHORIZED.toProblem(errorProperties),
+                    true);
+                return;
+              }
               writeProblem(
                   response,
                   jsonMapper,
-                  problemTypeBaseUri,
-                  HttpStatus.UNAUTHORIZED,
-                  "Unauthorized",
-                  "Missing, invalid, or expired authentication credentials.",
-                  "UNAUTHORIZED");
+                  ApiProblems.create(
+                      errorProperties.problemTypeBaseUri(),
+                      HttpStatus.UNAUTHORIZED,
+                      "UNAUTHORIZED",
+                      "Unauthorized",
+                      "Missing, invalid, or expired authentication credentials."),
+                  false);
             }))
         .authorizeHttpRequests(auth -> {
           auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
@@ -87,18 +114,14 @@ public class SecurityConfig {
   private static void writeProblem(
       HttpServletResponse response,
       JsonMapper jsonMapper,
-      String problemTypeBaseUri,
-      HttpStatus status,
-      String title,
-      String detail,
-      String errorCode)
-      throws java.io.IOException {
-    ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
-    problem.setTitle(title);
-    problem.setType(URI.create(problemTypeBaseUri + "/" + errorCode.toLowerCase(Locale.ROOT)));
-    problem.setProperty("errorCode", errorCode);
-    response.setStatus(status.value());
+      ProblemDetail problem,
+      boolean cacheNoStore)
+      throws IOException {
+    response.setStatus(HttpStatus.UNAUTHORIZED.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    if (cacheNoStore) {
+      response.setHeader("Cache-Control", "no-store");
+    }
     response.getWriter().write(jsonMapper.writeValueAsString(problem));
   }
 
