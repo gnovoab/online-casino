@@ -10,6 +10,7 @@ import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.repository.PlayerRepository;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedService;
+import com.gnovoab.casino.shared.security.InternalRefundAuditFilter;
 import com.gnovoab.casino.shared.web.CorrelationIdFilter;
 import com.gnovoab.casino.wallet.config.WalletProperties;
 import com.gnovoab.casino.wallet.domain.IdempotencyRecord;
@@ -1058,6 +1059,9 @@ public class WalletTransactionService {
     audit.put("spanId", MDC.get("spanId"));
     try {
       LOG.info("{}", OBJECT_MAPPER.writeValueAsString(audit));
+      if (transactionType == TransactionType.REFUND) {
+        InternalRefundAuditFilter.markAuditEmittedForCurrentRequest();
+      }
     } catch (JsonProcessingException ex) {
       LOG.warn("Wallet audit record serialization failed");
     }

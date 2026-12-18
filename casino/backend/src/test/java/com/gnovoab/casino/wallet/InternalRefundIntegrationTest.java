@@ -8,10 +8,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.repository.PlayerRepository;
+import com.gnovoab.casino.shared.security.InternalRefundAuditFilter;
 import com.gnovoab.casino.shared.security.InternalSecurityTestTokens;
 import com.gnovoab.casino.shared.security.JwtService;
 import com.gnovoab.casino.wallet.domain.LedgerEntry;
@@ -20,11 +25,13 @@ import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.repository.IdempotencyRecordRepository;
 import com.gnovoab.casino.wallet.repository.LedgerEntryRepository;
 import com.gnovoab.casino.wallet.repository.WalletRepository;
+import com.gnovoab.casino.wallet.service.WalletTransactionService;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -35,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -183,6 +191,130 @@ class InternalRefundIntegrationTest {
                 "{\"amount\":1.00,\"gameId\":\"virtual-football\",\"externalReferenceId\":\"bet-partial\",\"reason\":\"REJECTED_WAGER\"}"))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.errorCode").value("EXTERNAL_REFERENCE_CONFLICT"));
+  }
+
+  @Test
+  @DisplayName("Accepted HTTP REFUND emits exactly one combined audit record (no filter duplicate)")
+  void acceptedRefundEmitsExactlyOneAudit() throws Exception {
+    Player player = savePlayer(PlayerStatus.ACTIVE, "100.00");
+    wager(player.getId(), "bet-audit-ok", "wager:bet-audit-ok", "5.00");
+    Logger serviceLogger = (Logger) LoggerFactory.getLogger(WalletTransactionService.class);
+    Logger auditLogger = (Logger) LoggerFactory.getLogger(InternalRefundAuditFilter.class);
+    ListAppender<ILoggingEvent> appender = attachAuditAppender(serviceLogger, auditLogger);
+    try {
+      appender.list.clear();
+      mockMvc
+          .perform(
+              mutate(
+                  player.getId(),
+                  "refunds",
+                  "refund:bet-audit-ok",
+                  "{\"amount\":5.00,\"gameId\":\"virtual-football\",\"externalReferenceId\":\"bet-audit-ok\",\"reason\":\"VOID\"}"))
+          .andExpect(status().isOk());
+      List<JsonNode> audits = auditEvents(appender);
+      assertThat(audits).hasSize(1);
+      JsonNode audit = audits.getFirst();
+      assertAllowlistedRefundAudit(audit);
+      assertThat(audit.get("transactionType").asText()).isEqualTo("REFUND");
+      assertThat(audit.get("refundReason").asText()).isEqualTo("VOID");
+      assertThat(audit.get("outcome").asText()).isEqualTo("settled");
+      assertThat(audit.get("gameId").asText()).isEqualTo(GAME_ID);
+      assertThat(audit.get("externalReferenceId").asText()).isEqualTo("bet-audit-ok");
+      assertThat(audit.get("transactionId").isTextual()).isTrue();
+      assertThat(rawAuditMessages(appender))
+          .allSatisfy(
+              message -> assertThat(message).doesNotContain("Bearer").doesNotContain("Jane"));
+    } finally {
+      detachAuditAppender(appender, serviceLogger, auditLogger);
+    }
+  }
+
+  @Test
+  @DisplayName(
+      "Pre-service HTTP REFUND rejections emit exactly one sanitized audit each (400/403/413)")
+  void preServiceRejectionsEmitExactlyOneSanitizedAudit() throws Exception {
+    Player player = savePlayer(PlayerStatus.ACTIVE, "100.00");
+    String playerId = player.getId().toString();
+    String token =
+        InternalSecurityTestTokens.validServiceToken(InternalWalletTestSupport.CLOCK.instant());
+    Logger serviceLogger = (Logger) LoggerFactory.getLogger(WalletTransactionService.class);
+    Logger auditLogger = (Logger) LoggerFactory.getLogger(InternalRefundAuditFilter.class);
+    ListAppender<ILoggingEvent> appender = attachAuditAppender(serviceLogger, auditLogger);
+    try {
+      String base = "/v1/internal/wallets/" + playerId + "/refunds";
+      String validBody =
+          "{\"amount\":2.50,\"gameId\":\"virtual-football\",\"externalReferenceId\":\"bet-audit\",\"reason\":\"VOID\"}";
+      assertSanitizedRejection(
+          appender,
+          token,
+          playerId,
+          post(base)
+              .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+              .header("Idempotency-Key", "refund:audit-400")
+              .contentType(MediaType.APPLICATION_JSON)
+              .content(
+                  "{\"amount\":2.50,\"gameId\":\"virtual-football\",\"externalReferenceId\":\"bet-audit\",\"reason\":\"BONUS\"}"),
+          400,
+          "validation_error",
+          "BONUS",
+          "virtual-football");
+      assertSanitizedRejection(
+          appender,
+          token,
+          playerId,
+          post(base)
+              .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+              .header("Idempotency-Key", "refund:audit-amt")
+              .contentType(MediaType.APPLICATION_JSON)
+              .content(
+                  "{\"amount\":0.00,\"gameId\":\"virtual-football\",\"externalReferenceId\":\"bet-audit\",\"reason\":\"VOID\"}"),
+          400,
+          "validation_error",
+          "0.00",
+          "virtual-football");
+      assertSanitizedRejection(
+          appender,
+          token,
+          playerId,
+          post(base)
+              .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+              .header("Idempotency-Key", "bad key with space")
+              .contentType(MediaType.APPLICATION_JSON)
+              .content(validBody),
+          400,
+          "validation_error",
+          "bad key with space",
+          "virtual-football");
+      assertSanitizedRejection(
+          appender,
+          token,
+          playerId,
+          post(base)
+              .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+              .header("Idempotency-Key", "refund:audit-403")
+              .contentType(MediaType.APPLICATION_JSON)
+              .content(
+                  "{\"amount\":2.50,\"gameId\":\"blackjack\",\"externalReferenceId\":\"bet-audit\",\"reason\":\"VOID\"}"),
+          403,
+          "game_access_denied",
+          "blackjack",
+          "bet-audit");
+      assertSanitizedRejection(
+          appender,
+          token,
+          playerId,
+          post(base)
+              .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+              .header("Idempotency-Key", "refund:audit-413")
+              .contentType(MediaType.APPLICATION_JSON)
+              .content("{\"padding\":\"SENSITIVE-BODY-MARKER" + "x".repeat(8200) + "\"}"),
+          413,
+          "payload_too_large",
+          "SENSITIVE-BODY-MARKER",
+          "virtual-football");
+    } finally {
+      detachAuditAppender(appender, serviceLogger, auditLogger);
+    }
   }
 
   @Test
@@ -624,6 +756,106 @@ class InternalRefundIntegrationTest {
                 "{\"amount\":2.50,\"gameId\":\"virtual-football\",\"externalReferenceId\":\"bet-missing\",\"reason\":\"VOID\"}"))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.errorCode").value("PLAYER_NOT_FOUND"));
+  }
+
+  private void assertSanitizedRejection(
+      ListAppender<ILoggingEvent> appender,
+      String token,
+      String playerId,
+      MockHttpServletRequestBuilder request,
+      int expectedStatus,
+      String expectedOutcome,
+      String rejectedValue,
+      String rejectedGameId)
+      throws Exception {
+    appender.list.clear();
+    mockMvc
+        .perform(request)
+        .andExpect(status().is(expectedStatus))
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+    List<JsonNode> audits = auditEvents(appender);
+    assertThat(audits).hasSize(1);
+    JsonNode audit = audits.getFirst();
+    assertAllowlistedRefundAudit(audit);
+    assertThat(audit.get("serviceId").asText()).isEqualTo("slot-engine");
+    assertThat(audit.get("gameId").asText()).isEqualTo("invalid");
+    assertThat(audit.get("externalReferenceId").isNull()).isTrue();
+    assertThat(audit.get("transactionId").isNull()).isTrue();
+    assertThat(audit.get("transactionType").asText()).isEqualTo("REFUND");
+    assertThat(audit.get("refundReason").asText()).isEqualTo("invalid");
+    assertThat(audit.get("outcome").asText()).isEqualTo(expectedOutcome);
+    assertThat(audit.get("settledWhileSelfExcluded").asBoolean()).isFalse();
+    assertThat(rawAuditMessages(appender))
+        .allSatisfy(message -> {
+          assertThat(message)
+              .doesNotContain(token)
+              .doesNotContain("Bearer")
+              .doesNotContain(playerId)
+              .doesNotContain("Jane")
+              .doesNotContain("Doe")
+              .doesNotContain("example.com");
+          if (rejectedValue != null) {
+            assertThat(message).doesNotContain(rejectedValue);
+          }
+          if (rejectedGameId != null) {
+            assertThat(message).doesNotContain(rejectedGameId);
+          }
+        });
+  }
+
+  private static ListAppender<ILoggingEvent> attachAuditAppender(Logger... loggers) {
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.setContext(loggers[0].getLoggerContext());
+    appender.start();
+    for (Logger logger : loggers) {
+      logger.addAppender(appender);
+    }
+    return appender;
+  }
+
+  private static void detachAuditAppender(ListAppender<ILoggingEvent> appender, Logger... loggers) {
+    for (Logger logger : loggers) {
+      logger.detachAppender(appender);
+    }
+    appender.stop();
+  }
+
+  private static List<JsonNode> auditEvents(ListAppender<ILoggingEvent> appender) throws Exception {
+    List<JsonNode> audits = new ArrayList<>();
+    for (ILoggingEvent event : appender.list) {
+      String message = event.getFormattedMessage();
+      if (message.startsWith("{")) {
+        audits.add(new ObjectMapper().readTree(message));
+      }
+    }
+    return audits;
+  }
+
+  private static List<String> rawAuditMessages(ListAppender<ILoggingEvent> appender) {
+    return appender.list.stream()
+        .map(ILoggingEvent::getFormattedMessage)
+        .filter(message -> message.startsWith("{"))
+        .toList();
+  }
+
+  private static void assertAllowlistedRefundAudit(JsonNode audit) {
+    List<String> fields = new ArrayList<>();
+    audit.fieldNames().forEachRemaining(fields::add);
+    assertThat(fields)
+        .containsExactlyInAnyOrder(
+            "serviceId",
+            "jti",
+            "gameId",
+            "externalReferenceId",
+            "transactionId",
+            "transactionType",
+            "refundReason",
+            "outcome",
+            "replaySource",
+            "settledWhileSelfExcluded",
+            "correlationId",
+            "traceId",
+            "spanId");
   }
 
   private void assertNoPiiMetrics(UUID playerId, String externalReferenceId) {
