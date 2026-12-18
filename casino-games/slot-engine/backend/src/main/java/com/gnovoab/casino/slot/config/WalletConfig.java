@@ -1,5 +1,6 @@
 package com.gnovoab.casino.slot.config;
 
+import com.gnovoab.casino.slot.round.sweeper.SweeperProperties;
 import com.gnovoab.casino.slot.shared.SlotMetrics;
 import com.gnovoab.casino.slot.shared.TracePropagation;
 import com.gnovoab.casino.slot.walletclient.WalletPort;
@@ -16,19 +17,36 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 
 @Configuration
-@EnableConfigurationProperties(WalletProperties.class)
+@EnableConfigurationProperties({WalletProperties.class, SweeperProperties.class})
 public class WalletConfig {
 
-  public static final String RECOVERY_UNAVAILABLE_MESSAGE =
-      "slot.wallet.enabled=true rejected: recovery not available until Slice 3";
+  public static final String ACTIVATION_MISMATCH_MESSAGE =
+      "slot.wallet.enabled and slot.sweeper.enabled must be set together (both true or both false):"
+          + " wallet activation requires the reconciliation sweeper and the sweeper requires the"
+          + " wallet client";
+
+  /**
+   * Symmetric fail-fast activation guard in all profiles (ADR-SL-08/N3). Both flags default to
+   * {@code false}; production activation is deployment configuration gated by release approval.
+   */
+  @Bean
+  public WalletActivationGuard walletActivationGuard(
+      WalletProperties walletProperties, SweeperProperties sweeperProperties) {
+    if (walletProperties.isEnabled() != sweeperProperties.isEnabled()) {
+      throw new IllegalStateException(ACTIVATION_MISMATCH_MESSAGE);
+    }
+    return new WalletActivationGuard();
+  }
 
   @Bean
+  @DependsOn("walletActivationGuard")
   @ConditionalOnProperty(prefix = "slot.wallet", name = "enabled", havingValue = "true")
   public ServiceJwtMinter walletServiceJwtMinter(WalletProperties properties, Clock clock) {
     return properties.toServiceJwtMinter(clock);
   }
 
   @Bean
+  @DependsOn("walletActivationGuard")
   @ConditionalOnProperty(prefix = "slot.wallet", name = "enabled", havingValue = "true")
   public WalletResilience walletResilience(WalletProperties properties, Clock clock) {
     return properties.toWalletResilience(clock);
@@ -36,6 +54,7 @@ public class WalletConfig {
 
   @Bean
   @Primary
+  @DependsOn("walletActivationGuard")
   @ConditionalOnProperty(prefix = "slot.wallet", name = "enabled", havingValue = "true")
   public WalletPort casinoWalletClient(
       WalletProperties properties,
@@ -57,10 +76,8 @@ public class WalletConfig {
         properties.getLookupReadTimeout());
   }
 
-  @Bean
-  @ConditionalOnProperty(prefix = "slot.wallet", name = "enabled", havingValue = "true")
-  @DependsOn({"walletServiceJwtMinter", "walletResilience", "casinoWalletClient"})
-  public Object walletActivationGuard() {
-    throw new IllegalStateException(RECOVERY_UNAVAILABLE_MESSAGE);
+  /** Marker bean proving the symmetric activation guard ran during startup. */
+  public static final class WalletActivationGuard {
+    private WalletActivationGuard() {}
   }
 }

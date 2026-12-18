@@ -3,6 +3,7 @@ package com.gnovoab.casino.slot.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gnovoab.casino.slot.round.sweeper.SweeperProperties;
 import com.gnovoab.casino.slot.shared.SlotMetrics;
 import com.gnovoab.casino.slot.shared.TracePropagation;
 import com.gnovoab.casino.slot.testsupport.RsaTestSupport;
@@ -102,24 +103,60 @@ class WalletConfigTest {
   }
 
   @Test
-  @DisplayName("Enabled mode fails startup fast with explicit recovery-not-available error")
-  void enabledModeFailsFastUntilSlice3() {
+  @DisplayName("Symmetric guard rejects wallet.enabled=true with sweeper disabled in all profiles")
+  void walletEnabledWithoutSweeperFailsFast() {
+    for (String profile : new String[] {"dev", "prod"}) {
+      assertThatThrownBy(
+              () -> {
+                try (AnnotationConfigApplicationContext context =
+                    contextWith(
+                        Map.of(
+                            "slot.wallet.enabled", "true",
+                            "slot.wallet.base-url", "https://casino.example:8443",
+                            "slot.wallet.signing-private-key-pem", privatePem()),
+                        profile)) {
+                  context.refresh();
+                }
+              })
+          .satisfies(ex ->
+              assertThat(rootCause(ex))
+                  .isInstanceOf(IllegalStateException.class)
+                  .hasMessageContaining(WalletConfig.ACTIVATION_MISMATCH_MESSAGE));
+    }
+  }
+
+  @Test
+  @DisplayName("Symmetric guard rejects sweeper.enabled=true with wallet disabled")
+  void sweeperEnabledWithoutWalletFailsFast() {
     assertThatThrownBy(
             () -> {
               try (AnnotationConfigApplicationContext context =
                   contextWith(
-                      Map.of(
-                          "slot.wallet.enabled", "true",
-                          "slot.wallet.base-url", "https://casino.example:8443",
-                          "slot.wallet.signing-private-key-pem", privatePem()),
-                      "dev")) {
+                      Map.of("slot.sweeper.enabled", "true", "slot.wallet.enabled", "false"))) {
                 context.refresh();
               }
             })
         .satisfies(ex ->
             assertThat(rootCause(ex))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("recovery not available until Slice 3"));
+                .hasMessageContaining(WalletConfig.ACTIVATION_MISMATCH_MESSAGE));
+  }
+
+  @Test
+  @DisplayName("Both flags true composes the real wallet client and passes the symmetric guard")
+  void bothFlagsEnabledComposesWalletClient() {
+    try (AnnotationConfigApplicationContext context =
+        contextWith(
+            Map.of(
+                "slot.wallet.enabled", "true",
+                "slot.sweeper.enabled", "true",
+                "slot.wallet.base-url", "https://casino.example:8443",
+                "slot.wallet.signing-private-key-pem", privatePem()),
+            "prod")) {
+      context.refresh();
+      assertThat(context.getBean(WalletPort.class)).isInstanceOf(CasinoWalletClient.class);
+      assertThat(context.getBean(WalletConfig.WalletActivationGuard.class)).isNotNull();
+    }
   }
 
   @Test
@@ -131,6 +168,7 @@ class WalletConfigTest {
                   contextWith(
                       Map.of(
                           "slot.wallet.enabled", "true",
+                          "slot.sweeper.enabled", "true",
                           "slot.wallet.base-url", "https://casino.example:8443"),
                       "dev")) {
                 context.refresh();
@@ -147,6 +185,7 @@ class WalletConfigTest {
                   contextWith(
                       Map.of(
                           "slot.wallet.enabled", "true",
+                          "slot.sweeper.enabled", "true",
                           "slot.wallet.base-url", "http://casino.example:8080",
                           "slot.wallet.signing-private-key-pem", privatePem()),
                       "dev")) {
@@ -164,6 +203,7 @@ class WalletConfigTest {
                   contextWith(
                       Map.of(
                           "slot.wallet.enabled", "true",
+                          "slot.sweeper.enabled", "true",
                           "slot.wallet.base-url", "http://localhost:8080",
                           "slot.wallet.signing-private-key-pem", privatePem()))) {
                 context.refresh();
@@ -176,7 +216,7 @@ class WalletConfigTest {
   }
 
   @Test
-  @DisplayName("Composition methods build a real client and guard always rejects")
+  @DisplayName("Composition methods build a real client and symmetric guard checks both flags")
   void compositionMethods() {
     WalletConfig config = new WalletConfig();
     WalletProperties properties = new WalletProperties();
@@ -190,9 +230,17 @@ class WalletConfigTest {
     WalletPort port =
         config.casinoWalletClient(properties, minter, resilience, Map::of, metrics, environment);
     assertThat(port).isInstanceOf(CasinoWalletClient.class);
-    assertThatThrownBy(config::walletActivationGuard)
+    assertThat(config.walletActivationGuard(properties, new SweeperProperties())).isNotNull();
+    properties.setEnabled(true);
+    assertThatThrownBy(() -> config.walletActivationGuard(properties, new SweeperProperties()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("recovery not available until Slice 3");
+        .hasMessageContaining(WalletConfig.ACTIVATION_MISMATCH_MESSAGE);
+    SweeperProperties sweeper = new SweeperProperties();
+    sweeper.setEnabled(true);
+    properties.setEnabled(false);
+    assertThatThrownBy(() -> config.walletActivationGuard(properties, sweeper))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(WalletConfig.ACTIVATION_MISMATCH_MESSAGE);
   }
 
   @Test
