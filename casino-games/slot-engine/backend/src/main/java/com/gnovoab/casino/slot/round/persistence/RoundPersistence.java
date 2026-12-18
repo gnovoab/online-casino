@@ -2,14 +2,20 @@ package com.gnovoab.casino.slot.round.persistence;
 
 import com.gnovoab.casino.slot.round.GameRound;
 import com.gnovoab.casino.slot.round.RoundStatus;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.hibernate.exception.ConstraintViolationException;
+import org.jspecify.annotations.Nullable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -21,6 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * lease_token} (ADR-SL-02/05/08); no HTTP or wallet call is ever made inside a transaction.
  */
 public final class RoundPersistence {
+
+  /** Upper bound for a single TX-A claim arm batch; mirrors {@code slot.sweeper.batch-size}. */
+  public static final int MAX_CLAIM_BATCH_SIZE = 100;
 
   private static final int MAX_CREATION_ATTEMPTS = 5;
 
@@ -194,6 +203,139 @@ public final class RoundPersistence {
   }
 
   /**
+   * TX-A of the leased sweeper (ADR-SL-08): in one short transaction, locks bounded due rows with
+   * {@code FOR UPDATE SKIP LOCKED} across both arms (due {@code WAGER_UNKNOWN}/{@code
+   * PAYOUT_PENDING}; null-safe stale {@code INITIATED}) in deterministic due-time/id order, mints
+   * one fresh DB {@code gen_random_uuid()} fencing token per claimed row, and commits the lease
+   * before any HTTP call. {@code leaseOwner} is diagnostics only and never a fence.
+   */
+  public List<ClaimedRound> claimDueRounds(
+      Instant now, Duration leaseDuration, String leaseOwner, int batchSize) {
+    Objects.requireNonNull(now, "now");
+    Objects.requireNonNull(leaseDuration, "leaseDuration");
+    Objects.requireNonNull(leaseOwner, "leaseOwner");
+    if (leaseDuration.isZero() || leaseDuration.isNegative()) {
+      throw new IllegalArgumentException("claim leaseDuration must be positive");
+    }
+    if (batchSize < 1 || batchSize > MAX_CLAIM_BATCH_SIZE) {
+      throw new IllegalArgumentException(
+          "claim batchSize must be between 1 and " + MAX_CLAIM_BATCH_SIZE);
+    }
+    return Objects.requireNonNull(
+        transactionTemplate.execute(
+            status -> claimDueRoundsInTransaction(now, leaseDuration, leaseOwner, batchSize)),
+        "Sweeper claim transaction returned no result");
+  }
+
+  private List<ClaimedRound> claimDueRoundsInTransaction(
+      Instant now, Duration leaseDuration, String leaseOwner, int batchSize) {
+    Timestamp nowTs = Timestamp.from(now);
+    List<UUID> dueRows =
+        jdbcTemplate.query(
+            """
+            SELECT id FROM game_rounds
+            WHERE status IN ('WAGER_UNKNOWN', 'PAYOUT_PENDING')
+              AND (next_retry_at IS NULL OR next_retry_at <= ?)
+              AND (locked_until IS NULL OR locked_until <= ?)
+            ORDER BY next_retry_at, id
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """,
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            nowTs,
+            nowTs,
+            batchSize);
+    List<UUID> staleInitiated =
+        jdbcTemplate.query(
+            """
+            SELECT id FROM game_rounds
+            WHERE status = 'INITIATED' AND (locked_until IS NULL OR locked_until <= ?)
+            ORDER BY locked_until, id
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """,
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            nowTs,
+            batchSize);
+    List<UUID> claimedIds = new ArrayList<>(dueRows.size() + staleInitiated.size());
+    claimedIds.addAll(dueRows);
+    claimedIds.addAll(staleInitiated);
+    if (claimedIds.isEmpty()) {
+      return List.of();
+    }
+    Instant lockedUntil = now.plus(leaseDuration);
+    StringBuilder placeholders = new StringBuilder();
+    List<Object> params = new ArrayList<>();
+    params.add(Timestamp.from(lockedUntil));
+    params.add(leaseOwner);
+    params.add(nowTs);
+    for (int i = 0; i < claimedIds.size(); i++) {
+      if (i > 0) {
+        placeholders.append(", ");
+      }
+      placeholders.append('?');
+      params.add(claimedIds.get(i));
+    }
+    String updateSql =
+        "UPDATE game_rounds"
+            + " SET locked_until = ?, lease_owner = ?, lease_token = gen_random_uuid(),"
+            + " updated_at = ?"
+            + " WHERE id IN ("
+            + placeholders
+            + ")"
+            + " RETURNING id, player_id, game_id, status, coin_value_minor, total_bet_minor,"
+            + " total_win_minor, attempt_count, next_retry_at, created_at, lease_owner,"
+            + " lease_token";
+    List<ClaimedRound> claimedRows =
+        jdbcTemplate.query(
+            updateSql, (rs, rowNum) -> mapClaimedRound(rs, now, lockedUntil), params.toArray());
+    Map<UUID, ClaimedRound> byId = new LinkedHashMap<>();
+    for (ClaimedRound claimed : claimedRows) {
+      byId.put(claimed.roundId(), claimed);
+    }
+    List<ClaimedRound> ordered = new ArrayList<>(claimedIds.size());
+    for (UUID id : claimedIds) {
+      ClaimedRound claimed = byId.get(id);
+      if (claimed != null) {
+        ordered.add(claimed);
+      }
+    }
+    return List.copyOf(ordered);
+  }
+
+  private static ClaimedRound mapClaimedRound(ResultSet rs, Instant claimedAt, Instant lockedUntil)
+      throws SQLException {
+    UUID leaseToken = Objects.requireNonNull(rs.getObject("lease_token", UUID.class));
+    String leaseOwner = Objects.requireNonNull(rs.getString("lease_owner"));
+    return new ClaimedRound(
+        rs.getObject("id", UUID.class),
+        rs.getObject("player_id", UUID.class),
+        rs.getString("game_id"),
+        RoundStatus.valueOf(rs.getString("status")),
+        rs.getLong("coin_value_minor"),
+        rs.getLong("total_bet_minor"),
+        nullableLong(rs, "total_win_minor"),
+        rs.getInt("attempt_count"),
+        nullableInstant(rs, "next_retry_at"),
+        Objects.requireNonNull(rs.getTimestamp("created_at")).toInstant(),
+        claimedAt,
+        lockedUntil,
+        leaseOwner,
+        leaseToken);
+  }
+
+  private static @Nullable Long nullableLong(ResultSet rs, String column) throws SQLException {
+    long value = rs.getLong(column);
+    return rs.wasNull() ? null : value;
+  }
+
+  private static @Nullable Instant nullableInstant(ResultSet rs, String column)
+      throws SQLException {
+    Timestamp timestamp = rs.getTimestamp(column);
+    return timestamp == null ? null : timestamp.toInstant();
+  }
+
+  /**
    * Single-commit RNG resolution to zero-win {@code SETTLED} from caller-supplied expected status
    * ({@code INITIATED} or {@code WAGER_UNKNOWN}) fenced on status + lease token.
    */
@@ -306,6 +448,7 @@ public final class RoundPersistence {
             locked_until = NULL,
             lease_owner = NULL,
             lease_token = NULL,
+            attempt_count = attempt_count + 1,
             updated_at = ?
         WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN')
           AND lease_token = ?
@@ -334,6 +477,7 @@ public final class RoundPersistence {
             locked_until = NULL,
             lease_owner = NULL,
             lease_token = NULL,
+            attempt_count = attempt_count + 1,
             updated_at = ?
         WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN')
           AND lease_token = ?
@@ -362,6 +506,7 @@ public final class RoundPersistence {
             locked_until = NULL,
             lease_owner = NULL,
             lease_token = NULL,
+            attempt_count = attempt_count + 1,
             updated_at = ?
         WHERE id = ? AND status = ? AND status IN ('PAYOUT_PENDING')
           AND lease_token = ?
@@ -383,6 +528,7 @@ public final class RoundPersistence {
             locked_until = NULL,
             lease_owner = NULL,
             lease_token = NULL,
+            attempt_count = attempt_count + 1,
             updated_at = ?
         WHERE id = ? AND status = ? AND status IN ('PAYOUT_PENDING')
           AND lease_token = ?
@@ -404,6 +550,7 @@ public final class RoundPersistence {
             locked_until = NULL,
             lease_owner = NULL,
             lease_token = NULL,
+            attempt_count = attempt_count + 1,
             updated_at = ?
         WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN', 'PAYOUT_PENDING')
           AND lease_token = ?

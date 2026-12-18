@@ -63,10 +63,19 @@ slot:
     sync-payout-grace-seconds: ${SLOT_SYNC_PAYOUT_GRACE_SECONDS:60}
     initial-wager-backoff-seconds: ${SLOT_INITIAL_WAGER_BACKOFF_SECONDS:30}
     poll-retry-after-seconds: ${SLOT_POLL_RETRY_AFTER_SECONDS:2}
+  sweeper:
+    enabled: ${SLOT_SWEEPER_ENABLED:false}
+    poll-interval: ${SLOT_SWEEPER_POLL_INTERVAL:30s}
+    lease-duration: ${SLOT_SWEEPER_LEASE_DURATION:5m}
+    wager-confirmation-window: ${SLOT_SWEEPER_WAGER_CONFIRMATION_WINDOW:60s}
+    batch-size: ${SLOT_SWEEPER_BATCH_SIZE:20}
+    concurrency: ${SLOT_SWEEPER_CONCURRENCY:4}
   rate-limit:
     post-rounds-per-minute: ${SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE:120}
   wallet:
     enabled: ${SLOT_WALLET_ENABLED:false}
+    # Activation is symmetric: SLOT_WALLET_ENABLED and SLOT_SWEEPER_ENABLED must both be true or
+    # both false; both stay default false. Deployment activation requires release approval.
     base-url: ${SLOT_WALLET_BASE_URL:http://localhost:8080}
     issuer: ${SLOT_WALLET_ISSUER:slot-engine}
     audience: ${SLOT_WALLET_AUDIENCE:casino-wallet-internal}

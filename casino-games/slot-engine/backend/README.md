@@ -126,10 +126,16 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 | `SLOT_JWKS_STARTUP_PREFETCH` | Best-effort JWKS warmup at startup | `true` |
 | `SLOT_SYNC_WAGER_GRACE_SECONDS` | `INITIATED` in-flight lease/grace before stale sweeper recovery | `120` |
 | `SLOT_SYNC_PAYOUT_GRACE_SECONDS` | Creator lease grace written on `PAYOUT_PENDING` | `60` |
-| `SLOT_INITIAL_WAGER_BACKOFF_SECONDS` | Initial retry/backoff due time for unresolved rounds | `30` |
+| `SLOT_INITIAL_WAGER_BACKOFF_SECONDS` | Compatibility alias for the entry backoff due time; validated at startup to equal stage 0 of the shared `round.saga` backoff schedule (`30s`) | `30` |
 | `SLOT_POLL_RETRY_AFTER_SECONDS` | `Retry-After` value for `202`/`ROUND_IN_PROGRESS` polling | `2` |
 | `SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE` | Per-verified-player `POST /rounds` fixed-window limit (process-local per replica; stale windows pruned and tracked-player map bounded to 10,000 per process, oldest evicted at cap) | `120` |
-| `SLOT_WALLET_ENABLED` | Enables outbound casino wallet composition; default disabled returns fail-closed `UnconfiguredWalletPort` and requires no secrets. Enabling fails startup fast until Slice 3 recovery exists | `false` |
+| `SLOT_SWEEPER_ENABLED` | Enables the multi-replica leased reconciliation sweeper and scheduling; must equal `SLOT_WALLET_ENABLED` (symmetric fail-fast guard in all profiles). Default disabled | `false` |
+| `SLOT_SWEEPER_POLL_INTERVAL` | Sweeper poll fixed delay | `30s` |
+| `SLOT_SWEEPER_LEASE_DURATION` | Per-claim lease (`locked_until`) written before any HTTP call. When both wallet and sweeper are enabled, startup requires this to be at least the configured wallet lookup/payout retry budget: `max-attempts × (connect-timeout + max(payout-read-timeout, lookup-read-timeout)) + (max-attempts − 1) × retry-max-backoff` (default budget 34s) | `5m` |
+| `SLOT_SWEEPER_WAGER_CONFIRMATION_WINDOW` | Stale-`INITIATED` revocation confirmation wait after lookup `404` before a confirmation `404` may mark synthetic `FAILED` | `60s` |
+| `SLOT_SWEEPER_BATCH_SIZE` | Bounded claim batch per sweep arm (`1..100`) | `20` |
+| `SLOT_SWEEPER_CONCURRENCY` | Bounded sweeper worker concurrency (`1..16`) | `4` |
+| `SLOT_WALLET_ENABLED` | Enables outbound casino wallet composition; default disabled returns fail-closed `UnconfiguredWalletPort` and requires no secrets. Must equal `SLOT_SWEEPER_ENABLED` (symmetric fail-fast guard in all profiles); production activation requires validated deployment configuration and release approval | `false` |
 | `SLOT_WALLET_BASE_URL` | Casino internal wallet base URL; HTTPS required, except plain HTTP loopback in non-prod `dev`/`test` profiles; userinfo/query/fragment rejected and redirects never followed | `http://localhost:8080` |
 | `SLOT_WALLET_ISSUER` | Service JWT `iss`/`sub` (exact `slot-engine`) | `slot-engine` |
 | `SLOT_WALLET_AUDIENCE` | Service JWT `aud` (exact `casino-wallet-internal`) | `casino-wallet-internal` |
@@ -146,7 +152,36 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 | `SLOT_WALLET_PAYOUT_READ_TIMEOUT` | `wallet-payout` read timeout | `6s` |
 | `SLOT_WALLET_LOOKUP_READ_TIMEOUT` | `wallet-lookup` read timeout | `6s` |
 
-**Wallet activation/rollback note:** `slot.wallet.enabled` defaults to `false`; disabled (or rolled back) mode returns fail-closed `UnconfiguredWalletPort` and requires no secrets. Until Slice 3 ships recovery, `enabled=true` fails startup fast; unresolved rows persist and stay blocked by the active-round allowlist index until recovery/re-enable (rollback does not immediately unblock in-flight spins).
+**Wallet/sweeper activation and rollback runbook note:** `slot.wallet.enabled` and
+`slot.sweeper.enabled` both default to `false`. Startup fails fast in all profiles when the two
+flags differ (`wallet=true, sweeper=false` or `sweeper=true, wallet=false`); enabling both is
+deployment configuration that requires validated production config and release approval. Disabled
+(or rolled back) mode returns fail-closed `UnconfiguredWalletPort` and requires no secrets; the
+scheduler is not registered and `@EnableScheduling` is not activated. Rollback via the flags does
+**not** immediately unblock in-flight spins: unresolved `INITIATED`/`WAGER_UNKNOWN`/`PAYOUT_PENDING`
+rows persist and continue holding the active-round guard until the service is recovered/re-enabled
+and the sweeper reconciles them (or they reach the 20h halt).
+
+**Sweeper runbook notes:** the sweeper reads due `WAGER_UNKNOWN`/`PAYOUT_PENDING` rows and stale
+`INITIATED` rows (`FOR UPDATE SKIP LOCKED`, deterministic due-time/id order, fresh DB
+`gen_random_uuid()` `lease_token` committed before any HTTP call; `lease_owner` is diagnostics
+only). It reconciles wagers read-only via `wallet-lookup` (never re-POSTs `WAGER`), retries
+`PAYOUT` with the same deterministic `payout:{roundId}` key, and finishes every transition through
+the shared `round.saga` status+lease-token guarded methods (zero rows re-read, never overwrite).
+`slot.sweeper.lease-duration` must cover the configured wallet lookup/payout worst-case retry
+budget whenever both features are enabled (fail-fast at startup; default 5m lease vs default 34s
+budget).
+A stale-`INITIATED` `404 LEDGER_ENTRY_NOT_FOUND` first moves to `WAGER_UNKNOWN` with
+`next_retry_at = now + wagerConfirmationWindow`; only a confirmation `404` at/after that due marks
+synthetic `FAILED` (`WAGER_NOT_COMMITTED`/503). `Unavailable` (`401`/`403`/`404 PLAYER_NOT_FOUND`)
+stays unresolved as `WAGER_UNKNOWN` with an ERROR log and no RNG/FAILED/re-POST. Backoff follows the
+shared `round.saga` schedule `30s → 1m → 2m → 5m → 15m` cap (`attempt_count` supplied by guarded
+finishes); unresolved age is measured from `created_at` through the injected `Clock` (`> 1h` WARN +
+`slot.sweeper.stuck_over_1h` metric, retries continue; `>= 20h` halts to
+`RECONCILIATION_REQUIRED` + `slot.sweeper.reconciliation_required` metric + ERROR log, checked
+before HTTP). The positive-allowlist active-round index excludes `RECONCILIATION_REQUIRED`, so the
+player can start a new spin immediately with a new key. Sweeper metrics carry only bounded exact
+outcome labels (`slot.sweeper.outcomes`), never player/round tags or PII.
 
 ## Architecture at a Glance
 
@@ -156,9 +191,9 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 | --- | --- |
 | `math` | `RngPort`, production `SecureRandomRngAdapter`; `math.kernel` pure exact-integer evaluator & immutable records; `math.config` strict loaders, canonical `mathHash`, fail-fast validator gates 1–8, catalogs and verification report I/O |
 | `auth` | Stateless RS256 player JWT verification (`PlayerJwtVerifier`), strict JWKS parser (`JwksDocument`), conditional ETag/max-age in-memory `JwksCache` with bounded unknown-`kid` refresh, `HttpJwksFetcher`, and `PlayerJwtAuthenticationFilter` (`ROLE_PLAYER`, 401/503 fail-closed) |
-| `round` | `RoundService` (config, create/replay/read, lookup-before-conflict decision table, synchronous saga), strict `SpinRequestParser`, canonical request hash, per-player `PlayerRateLimiter`, response mapping/`StepJsonCodec`; `round.persistence` exclusive `game_rounds` owner (`RoundPersistence` guarded SQL + `GameRoundEntity`/`GameRoundRepository`) |
+| `round` | `RoundService` (config, create/replay/read, lookup-before-conflict decision table, synchronous saga), strict `SpinRequestParser`, canonical request hash, per-player `PlayerRateLimiter`, response mapping/`StepJsonCodec`; `round.persistence` exclusive `game_rounds` owner (`RoundPersistence` guarded SQL + `ClaimedRound` + `GameRoundEntity`/`GameRoundRepository`); `round.saga` shared guarded transitions/single-commit RNG/backoff schedule; `round.sweeper` leased multi-replica reconciliation (`RoundSweeper`, `SweeperProperties`/`SweeperSettings`) |
 | `walletclient` | `WalletPort` typed outcomes (`wager`/`payout`/`lookupWager`) carrying a pre-attempt `WagerAttemptGuard` lease fence (must be called before every WAGER send/retry; denial returns `WagerOutcome.LeaseLost` with no send), fail-closed `UnconfiguredWalletPort` fallback, and the per-service RS256 Service-JWT `CasinoWalletClient` with separate `wallet-wager`/`wallet-payout`/`wallet-lookup` Resilience4j policies, bounded streaming response parsing, sticky ambiguity, and bounded metrics (composition in `config.WalletConfig`/`WalletProperties`, activation guarded until Slice 3) |
-| `config` | `Clock` bean (UTC), security/JWK/round/rate-limit properties and beans, OpenAPI 3.1 config, Flyway runner, math/observability beans |
+| `config` | `Clock` bean (UTC), security/JWK/round/rate-limit/sweeper properties and beans, symmetric wallet/sweeper activation guard, conditional `@EnableScheduling` sweeper wiring, OpenAPI 3.1 config, Flyway runner, math/observability beans |
 | `shared` | `CorrelationIdFilter` (strict `X-Correlation-Id`, silent UUID fallback, MDC + echo), `SensitiveHeaderObservationFilter`, `ApiErrorCode`/`ApiException` RFC 7807 model, bounded `SlotMetrics`, `TracePropagation` |
 | `web` | Public REQ-SL-001 `SlotApiController` routes, `web.error.ApiExceptionHandler` (`application/problem+json`, retry/rate-limit headers, non-leaking catch-all `503 SERVICE_UNAVAILABLE` for unexpected server/DB failures), dev-only `/v1/slots/info` probe; actuator health/metrics |
 
@@ -177,8 +212,12 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 6. **Round/auth/walletclient layering:** `round` must not call HTTP clients directly (wallet calls
    go through `WalletPort`, and no DB transaction spans a remote call); `auth` stays independent of
    `round`/`walletclient`/JPA; `walletclient` stays independent of `round`/`auth`/`web`/JPA.
-7. **Non-vacuous rules:** every rule scope is asserted non-empty and each Clock/randomness/filter
-   and web/round layering rule has a negative fixture proving it fails on a real violation.
+7. **Sweeper isolation and single write path:** `round.sweeper` must not depend on `web`, `auth`,
+   JPA, JDBC, transaction APIs, or direct HTTP clients, and `RoundSweeper` must depend on
+   `round.saga` so every settlement/backoff/failure/halt uses the shared guarded write path.
+8. **Non-vacuous rules:** every rule scope is asserted non-empty and each Clock/randomness/filter,
+   web/round/saga/sweeper layering rule has a negative fixture proving it fails on a real
+   violation.
 
 ## Profiles, Endpoints & Configuration
 
@@ -212,7 +251,8 @@ bound.
 - `src/main/resources/application.yml` — base config (`ddl-auto: validate`, `open-in-view: false`,
   ECS structured JSON logging, OpenTelemetry tracing, graceful shutdown, health-only actuator,
   `slot.auth` issuer/audience/JWKS/cache bounds, `slot.rounds` lease/grace/retry timings,
-  `slot.rate-limit.post-rounds-per-minute`, and `slot.wallet` outbound wallet settings).
+  `slot.rate-limit.post-rounds-per-minute`, `slot.sweeper` leased reconciliation bounds, and
+  `slot.wallet` outbound wallet settings).
 - `src/main/resources/application-dev.yml` — enables Swagger UI, `/v3/api-docs` (OpenAPI 3.1),
   Prometheus, health details, console trace/span logging, and local DB role credentials.
 - `src/main/resources/db/migration/V1__create_game_rounds.sql` — Flyway baseline for `game_rounds`
@@ -257,6 +297,12 @@ This runs:
      ownership-scoped round reads/204 latest, 401 auth failures and bounded unknown-`kid` refresh,
      120/min rate limit with headers, Cache-Control/correlation/no-PII logs/bounded metrics,
      persistence guards/entity mapping, and latch-synchronized concurrency scenarios.
+   - `SlotSweeperIntegrationTest` — Testcontainers PostgreSQL sweeper coverage: leased two-arm
+     claims (`FOR UPDATE SKIP LOCKED`, deterministic order, per-arm batch, fresh tokens committed
+     before HTTP), CONC-RND-4..8, crash before/after `WAGER`, stale-`INITIATED` confirmation
+     window, T-4 `Unavailable` interim posture, read-only lookup mismatch/not-found (no RNG),
+     same-key `PAYOUT` retry/non-retryable halt, backoff schedule, 1h WARN / 20h halt Clock
+     boundaries, same-replica re-claim fencing, and synthetic `FAILED` replay.
    - `AuthJwksOutageIntegrationTest` — fail-closed `503 SERVICE_UNAVAILABLE` on unreachable JWKS
      with zero DB/wallet side effects; missing/malformed tokens still `401`; correlation fallback.
    - `ServerErrorIntegrationTest` — unhandled persistence/datasource `RuntimeException` returns
