@@ -37,7 +37,10 @@ public final class RoundSaga {
   /**
    * Evaluates the round in memory and commits the RNG outcome in one guarded update from either
    * {@code INITIATED} (sync path) or {@code WAGER_UNKNOWN} (sweeper path), fenced on the expected
-   * status and lease token.
+   * status and lease token. Per ADR-SL-05 the kernel evaluation precedes the lock-free guarded
+   * commit: a zero-row update (stale fence or already-resolved row) discards the unpersisted
+   * evaluation, returns {@code applied=false} and {@code totalWinMinorUnits=0L}, and never persists
+   * steps/win or triggers a payout, so only the winning commit resolves the round (AC-RND-14).
    */
   public RngCommit settleConfirmedWager(
       RoundFence fence,
