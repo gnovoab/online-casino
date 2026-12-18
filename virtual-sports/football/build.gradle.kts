@@ -75,6 +75,11 @@ subprojects {
         add("implementation", "org.springframework.boot:spring-boot-starter-kafka")
         add("implementation", catalog.springdoc.openapi.starter.webmvc.ui)
         add("implementation", catalog.jspecify)
+        if (name == "sportsbook") {
+            add("implementation", catalog.resilience4j.circuitbreaker)
+            add("implementation", catalog.resilience4j.retry)
+            add("implementation", catalog.resilience4j.bulkhead)
+        }
 
         add("runtimeOnly", "org.postgresql:postgresql")
 
@@ -133,12 +138,8 @@ subprojects {
     }
 
     val gatedPackageIncludes =
-        if (name == "engine") {
-            // Engine root bootstrap class plus every Engine production package/subpackage.
-            listOf("$basePackage", "$basePackage.*")
-        } else {
-            listOf("$basePackage.config")
-        }
+        // Both modules gate their root bootstrap class plus every production package/subpackage.
+        listOf("$basePackage", "$basePackage.*")
 
     val verifyJacocoScope = tasks.register("verifyJacocoScope") {
         group = "verification"
@@ -207,8 +208,7 @@ subprojects {
             check(zeroLinePackages.isEmpty()) {
                 "JaCoCo report measures no lines for gated packages $zeroLinePackages; coverage would be vacuous"
             }
-            val ungatedPackages =
-                modulePackages.filter { it != basePackage && it !in matchedPackageLines.keys }
+            val ungatedPackages = modulePackages.filter { it !in matchedPackageLines.keys }
             check(ungatedPackages.isEmpty()) {
                 "JaCoCo report contains production packages outside gated includes: $ungatedPackages"
             }
@@ -241,9 +241,8 @@ subprojects {
 
     extensions.configure<PitestPluginExtension> {
         junit5PluginVersion.set("1.2.1")
-        // Engine mutates every production package; Sportsbook business packages are intended
-        // to arrive with the #129 feature slices, so only Sportsbook keeps
-        // failWhenNoMutations=false as an explicit temporary gate-wiring allowance.
+        // Engine mutates every production package; Sportsbook Slice 1 targets contain real
+        // code and both modules enforce non-vacuous mutation gates.
         val pitestTargets =
             if (name == "engine") {
                 listOf("$basePackage.*")
@@ -266,7 +265,7 @@ subprojects {
         targetClasses.set(pitestTargets)
         excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
         mutationThreshold.set(80)
-        failWhenNoMutations.set(name == "engine")
+        failWhenNoMutations.set(true)
         outputFormats.set(listOf("HTML", "XML"))
     }
 

@@ -1,6 +1,6 @@
 # POST /v1/bets
 
-- **Status:** Planned
+- **Status:** Implemented (Slice 1)
 - **OpenAPI:** `../../openapi-sportsbook-player.yaml`
 - **Architecture:** `../../architecture.md` (§6.4–§6.6, §7.1, ADR-FB-07/09)
 - **Auth:** casino player RS256 JWT (`aud=casino-api`, verified locally via cached JWKS; `sub` = playerId)

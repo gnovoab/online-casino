@@ -1,12 +1,17 @@
-# Virtual Sports Football — Engine + Sportsbook (Slice 1 Walking Skeletons)
+# Virtual Sports Football — Engine + Sportsbook (Slice 1)
 
 Play-money (`PLAY` credits) virtual soccer Feed Engine and `online-casino` Sportsbook
-skeletons per [`architecture.md`](architecture.md) (`WI-FB-004`, `ai-task-board#128`).
+implemented per [`architecture.md`](architecture.md) (`WI-FB-005`, `ai-task-board#129`).
 **Stack:** Java 21 (`--release 21`) / Spring Boot 4.2.0 / Gradle 9.9.3 wrapper (`./gradlew`) /
 PostgreSQL 16 + Flyway / Kafka + Testcontainers (PostgreSQL + Kafka).
 
-This repository slice is **scaffold only**: no feed/simulation, settlement, or bet-placement
-business logic is implemented yet. Startup `./gradlew check` and `./gradlew pitest` are green.
+Slice 1 implements the single-league 90-minute engine (lease-fenced scheduler, deterministic
+`Clock`/`RngPort` simulation and pre-match odds, PostgreSQL Transactional Outbox + ordered Kafka
+relay, read-only Snapshot REST API), the Sportsbook Kafka consumer with per-`seriesId` quarantine /
+ordered buffer / DLQ relay / ops replay worker, two-phase single-bet placement with TOCTOU finalize
+barrier, `WAGER_UNKNOWN` read-only-lookup sweeper, rate-paced `settlement_outbox` dispatcher
+(ADR-006 payouts + ADR-007 refunds), player JWT/JWKS auth, and the Player API. Slice 2/3 features
+(live odds, `MATCH_STATUS`, backoffice control plane, cashout) remain deliberately deferred.
 
 ## Structure
 
@@ -124,16 +129,19 @@ Configuration. `bootRun` activates `dev` by default.
    production package and subpackage (`engine` root plus `engine.*`, including `config`,
    `infrastructure.outbox`, `league`, `match`, `odds`, `outbox`, `shared`, `simulation`,
    `snapshot`) and `verifyJacocoScope` rejects ungated production packages or zero-line packages;
-   Sportsbook gates `sportsbook.config.*`. Feature slices widen the gated package list.
+   Sportsbook gates its root `sportsbook` bootstrap class plus all production subpackages via
+   `sportsbook` and `sportsbook.*` (including `auth.jwks`, `bet.placement`,
+   `bet.reconciliation`, `feed.consumer`, `feed.validation`, `quarantine.dlq`,
+   `quarantine.replay`, `readmodel.snapshot`, `settlement.worker`, `walletclient.http` and
+   `walletclient.resilience`) and rejects any measured Sportsbook production package (root or
+   subpackage) that is unmatched or has zero measured lines.
 
-Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%, reports under
-`build/reports/pitest/`). **Skeleton note:** Engine `simulation.*` is non-vacuous and keeps
-`failWhenNoMutations=true`; Sportsbook business target packages are intentionally empty until
-`#129`, so only Sportsbook keeps `failWhenNoMutations=false` and must flip it in the first
-feature slice that adds code to those packages. ArchUnit rules whose target packages do not
-exist yet (controllers, snapshot, feed, quarantine, transactional classes) use
-`allowEmptyShould(true)` with a `#129` note and violation-fixture proof and must drop that once
-real classes exist.
+Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%,
+`failWhenNoMutations=true` for both modules, reports under `build/reports/pitest/`).
+ArchUnit temporary `allowEmptyShould` allowances were removed as real Slice 1 classes/tests landed
+(`archRule.failOnEmptyShould=true`). The Engine scheduler/relay default disabled for safe bare
+scaffold/test contexts; enable with `ENGINE_SCHEDULER_ENABLED=true` and
+`ENGINE_RELAY_ENABLED=true` in a running feed deployment.
 
 AsyncAPI schema compatibility (`BACKWARD_TRANSITIVE`) runs in
 `football-ci.yml` via `scripts/check-asyncapi-compat.sh`, which validates `asyncapi.yaml` and
@@ -141,11 +149,12 @@ diffs the PR against its base ref.
 
 ## Handoff / Deliberate Out-of-Scope
 
-- No Slice 1 business logic (simulation, odds pricing, outbox relay, Kafka consumer, placement,
-  settlement dispatcher, quarantine replay worker) — owned by `#129`.
-- No frontend workspace in this scaffold unless its slice work item lands it.
-- No backoffice/replay/control HTTP endpoints (`A4`); ops replay is the runbook procedure.
-- Refund endpoint/wallet implementation dependencies remain `casino` ADR-006/ADR-007 work.
+- Slice 2/3 features remain deferred: live in-play odds, `MATCH_STATUS`/`MATCH_NOTIFICATIONS`,
+  backoffice control plane, skew guard, scale-up, cashout/early payout, and all backoffice/replay
+  HTTP endpoints (`A4`; ops replay remains the documented runbook procedure).
+- Refund paths are implemented against the accepted ADR-007 contract (`POST /refunds`,
+  `reason ∈ {VOID, REJECTED_WAGER}`, `refund:{betId}`); live end-to-end refund integration depends
+  on the `casino` ADR-007 wallet implementation (`#139`) and must be exercised once merged.
 - Contracts are read-only inputs: [`api-contracts.md`](api-contracts.md),
   [`asyncapi.yaml`](asyncapi.yaml), [`openapi-engine-snapshot.yaml`](openapi-engine-snapshot.yaml),
   [`openapi-sportsbook-player.yaml`](openapi-sportsbook-player.yaml), plus

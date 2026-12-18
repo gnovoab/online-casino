@@ -74,13 +74,34 @@ not create fixtures or publish events; enable both in a running feed deployment
 | `football.auth.issuer` | `${CASINO_JWT_ISSUER:https://casino.gnovoab.com}` | Required player JWT `iss` |
 | `football.auth.audience` | `casino-api` | Required player JWT single-string `aud` |
 | `football.wallet.base-url` | `${CASINO_INTERNAL_BASE_URL:http://localhost:8080}` | `casino` internal ADR-006/ADR-007 base URL |
+| `football.security.allow-insecure-http` | `false` | Opt-in for plain `http://` outbound wallet/JWKS/snapshot URLs outside `dev` (which allows local http); redirects are never followed |
 | `football.wallet.game-id` / `allowed-game-ids` | `virtual-football` / `virtual-football` | Literal `gameId` sent on every wallet call |
 | `football.wallet.rate-limits.{wager,payout,refund,lookup}-per-minute` | `480` each (`FOOTBALL_WALLET_*_RATE_PER_MINUTE`) | Paced peak = 80% of `casino`'s `600 req/min` per-operation budget (`OQ-FB-10` mirror; keep aligned in deployment) |
+| `football.wallet.timeouts.{connect,wager-read,async-read}` | `1s` / `3s` / `6s` | Outbound wallet HTTP timeouts |
+| `football.wallet.retry.{max-attempts,base-backoff,max-backoff}` | `4` / `200ms` / `2s` | Bounded retries (3 retries / 4 total attempts) with same deterministic key; jittered exponential backoff, `max-backoff` also bounds honored `Retry-After` |
+| `football.wallet.concurrency.max-concurrent-calls` | `4` (`FOOTBALL_WALLET_MAX_CONCURRENT_CALLS`) | Separate Resilience4j bulkhead cap per wallet operation (wager/payout/refund/lookup) |
+| `football.wallet.in-flight-grace` | `60s` (`FOOTBALL_WALLET_IN_FLIGHT_GRACE`) | Placement lease/in-flight grace; startup-validated strictly greater than worst-case WAGER retry envelope + casino `5s` lock timeout |
+| `football.wallet.finalize-window` | `10m` (`FOOTBALL_BET_FINALIZE_WINDOW`) | Finalize deadline for confirmed late debits |
+| `football.wallet.service-jwt.{issuer,subject,audience,kid,private-key,ttl}` | `virtual-football` / `virtual-football` / `casino-wallet-internal` / `virtual-football-2026-01` / `${FOOTBALL_SERVICE_JWT_PRIVATE_KEY:}` / `60s` | Per-service RS256 Service JWT for ADR-006/ADR-007 wallet calls; missing/invalid private key fails startup outside `dev` |
+| `football.auth.clock-skew` | `0s` | Strict player JWT `exp`/`nbf` clock skew (fail-closed) |
+| `football.auth.{connect-timeout,read-timeout,jwks-max-age,unknown-kid-refresh-interval}` | `1s` / `2s` / `300s` / `30s` | JWKS fetch/cache and bounded unknown-`kid` refresh knobs |
+| `football.feed.consumer-auto-startup` | `true` (`football.feed.consumer-auto-startup`) | Kafka listener auto-startup toggle |
+| `football.workers.enabled` / `football.workers.scheduling-enabled` | `true` / `true` | Worker scheduling master switches; tests disable scheduling for deterministic manual ticks |
+| `football.settlement.{batch-size,worker-concurrency,lease-ttl,poll-interval-ms}` | `20` / `4` / `60s` / `1000` | Settlement dispatcher claims/leases |
+| `football.settlement.{retry-base-backoff,retry-max-backoff,warn-after,halt-before}` | `5s` / `900s` / `1h` / `20h` | Retry backoff and inherited 1h WARN / <20h halt bounds |
+| `football.settlement.reconcile-backoff` / `reconcile-lease-ttl` / `reconcile-batch-size` | `30s,1m,2m,5m,15m` / `60s` / `20` | `WAGER_UNKNOWN`/stale-`PENDING_WAGER` sweeper controls |
+| `football.feed.{topic,dlq-topic}` | `vs.soccer.match-events.v1` / `vs.soccer.sportsbook.dlq.v1` | Feed/DLQ topic names |
+| `football.feed.{dlq-relay-batch-size,dlq-relay-poll-interval-ms,replay-poll-interval-ms,replay-batch-size,replay-lease-ttl}` | `50` / `1000` / `2000` / `10` / `60s` | DLQ alert relay and ops replay worker tuning |
+| `football.feed.{snapshot-base-url,snapshot-enabled,snapshot-bearer-token}` | `http://localhost:8081` / `false` / empty | Optional Engine Snapshot bootstrap/gap-recovery client |
+| `football.rate-limits.{placement,reads}-per-minute` | `30` / `120` | Per-player placement/read rate limits with `RateLimit-*`/`Retry-After` |
 
 ## Ops and OQ-FB-01 Numeric Defaults
 
-Slice 1 uses retained history (no automatic purge job) and `30s`/`60s`-style cadence values are
-deferred to Slice 2 (`OQ-FB-01`); the scaffold fixes `lock_timeout=5000ms`, Snapshot reader
-`120 req/min`, wallet pacing `<= 480 req/min` per operation, topic partitions `6/3/6`, and
-retention `7d`. Quarantine replay ops SLA remains `< 20h` with a documented runbook procedure
-([`runbooks/quarantine-replay.md`](runbooks/quarantine-replay.md)) and no Slice 1 replay HTTP API.
+Slice 1 uses retained history (no automatic purge job); concrete live cadence/grace numbers for
+Slice 2 remain deferred (`OQ-FB-01`, `OD-2`). The Slice 1 defaults fix `lock_timeout=5000ms`,
+Snapshot reader `120 req/min`, wallet pacing `<= 480 req/min` per operation, topic partitions
+`6/3/6`, and retention `7d`. Quarantine replay ops SLA remains `< 20h` with a documented runbook
+procedure ([`runbooks/quarantine-replay.md`](runbooks/quarantine-replay.md)) and no Slice 1 replay
+HTTP API. The ops runbook SQL preconditions are unchanged (`replay_state='REQUESTED'`); the
+in-process replay worker claims requested rows with a fenced lease and clears quarantine only when
+no unreplayed buffered rows remain.
