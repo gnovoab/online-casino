@@ -25,7 +25,6 @@ allprojects {
 }
 
 subprojects {
-    val moduleName = name
     val basePackage =
         when (name) {
             "engine" -> "com.gnovoab.virtualsports.football.engine"
@@ -139,16 +138,8 @@ subprojects {
     }
 
     val gatedPackageIncludes =
-        if (name == "engine") {
-            // Engine root bootstrap class plus every Engine production package/subpackage.
-            listOf("$basePackage", "$basePackage.*")
-        } else {
-            // Wildcard covers every Sportsbook production subpackage (including high-risk
-            // subpackages such as bet.placement, bet.reconciliation, settlement.worker,
-            // walletclient.http, walletclient.resilience, auth.jwks, feed.consumer/validation,
-            // quarantine.dlq/replay and readmodel.snapshot).
-            listOf("$basePackage", "$basePackage.*")
-        }
+        // Both modules gate their root bootstrap class plus every production package/subpackage.
+        listOf("$basePackage", "$basePackage.*")
 
     val verifyJacocoScope = tasks.register("verifyJacocoScope") {
         group = "verification"
