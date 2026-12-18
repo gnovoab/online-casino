@@ -157,8 +157,10 @@ diffs the PR against its base ref.
   the merged `casino` ADR-007 wallet implementation (`#139`, PR #74) is exercised through the
   opt-in `:sportsbook:liveAdr007Test` task: build `casino/backend` (`./gradlew bootJar` from
   `casino/backend`) and run `./gradlew :sportsbook:liveAdr007Test` from `virtual-sports/football`
-  (requires Docker). The task starts both PostgreSQL containers and a live `casino` backend process,
-  then verifies `REQ-FB-019` (TOCTOU barrier → `REFUND`/`REJECTED_WAGER`), `REQ-FB-020`
+  (requires Docker). Override the default jar discovery with `CASINO_LIVE_JAR=/path/to/boot.jar`
+  or `-Dcasino.live.jar=/path/to/boot.jar`. The task starts both PostgreSQL containers and a live
+  `casino` backend process, then verifies `REQ-FB-019` (TOCTOU barrier →
+  `REFUND`/`REJECTED_WAGER`), `REQ-FB-020`
   (`WAGER_UNKNOWN` read-only lookup → late-debit refund and 404 → `FAILED`), the `VOID` branch of
   `REQ-FB-021`, and `REQ-FB-022` dispatcher `/payouts` vs `/refunds` routing against the live
   ledger. It is tagged `live` and excluded from the standard `test`/`check` task.

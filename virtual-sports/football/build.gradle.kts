@@ -145,6 +145,9 @@ subprojects {
             testClassesDirs = standardTest.get().testClassesDirs
             classpath = standardTest.get().classpath
             useJUnitPlatform { includeTags("live") }
+            // The live task starts an external casino bootJar and discovers it outside Gradle
+            // inputs; always execute so UP-TO-DATE cannot hide a changed casino jar/runtime.
+            outputs.upToDateWhen { false }
             val liveJar = providers.systemProperty("casino.live.jar").orNull
             if (liveJar != null) {
                 systemProperty("casino.live.jar", liveJar)

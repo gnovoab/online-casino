@@ -44,12 +44,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
@@ -392,6 +393,18 @@ class LiveAdr007RefundIntegrationTest {
         walletRefundPort.refund(
             playerId, betId, new BigDecimal("2.50"), RefundReason.REJECTED_WAGER, context);
     assertThat(replay).isInstanceOf(WalletCreditOutcome.Succeeded.class);
+    WalletCreditOutcome.Succeeded replayReceipt = (WalletCreditOutcome.Succeeded) replay;
+    assertThat(replayReceipt.transactionId()).isEqualTo(refund.transactionId());
+    assertThat(replayReceipt.balanceAfter()).isEqualByComparingTo(refund.balanceAfter());
+    assertThat(balance(playerId)).isEqualByComparingTo("100.00");
+    assertThat(ledger(playerId)).hasSize(2);
+
+    // Reusing the active refund key with a conflicting payload is rejected, never double-credited.
+    WalletCreditOutcome conflict =
+        walletRefundPort.refund(
+            playerId, betId, new BigDecimal("2.50"), RefundReason.VOID, context);
+    assertThat(conflict)
+        .isEqualTo(new WalletCreditOutcome.Rejected(409, "IDEMPOTENCY_KEY_CONFLICT"));
     assertThat(balance(playerId)).isEqualByComparingTo("100.00");
     assertThat(ledger(playerId)).hasSize(2);
   }
@@ -616,15 +629,23 @@ class LiveAdr007RefundIntegrationTest {
     Path libs = repoRoot().resolve("casino/backend/build/libs");
     if (Files.isDirectory(libs)) {
       try (Stream<Path> files = Files.list(libs)) {
-        Optional<Path> jar =
-            files
-                .filter(Files::isRegularFile)
-                .filter(path -> path.getFileName().toString().endsWith(".jar"))
-                .filter(path -> !path.getFileName().toString().contains("sources"))
-                .filter(path -> !path.getFileName().toString().contains("javadoc"))
-                .findFirst();
-        if (jar.isPresent()) {
-          return jar.get();
+        List<Path> candidates =
+            new ArrayList<>(
+                files
+                    .filter(Files::isRegularFile)
+                    .filter(path -> {
+                      String name = path.getFileName().toString();
+                      return name.endsWith(".jar")
+                          && !name.endsWith("-plain.jar")
+                          && !name.contains("-sources")
+                          && !name.contains("-javadoc");
+                    })
+                    .toList());
+        if (!candidates.isEmpty()) {
+          candidates.sort(
+              Comparator.comparingLong((Path path) -> path.toFile().lastModified())
+                  .thenComparing(path -> path.getFileName().toString()));
+          return candidates.get(candidates.size() - 1);
         }
       } catch (IOException ex) {
         throw new IllegalStateException("Cannot inspect " + libs, ex);
@@ -646,6 +667,7 @@ class LiveAdr007RefundIntegrationTest {
   }
 
   private record CasinoLedgerRow(
+      UUID transactionId,
       String type,
       BigDecimal amount,
       BigDecimal balanceAfter,
@@ -660,6 +682,7 @@ class LiveAdr007RefundIntegrationTest {
     private final Process process;
     private final String baseUrl;
     private final Path logFile;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
     private LiveCasino(
         PostgreSQLContainer<?> database,
@@ -698,7 +721,8 @@ class LiveAdr007RefundIntegrationTest {
                       "internal-services",
                       Map.of("clients", Map.of("virtual-football", clientConfig)))));
       String springJson = JSON.writeValueAsString(appConfig);
-      Path logFile;
+      Path logFile = null;
+      LiveCasino live = null;
       try {
         logFile = Files.createTempFile("casino-live-adr007-", ".log");
         Path jar = resolveCasinoJar();
@@ -719,17 +743,37 @@ class LiveAdr007RefundIntegrationTest {
         builder.redirectErrorStream(true);
         builder.redirectOutput(logFile.toFile());
         Process process = builder.start();
-        LiveCasino live = new LiveCasino(database, serviceKey, process, baseUrl, logFile);
+        live = new LiveCasino(database, serviceKey, process, baseUrl, logFile);
         Runtime.getRuntime()
             .addShutdownHook(new Thread(live::close, "casino-live-adr007-shutdown"));
         live.awaitReady();
         return live;
       } catch (IOException ex) {
-        database.stop();
+        cleanupFailedStart(live, database, logFile);
         throw new IllegalStateException("Unable to start live casino backend", ex);
       } catch (RuntimeException ex) {
-        database.stop();
+        cleanupFailedStart(live, database, logFile);
         throw ex;
+      }
+    }
+
+    private static void cleanupFailedStart(
+        LiveCasino live, PostgreSQLContainer<?> database, Path logFile) {
+      if (live != null) {
+        live.close();
+      } else {
+        try {
+          database.stop();
+        } catch (RuntimeException ignored) {
+          // best-effort container cleanup
+        }
+      }
+      if (logFile != null) {
+        try {
+          Files.deleteIfExists(logFile);
+        } catch (IOException ignored) {
+          // best-effort log cleanup
+        }
       }
     }
 
@@ -848,8 +892,8 @@ class LiveAdr007RefundIntegrationTest {
       try (Connection connection = open();
           PreparedStatement ps =
               connection.prepareStatement(
-                  "SELECT le.type, le.amount, le.balance_after, le.refund_reason, le.game_id,"
-                      + " le.external_reference_id, le.idempotency_key"
+                  "SELECT le.id, le.type, le.amount, le.balance_after, le.refund_reason,"
+                      + " le.game_id, le.external_reference_id, le.idempotency_key"
                       + " FROM ledger_entries le JOIN wallets w ON w.id = le.wallet_id"
                       + " WHERE w.player_id = ? ORDER BY le.created_at ASC, le.id ASC")) {
         ps.setObject(1, playerId);
@@ -857,6 +901,7 @@ class LiveAdr007RefundIntegrationTest {
           while (rs.next()) {
             rows.add(
                 new CasinoLedgerRow(
+                    rs.getObject("id", UUID.class),
                     rs.getString("type"),
                     rs.getBigDecimal("amount"),
                     rs.getBigDecimal("balance_after"),
@@ -879,6 +924,9 @@ class LiveAdr007RefundIntegrationTest {
 
     @Override
     public void close() {
+      if (!closed.compareAndSet(false, true)) {
+        return;
+      }
       try {
         process.destroy();
         if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
