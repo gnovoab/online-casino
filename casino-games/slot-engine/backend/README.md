@@ -129,6 +129,24 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 | `SLOT_INITIAL_WAGER_BACKOFF_SECONDS` | Initial retry/backoff due time for unresolved rounds | `30` |
 | `SLOT_POLL_RETRY_AFTER_SECONDS` | `Retry-After` value for `202`/`ROUND_IN_PROGRESS` polling | `2` |
 | `SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE` | Per-verified-player `POST /rounds` fixed-window limit (process-local per replica; stale windows pruned and tracked-player map bounded to 10,000 per process, oldest evicted at cap) | `120` |
+| `SLOT_WALLET_ENABLED` | Enables outbound casino wallet composition; default disabled returns fail-closed `UnconfiguredWalletPort` and requires no secrets. Enabling fails startup fast until Slice 3 recovery exists | `false` |
+| `SLOT_WALLET_BASE_URL` | Casino internal wallet base URL; HTTPS required, except plain HTTP loopback in non-prod `dev`/`test` profiles; userinfo/query/fragment rejected and redirects never followed | `http://localhost:8080` |
+| `SLOT_WALLET_ISSUER` | Service JWT `iss`/`sub` (exact `slot-engine`) | `slot-engine` |
+| `SLOT_WALLET_AUDIENCE` | Service JWT `aud` (exact `casino-wallet-internal`) | `casino-wallet-internal` |
+| `SLOT_WALLET_SIGNING_KEY_ID` | Service JWT header `kid` (`^[A-Za-z0-9_-]{1,128}$`) | `slot-engine-2026-01` |
+| `SLOT_WALLET_JWT_TTL_SECONDS` | Service JWT TTL, strictly `1..60` seconds | `60` |
+| `SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM` | PKCS#8 RSA `>=2048`/`e>=65537` private key PEM; validated at startup only when enabled, never logged or exposed through accessors | empty |
+| `SLOT_WALLET_SIGNING_PUBLIC_KEY_PEM` | Optional X.509 RSA public key PEM cross-checked against the private key | empty |
+| `SLOT_WALLET_MAX_ATTEMPTS` | Total attempts per wallet call, `1..5` (default 4 = 3 retries on transient failures only) | `4` |
+| `SLOT_WALLET_RETRY_BASE_BACKOFF` | Exponential retry backoff base | `200ms` |
+| `SLOT_WALLET_RETRY_MAX_BACKOFF` | Retry backoff cap and `Retry-After` clamp (`<=30s`) | `2s` |
+| `SLOT_WALLET_MAX_CONCURRENT_CALLS` | Per-instance Resilience4j bulkhead concurrency (`1..64`) | `4` |
+| `SLOT_WALLET_CONNECT_TIMEOUT` | Outbound wallet connect timeout | `1s` |
+| `SLOT_WALLET_WAGER_READ_TIMEOUT` | Synchronous `wallet-wager` read timeout | `3s` |
+| `SLOT_WALLET_PAYOUT_READ_TIMEOUT` | `wallet-payout` read timeout | `6s` |
+| `SLOT_WALLET_LOOKUP_READ_TIMEOUT` | `wallet-lookup` read timeout | `6s` |
+
+**Wallet activation/rollback note:** `slot.wallet.enabled` defaults to `false`; disabled (or rolled back) mode returns fail-closed `UnconfiguredWalletPort` and requires no secrets. Until Slice 3 ships recovery, `enabled=true` fails startup fast; unresolved rows persist and stay blocked by the active-round allowlist index until recovery/re-enable (rollback does not immediately unblock in-flight spins).
 
 ## Architecture at a Glance
 
@@ -139,7 +157,7 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 | `math` | `RngPort`, production `SecureRandomRngAdapter`; `math.kernel` pure exact-integer evaluator & immutable records; `math.config` strict loaders, canonical `mathHash`, fail-fast validator gates 1–8, catalogs and verification report I/O |
 | `auth` | Stateless RS256 player JWT verification (`PlayerJwtVerifier`), strict JWKS parser (`JwksDocument`), conditional ETag/max-age in-memory `JwksCache` with bounded unknown-`kid` refresh, `HttpJwksFetcher`, and `PlayerJwtAuthenticationFilter` (`ROLE_PLAYER`, 401/503 fail-closed) |
 | `round` | `RoundService` (config, create/replay/read, lookup-before-conflict decision table, synchronous saga), strict `SpinRequestParser`, canonical request hash, per-player `PlayerRateLimiter`, response mapping/`StepJsonCodec`; `round.persistence` exclusive `game_rounds` owner (`RoundPersistence` guarded SQL + `GameRoundEntity`/`GameRoundRepository`) |
-| `walletclient` | `WalletPort` typed outcomes (`wager`/`payout`) carrying a pre-attempt `WagerAttemptGuard` lease fence (must be called before every WAGER send/retry; denial returns `WagerOutcome.LeaseLost` with no send) and fail-closed Slice 1 `UnconfiguredWalletPort` placeholder; the real per-service Service-JWT HTTP client, resilience policies, and `lookupWager` land in WI-SE-009 (#114) |
+| `walletclient` | `WalletPort` typed outcomes (`wager`/`payout`/`lookupWager`) carrying a pre-attempt `WagerAttemptGuard` lease fence (must be called before every WAGER send/retry; denial returns `WagerOutcome.LeaseLost` with no send), fail-closed `UnconfiguredWalletPort` fallback, and the per-service RS256 Service-JWT `CasinoWalletClient` with separate `wallet-wager`/`wallet-payout`/`wallet-lookup` Resilience4j policies, bounded streaming response parsing, sticky ambiguity, and bounded metrics (composition in `config.WalletConfig`/`WalletProperties`, activation guarded until Slice 3) |
 | `config` | `Clock` bean (UTC), security/JWK/round/rate-limit properties and beans, OpenAPI 3.1 config, Flyway runner, math/observability beans |
 | `shared` | `CorrelationIdFilter` (strict `X-Correlation-Id`, silent UUID fallback, MDC + echo), `SensitiveHeaderObservationFilter`, `ApiErrorCode`/`ApiException` RFC 7807 model, bounded `SlotMetrics`, `TracePropagation` |
 | `web` | Public REQ-SL-001 `SlotApiController` routes, `web.error.ApiExceptionHandler` (`application/problem+json`, retry/rate-limit headers, non-leaking catch-all `503 SERVICE_UNAVAILABLE` for unexpected server/DB failures), dev-only `/v1/slots/info` probe; actuator health/metrics |
@@ -193,8 +211,8 @@ bound.
 
 - `src/main/resources/application.yml` — base config (`ddl-auto: validate`, `open-in-view: false`,
   ECS structured JSON logging, OpenTelemetry tracing, graceful shutdown, health-only actuator,
-  `slot.auth` issuer/audience/JWKS/cache bounds, `slot.rounds` lease/grace/retry timings, and
-  `slot.rate-limit.post-rounds-per-minute`).
+  `slot.auth` issuer/audience/JWKS/cache bounds, `slot.rounds` lease/grace/retry timings,
+  `slot.rate-limit.post-rounds-per-minute`, and `slot.wallet` outbound wallet settings).
 - `src/main/resources/application-dev.yml` — enables Swagger UI, `/v3/api-docs` (OpenAPI 3.1),
   Prometheus, health details, console trace/span logging, and local DB role credentials.
 - `src/main/resources/db/migration/V1__create_game_rounds.sql` — Flyway baseline for `game_rounds`
