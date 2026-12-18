@@ -10,9 +10,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.gnovoab.casino.slot.config.WalletProperties;
 import com.gnovoab.casino.slot.math.RngPort;
 import com.gnovoab.casino.slot.math.SecureRandomRngAdapter;
 import com.gnovoab.casino.slot.shared.SensitiveHeaderObservationFilter;
+import com.gnovoab.casino.slot.walletclient.UnconfiguredWalletPort;
+import com.gnovoab.casino.slot.walletclient.WalletPort;
 import io.micrometer.observation.ObservationFilter;
 import io.micrometer.observation.ObservationRegistry;
 import java.lang.reflect.Method;
@@ -195,6 +198,14 @@ class ObservabilityAndOpenApiTest {
         .allSatisfy(event ->
             assertThat(event.getFormattedMessage())
                 .doesNotContain("Using generated security password"));
+  }
+
+  @Test
+  @DisplayName("Default disabled wallet wiring returns fail-closed UnconfiguredWalletPort")
+  void defaultWalletConfigurationIsFailClosed() {
+    assertThat(applicationContext.getBean(WalletProperties.class).isEnabled()).isFalse();
+    assertThat(applicationContext.getBean(WalletPort.class))
+        .isInstanceOf(UnconfiguredWalletPort.class);
   }
 
   @Test

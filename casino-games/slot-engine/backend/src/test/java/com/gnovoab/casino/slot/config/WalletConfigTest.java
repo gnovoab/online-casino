@@ -1,0 +1,211 @@
+package com.gnovoab.casino.slot.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gnovoab.casino.slot.shared.SlotMetrics;
+import com.gnovoab.casino.slot.shared.TracePropagation;
+import com.gnovoab.casino.slot.testsupport.RsaTestSupport;
+import com.gnovoab.casino.slot.walletclient.LookupOutcome;
+import com.gnovoab.casino.slot.walletclient.UnconfiguredWalletPort;
+import com.gnovoab.casino.slot.walletclient.WagerLookupCommand;
+import com.gnovoab.casino.slot.walletclient.WalletPort;
+import com.gnovoab.casino.slot.walletclient.http.CasinoWalletClient;
+import com.gnovoab.casino.slot.walletclient.http.ServiceJwtMinter;
+import com.gnovoab.casino.slot.walletclient.http.WalletResilience;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.mock.env.MockEnvironment;
+
+@DisplayName("WalletConfig — disabled fallback, fail-fast activation guard, and composition")
+class WalletConfigTest {
+
+  private static final Clock CLOCK =
+      Clock.fixed(Instant.parse("2026-12-18T10:00:00Z"), ZoneOffset.UTC);
+
+  @Configuration
+  public static class Dependencies {
+    @Bean
+    Clock clock() {
+      return CLOCK;
+    }
+
+    @Bean
+    TracePropagation tracePropagation() {
+      return Map::of;
+    }
+
+    @Bean
+    SlotMetrics slotMetrics() {
+      return new SlotMetrics(new SimpleMeterRegistry());
+    }
+  }
+
+  private static String privatePem() {
+    byte[] der = RsaTestSupport.sharedKeyPair().getPrivate().getEncoded();
+    String body = Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(der);
+    return "-----"
+        + "BEGIN "
+        + "PRIVATE KEY"
+        + "-----\n"
+        + body
+        + "\n-----"
+        + "END "
+        + "PRIVATE KEY"
+        + "-----";
+  }
+
+  private static Throwable rootCause(Throwable throwable) {
+    Throwable current = throwable;
+    while (current.getCause() != null) {
+      current = current.getCause();
+    }
+    return current;
+  }
+
+  private static AnnotationConfigApplicationContext contextWith(
+      Map<String, Object> properties, String... activeProfiles) {
+    AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+    context
+        .getEnvironment()
+        .getPropertySources()
+        .addFirst(new MapPropertySource("test", properties));
+    context.getEnvironment().setActiveProfiles(activeProfiles);
+    context.register(WalletConfig.class, Dependencies.class);
+    return context;
+  }
+
+  @Test
+  @DisplayName("Disabled default needs no secrets and creates no wallet client beans")
+  void disabledModeNeedsNoSecrets() {
+    try (AnnotationConfigApplicationContext context =
+        contextWith(Map.of("slot.wallet.enabled", "false"))) {
+      context.refresh();
+      assertThat(context.getBeansOfType(ServiceJwtMinter.class)).isEmpty();
+      assertThat(context.getBeansOfType(WalletResilience.class)).isEmpty();
+      assertThat(context.getBeansOfType(WalletPort.class)).isEmpty();
+      WalletProperties properties = context.getBean(WalletProperties.class);
+      assertThat(properties.isEnabled()).isFalse();
+    }
+    assertThat(new RoundConfig().walletPort()).isInstanceOf(UnconfiguredWalletPort.class);
+  }
+
+  @Test
+  @DisplayName("Enabled mode fails startup fast with explicit recovery-not-available error")
+  void enabledModeFailsFastUntilSlice3() {
+    assertThatThrownBy(
+            () -> {
+              try (AnnotationConfigApplicationContext context =
+                  contextWith(
+                      Map.of(
+                          "slot.wallet.enabled", "true",
+                          "slot.wallet.base-url", "https://casino.example:8443",
+                          "slot.wallet.signing-private-key-pem", privatePem()),
+                      "dev")) {
+                context.refresh();
+              }
+            })
+        .satisfies(ex ->
+            assertThat(rootCause(ex))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("recovery not available until Slice 3"));
+  }
+
+  @Test
+  @DisplayName("Enabled mode with missing secret or unsafe base URL fails startup")
+  void enabledModeValidatesConfigurationFailFast() {
+    assertThatThrownBy(
+            () -> {
+              try (AnnotationConfigApplicationContext context =
+                  contextWith(
+                      Map.of(
+                          "slot.wallet.enabled", "true",
+                          "slot.wallet.base-url", "https://casino.example:8443"),
+                      "dev")) {
+                context.refresh();
+              }
+            })
+        .satisfies(ex ->
+            assertThat(rootCause(ex))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("signing-private-key-pem"));
+
+    assertThatThrownBy(
+            () -> {
+              try (AnnotationConfigApplicationContext context =
+                  contextWith(
+                      Map.of(
+                          "slot.wallet.enabled", "true",
+                          "slot.wallet.base-url", "http://casino.example:8080",
+                          "slot.wallet.signing-private-key-pem", privatePem()),
+                      "dev")) {
+                context.refresh();
+              }
+            })
+        .satisfies(ex ->
+            assertThat(rootCause(ex))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("https"));
+
+    assertThatThrownBy(
+            () -> {
+              try (AnnotationConfigApplicationContext context =
+                  contextWith(
+                      Map.of(
+                          "slot.wallet.enabled", "true",
+                          "slot.wallet.base-url", "http://localhost:8080",
+                          "slot.wallet.signing-private-key-pem", privatePem()))) {
+                context.refresh();
+              }
+            })
+        .satisfies(ex ->
+            assertThat(rootCause(ex))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("https"));
+  }
+
+  @Test
+  @DisplayName("Composition methods build a real client and guard always rejects")
+  void compositionMethods() {
+    WalletConfig config = new WalletConfig();
+    WalletProperties properties = new WalletProperties();
+    properties.setBaseUrl("https://casino.example:8443");
+    properties.setSigningPrivateKeyPem(privatePem());
+    MockEnvironment environment = new MockEnvironment();
+    environment.setActiveProfiles("dev");
+    ServiceJwtMinter minter = config.walletServiceJwtMinter(properties, CLOCK);
+    WalletResilience resilience = config.walletResilience(properties, CLOCK);
+    SlotMetrics metrics = new SlotMetrics(new SimpleMeterRegistry());
+    WalletPort port =
+        config.casinoWalletClient(properties, minter, resilience, Map::of, metrics, environment);
+    assertThat(port).isInstanceOf(CasinoWalletClient.class);
+    assertThatThrownBy(config::walletActivationGuard)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("recovery not available until Slice 3");
+  }
+
+  @Test
+  @DisplayName("Unconfigured fallback reports lookup transient failure and preserves records")
+  void unconfiguredFallbackLookup() {
+    UnconfiguredWalletPort port = new UnconfiguredWalletPort();
+    UUID roundId = UUID.randomUUID();
+    UUID playerId = UUID.randomUUID();
+    WagerLookupCommand command = new WagerLookupCommand(roundId, playerId, "classic-3reel", 100L);
+    assertThat(port.lookupWager(command)).isEqualTo(LookupOutcome.TransientFailure.INSTANCE);
+    assertThat(command.roundId()).isEqualTo(roundId);
+    assertThat(command.playerId()).isEqualTo(playerId);
+    assertThat(command.gameId()).isEqualTo("classic-3reel");
+    assertThat(command.expectedAmountMinorUnits()).isEqualTo(100L);
+  }
+}
