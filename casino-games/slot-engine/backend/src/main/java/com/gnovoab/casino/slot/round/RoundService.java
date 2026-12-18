@@ -1,16 +1,16 @@
 package com.gnovoab.casino.slot.round;
 
-import com.gnovoab.casino.slot.math.RngPort;
 import com.gnovoab.casino.slot.math.config.GameCatalog;
 import com.gnovoab.casino.slot.math.config.LoadedMathPack;
 import com.gnovoab.casino.slot.math.config.MathPackCatalog;
-import com.gnovoab.casino.slot.math.kernel.BetContext;
-import com.gnovoab.casino.slot.math.kernel.Evaluation;
 import com.gnovoab.casino.slot.math.kernel.GameDescriptor;
 import com.gnovoab.casino.slot.math.kernel.MathPack;
-import com.gnovoab.casino.slot.math.kernel.SlotEvaluator;
 import com.gnovoab.casino.slot.round.persistence.RoundCreationDecision;
 import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
+import com.gnovoab.casino.slot.round.saga.GuardedTransition;
+import com.gnovoab.casino.slot.round.saga.RngCommit;
+import com.gnovoab.casino.slot.round.saga.RoundFence;
+import com.gnovoab.casino.slot.round.saga.RoundSaga;
 import com.gnovoab.casino.slot.shared.ApiException;
 import com.gnovoab.casino.slot.shared.FieldError;
 import com.gnovoab.casino.slot.shared.RateLimitSnapshot;
@@ -31,7 +31,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Round create/replay/read orchestration (architecture §6/§8, ADR-SL-04). Executes the
  * lookup-before-conflict decision table, persists {@code INITIATED} before any wallet call, and
- * drives the minimal Slice 1 saga through the pluggable {@link WalletPort}.
+ * drives the synchronous saga through {@link WalletPort} and the shared {@link RoundSaga} seam.
  */
 public final class RoundService {
 
@@ -46,10 +46,9 @@ public final class RoundService {
 
   private final GameCatalog gameCatalog;
   private final MathPackCatalog mathPackCatalog;
-  private final SlotEvaluator evaluator;
-  private final RngPort rngPort;
   private final WalletPort walletPort;
   private final RoundPersistence persistence;
+  private final RoundSaga saga;
   private final PlayerRateLimiter rateLimiter;
   private final Clock clock;
   private final SlotMetrics metrics;
@@ -58,20 +57,18 @@ public final class RoundService {
   public RoundService(
       GameCatalog gameCatalog,
       MathPackCatalog mathPackCatalog,
-      SlotEvaluator evaluator,
-      RngPort rngPort,
       WalletPort walletPort,
       RoundPersistence persistence,
+      RoundSaga saga,
       PlayerRateLimiter rateLimiter,
       Clock clock,
       SlotMetrics metrics,
       RoundSettings settings) {
     this.gameCatalog = gameCatalog;
     this.mathPackCatalog = mathPackCatalog;
-    this.evaluator = evaluator;
-    this.rngPort = rngPort;
     this.walletPort = walletPort;
     this.persistence = persistence;
+    this.saga = saga;
     this.rateLimiter = rateLimiter;
     this.clock = clock;
     this.metrics = metrics;
@@ -262,16 +259,15 @@ public final class RoundService {
       String handlerId,
       RateLimitSnapshot rateLimit) {
     if (!persistence.isLeaseHeld(round.id(), syncToken, clock.instant())) {
-      return mapPersistedAfterSaga(reload(round.id()), rateLimit);
+      return mapPersistedAfterSaga(saga.reload(round.id()), rateLimit);
     }
     WagerOutcome wagerOutcome =
         walletPort.wager(
             new WagerCommand(
                 round.id(), playerId, gameId, totalBetMinorUnits, "wager:" + round.id()),
             () -> persistence.isLeaseHeld(round.id(), syncToken, clock.instant()));
-    Instant now = clock.instant();
     if (wagerOutcome instanceof WagerOutcome.LeaseLost) {
-      return mapPersistedAfterSaga(reload(round.id()), rateLimit);
+      return mapPersistedAfterSaga(saga.reload(round.id()), rateLimit);
     }
     if (wagerOutcome instanceof WagerOutcome.Confirmed confirmed) {
       return handleWagerConfirmed(
@@ -283,24 +279,17 @@ public final class RoundService {
           syncToken,
           handlerId,
           rateLimit,
-          confirmed,
-          now);
+          confirmed);
     }
     if (wagerOutcome instanceof WagerOutcome.PreCommitRejected rejected) {
-      return handleWagerRejected(round, syncToken, rateLimit, rejected, now);
+      return handleWagerRejected(round, syncToken, rateLimit, rejected);
     }
     if (wagerOutcome instanceof WagerOutcome.Ambiguous) {
-      int updated =
-          persistence.markWagerUnknown(
-              round.id(), syncToken, now, now.plus(settings.initialWagerBackoff()));
-      if (updated == 0) {
-        return mapPersistedAfterSaga(reload(round.id()), rateLimit);
-      }
-      return new CreateRoundOutcome(
-          RoundResponseMapper.toResponse(reload(round.id())),
-          202,
-          settings.pollRetryAfterSeconds(),
-          rateLimit);
+      GuardedTransition transition =
+          saga.markWagerUnknown(
+              new RoundFence(round.id(), RoundStatus.INITIATED, syncToken),
+              clock.instant().plus(settings.initialWagerBackoff()));
+      return mapPersistedAfterSaga(transition.round(), rateLimit);
     }
     throw new IllegalStateException("Unhandled wager outcome");
   }
@@ -309,8 +298,7 @@ public final class RoundService {
       GameRound round,
       UUID syncToken,
       RateLimitSnapshot rateLimit,
-      WagerOutcome.PreCommitRejected rejected,
-      Instant now) {
+      WagerOutcome.PreCommitRejected rejected) {
     String failureCode;
     int failureHttpStatus;
     if (rejected.failure() == WagerOutcome.PreCommitFailure.SELF_EXCLUDED) {
@@ -323,10 +311,13 @@ public final class RoundService {
       failureCode = FAILURE_WAGER_NOT_COMMITTED;
       failureHttpStatus = 503;
     }
-    int updated =
-        persistence.markFailed(round.id(), syncToken, now, failureCode, failureHttpStatus);
-    if (updated == 0) {
-      return mapPersistedAfterSaga(reload(round.id()), rateLimit);
+    GuardedTransition transition =
+        saga.markFailed(
+            new RoundFence(round.id(), RoundStatus.INITIATED, syncToken),
+            failureCode,
+            failureHttpStatus);
+    if (!transition.applied()) {
+      return mapPersistedAfterSaga(transition.round(), rateLimit);
     }
     throw persistedFailure(failureCode);
   }
@@ -340,69 +331,46 @@ public final class RoundService {
       UUID syncToken,
       String handlerId,
       RateLimitSnapshot rateLimit,
-      WagerOutcome.Confirmed confirmed,
-      Instant now) {
-    Evaluation evaluation =
-        evaluator.evaluate(loadedPack.pack(), new BetContext(coinValueMinorUnits), rngPort);
-    long totalWinMinorUnits = evaluation.totalWinMinorUnits();
-    String stepsJson = StepJsonCodec.toJson(evaluation.steps());
-    String mathModelId = loadedPack.pack().mathModelId();
-    String mathVersion = loadedPack.pack().version();
-    String mathHash = loadedPack.mathHash();
-    if (totalWinMinorUnits == 0L) {
-      int updated =
-          persistence.commitWagerConfirmedSettled(
-              round.id(),
-              syncToken,
-              now,
-              confirmed.balanceAfterMinorUnits(),
-              0L,
-              stepsJson,
-              mathModelId,
-              mathVersion,
-              mathHash);
-      if (updated == 0) {
-        return mapPersistedAfterSaga(reload(round.id()), rateLimit);
-      }
-      return new CreateRoundOutcome(
-          RoundResponseMapper.toResponse(reload(round.id())), 200, null, rateLimit);
-    }
-    Instant graceUntil = now.plus(settings.syncPayoutGrace());
-    int updated =
-        persistence.commitWagerConfirmedPayoutPending(
-            round.id(),
-            syncToken,
-            now,
+      WagerOutcome.Confirmed confirmed) {
+    Instant graceUntil = clock.instant().plus(settings.syncPayoutGrace());
+    RngCommit commit =
+        saga.settleConfirmedWager(
+            new RoundFence(round.id(), RoundStatus.INITIATED, syncToken),
+            loadedPack,
+            coinValueMinorUnits,
             confirmed.balanceAfterMinorUnits(),
-            totalWinMinorUnits,
-            stepsJson,
-            mathModelId,
-            mathVersion,
-            mathHash,
             handlerId,
             graceUntil,
             graceUntil);
-    if (updated == 0) {
-      return mapPersistedAfterSaga(reload(round.id()), rateLimit);
+    if (commit.applied() && commit.totalWinMinorUnits() > 0L) {
+      PayoutOutcome payoutOutcome =
+          walletPort.payout(
+              new PayoutCommand(
+                  round.id(),
+                  playerId,
+                  gameId,
+                  commit.totalWinMinorUnits(),
+                  "payout:" + round.id()));
+      GuardedTransition finish = finishPayout(round.id(), syncToken, payoutOutcome);
+      return mapPersistedAfterSaga(finish.round(), rateLimit);
     }
-    PayoutOutcome payoutOutcome =
-        walletPort.payout(
-            new PayoutCommand(
-                round.id(), playerId, gameId, totalWinMinorUnits, "payout:" + round.id()));
-    Instant payoutNow = clock.instant();
+    return mapPersistedAfterSaga(commit.round(), rateLimit);
+  }
+
+  private GuardedTransition finishPayout(
+      UUID roundId, UUID syncToken, PayoutOutcome payoutOutcome) {
+    RoundFence fence = new RoundFence(roundId, RoundStatus.PAYOUT_PENDING, syncToken);
     if (payoutOutcome instanceof PayoutOutcome.Confirmed payoutConfirmed) {
-      persistence.settlePayout(
-          round.id(), syncToken, payoutNow, payoutConfirmed.balanceAfterMinorUnits());
-    } else if (payoutOutcome instanceof PayoutOutcome.TransientFailure) {
-      persistence.releasePayoutTransient(
-          round.id(), syncToken, payoutNow, payoutNow.plus(settings.initialWagerBackoff()));
-    } else if (payoutOutcome instanceof PayoutOutcome.NonRetryable) {
-      persistence.markReconciliationRequired(round.id(), syncToken, payoutNow);
-    } else {
-      throw new IllegalStateException("Unhandled payout outcome");
+      return saga.settlePayout(fence, payoutConfirmed.balanceAfterMinorUnits());
     }
-    return new CreateRoundOutcome(
-        RoundResponseMapper.toResponse(reload(round.id())), 200, null, rateLimit);
+    if (payoutOutcome instanceof PayoutOutcome.TransientFailure) {
+      return saga.releasePayoutTransient(
+          fence, clock.instant().plus(settings.initialWagerBackoff()));
+    }
+    if (payoutOutcome instanceof PayoutOutcome.NonRetryable) {
+      return saga.markReconciliationRequired(fence);
+    }
+    throw new IllegalStateException("Unhandled payout outcome");
   }
 
   private CreateRoundOutcome mapPersistedAfterSaga(GameRound round, RateLimitSnapshot rateLimit) {
@@ -420,12 +388,6 @@ public final class RoundService {
           round.id(), round.status(), settings.pollRetryAfterSeconds());
     }
     throw persistedFailure(round.failureCode());
-  }
-
-  private GameRound reload(UUID roundId) {
-    return persistence
-        .findById(roundId)
-        .orElseThrow(() -> new IllegalStateException("Persisted round not found"));
   }
 
   private static ApiException persistedFailure(@Nullable String failureCode) {

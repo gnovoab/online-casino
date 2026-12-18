@@ -193,9 +193,13 @@ public final class RoundPersistence {
     return count != null && count > 0;
   }
 
-  /** Single-commit RNG resolution to zero-win {@code SETTLED} (guarded on status+lease token). */
+  /**
+   * Single-commit RNG resolution to zero-win {@code SETTLED} from caller-supplied expected status
+   * ({@code INITIATED} or {@code WAGER_UNKNOWN}) fenced on status + lease token.
+   */
   public int commitWagerConfirmedSettled(
       UUID roundId,
+      RoundStatus expectedStatus,
       UUID leaseToken,
       Instant now,
       long balanceAfterWagerMinor,
@@ -221,7 +225,8 @@ public final class RoundPersistence {
             lease_owner = NULL,
             lease_token = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'INITIATED' AND lease_token = ?
+        WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN')
+          AND lease_token = ?
         """,
         balanceAfterWagerMinor,
         totalWinMinor,
@@ -233,12 +238,17 @@ public final class RoundPersistence {
         Timestamp.from(now),
         Timestamp.from(now),
         roundId,
+        expectedStatus.name(),
         leaseToken);
   }
 
-  /** Single-commit RNG resolution to winning {@code PAYOUT_PENDING} with creator lease+due time. */
+  /**
+   * Single-commit RNG resolution to winning {@code PAYOUT_PENDING} from caller-supplied expected
+   * status ({@code INITIATED} or {@code WAGER_UNKNOWN}) with creator lease + due time.
+   */
   public int commitWagerConfirmedPayoutPending(
       UUID roundId,
+      RoundStatus expectedStatus,
       UUID leaseToken,
       Instant now,
       long balanceAfterWagerMinor,
@@ -267,7 +277,8 @@ public final class RoundPersistence {
             lease_owner = ?,
             lease_token = ?,
             updated_at = ?
-        WHERE id = ? AND status = 'INITIATED' AND lease_token = ?
+        WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN')
+          AND lease_token = ?
         """,
         balanceAfterWagerMinor,
         totalWinMinor,
@@ -281,10 +292,12 @@ public final class RoundPersistence {
         leaseToken,
         Timestamp.from(now),
         roundId,
+        expectedStatus.name(),
         leaseToken);
   }
 
-  public int markWagerUnknown(UUID roundId, UUID leaseToken, Instant now, Instant nextRetryAt) {
+  public int markWagerUnknown(
+      UUID roundId, RoundStatus expectedStatus, UUID leaseToken, Instant now, Instant nextRetryAt) {
     return jdbcTemplate.update(
         """
         UPDATE game_rounds
@@ -294,16 +307,23 @@ public final class RoundPersistence {
             lease_owner = NULL,
             lease_token = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'INITIATED' AND lease_token = ?
+        WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN')
+          AND lease_token = ?
         """,
         Timestamp.from(nextRetryAt),
         Timestamp.from(now),
         roundId,
+        expectedStatus.name(),
         leaseToken);
   }
 
   public int markFailed(
-      UUID roundId, UUID leaseToken, Instant now, String failureCode, int failureHttpStatus) {
+      UUID roundId,
+      RoundStatus expectedStatus,
+      UUID leaseToken,
+      Instant now,
+      String failureCode,
+      int failureHttpStatus) {
     return jdbcTemplate.update(
         """
         UPDATE game_rounds
@@ -315,17 +335,23 @@ public final class RoundPersistence {
             lease_owner = NULL,
             lease_token = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'INITIATED' AND lease_token = ?
+        WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN')
+          AND lease_token = ?
         """,
         failureCode,
         failureHttpStatus,
         Timestamp.from(now),
         roundId,
+        expectedStatus.name(),
         leaseToken);
   }
 
   public int settlePayout(
-      UUID roundId, UUID leaseToken, Instant now, long balanceAfterPayoutMinor) {
+      UUID roundId,
+      RoundStatus expectedStatus,
+      UUID leaseToken,
+      Instant now,
+      long balanceAfterPayoutMinor) {
     return jdbcTemplate.update(
         """
         UPDATE game_rounds
@@ -337,17 +363,19 @@ public final class RoundPersistence {
             lease_owner = NULL,
             lease_token = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'PAYOUT_PENDING' AND lease_token = ?
+        WHERE id = ? AND status = ? AND status IN ('PAYOUT_PENDING')
+          AND lease_token = ?
         """,
         balanceAfterPayoutMinor,
         Timestamp.from(now),
         Timestamp.from(now),
         roundId,
+        expectedStatus.name(),
         leaseToken);
   }
 
   public int releasePayoutTransient(
-      UUID roundId, UUID leaseToken, Instant now, Instant nextRetryAt) {
+      UUID roundId, RoundStatus expectedStatus, UUID leaseToken, Instant now, Instant nextRetryAt) {
     return jdbcTemplate.update(
         """
         UPDATE game_rounds
@@ -356,15 +384,18 @@ public final class RoundPersistence {
             lease_owner = NULL,
             lease_token = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'PAYOUT_PENDING' AND lease_token = ?
+        WHERE id = ? AND status = ? AND status IN ('PAYOUT_PENDING')
+          AND lease_token = ?
         """,
         Timestamp.from(nextRetryAt),
         Timestamp.from(now),
         roundId,
+        expectedStatus.name(),
         leaseToken);
   }
 
-  public int markReconciliationRequired(UUID roundId, UUID leaseToken, Instant now) {
+  public int markReconciliationRequired(
+      UUID roundId, RoundStatus expectedStatus, UUID leaseToken, Instant now) {
     return jdbcTemplate.update(
         """
         UPDATE game_rounds
@@ -374,10 +405,12 @@ public final class RoundPersistence {
             lease_owner = NULL,
             lease_token = NULL,
             updated_at = ?
-        WHERE id = ? AND status = 'PAYOUT_PENDING' AND lease_token = ?
+        WHERE id = ? AND status = ? AND status IN ('INITIATED', 'WAGER_UNKNOWN', 'PAYOUT_PENDING')
+          AND lease_token = ?
         """,
         Timestamp.from(now),
         roundId,
+        expectedStatus.name(),
         leaseToken);
   }
 

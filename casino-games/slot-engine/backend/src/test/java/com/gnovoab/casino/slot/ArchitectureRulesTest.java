@@ -10,6 +10,7 @@ import com.gnovoab.casino.slot.math.RngPort;
 import com.gnovoab.casino.slot.math.config.ConfigPurityFixture;
 import com.gnovoab.casino.slot.math.kernel.KernelPurityFixture;
 import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
+import com.gnovoab.casino.slot.round.saga.SagaWalletFixture;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -127,6 +128,7 @@ class ArchitectureRulesTest {
           "..math.config..",
           "..round..",
           "..round.persistence..",
+          "..round.saga..",
           "..shared..",
           "..walletclient..",
           "..config..",
@@ -213,6 +215,24 @@ class ArchitectureRulesTest {
           .resideInAnyPackage("..round..", "..auth..", "..web..", "jakarta.persistence..")
           .as("walletclient must stay an outbound port independent of round/auth/web/persistence");
 
+  private static final ArchRule SAGA_LAYER_NO_HTTP_OR_WALLET =
+      noClasses()
+          .that()
+          .resideInAPackage("..round.saga..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAnyPackage(
+              "..walletclient..",
+              "..web..",
+              "..auth..",
+              "jakarta.persistence..",
+              "java.net.http..",
+              "org.springframework.web.client..",
+              "org.springframework.transaction..")
+          .as(
+              "round.saga guarded transitions must stay persistence/math-only: no wallet HTTP,"
+                  + " web, auth, JPA, or transaction API dependencies");
+
   @Test
   @DisplayName("Controllers must not access repositories, persistence, sweepers, or wallet clients")
   void controllersShouldNotAccessRepositoriesOrSweepers() {
@@ -248,6 +268,22 @@ class ArchitectureRulesTest {
   void featureLayerIsolation() {
     AUTH_LAYER_ISOLATION.check(CLASSES);
     WALLETCLIENT_LAYER_ISOLATION.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Saga seam stays free of wallet HTTP, web, auth, JPA, and transaction APIs")
+  void sagaLayerIsolation() {
+    SAGA_LAYER_NO_HTTP_OR_WALLET.check(CLASSES);
+  }
+
+  @Test
+  @DisplayName("Saga isolation rule fails on a wallet-dependent fixture")
+  void sagaIsolationRuleIsEnforced() {
+    JavaClasses fixture = new ClassFileImporter().importClasses(SagaWalletFixture.class);
+    assertThatThrownBy(() -> SAGA_LAYER_NO_HTTP_OR_WALLET.check(fixture))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("SagaWalletFixture")
+        .hasMessageContaining("WalletPort");
   }
 
   private static final ArchRule MATH_KERNEL_PURITY =

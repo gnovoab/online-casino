@@ -998,17 +998,40 @@ class SlotApiIntegrationTest {
     assertThat(persistence.isLeaseHeld(missing, token, now)).isFalse();
     assertThat(persistence.isLeaseHeld(id, token, now)).isFalse();
     assertThat(
-            persistence.commitWagerConfirmedSettled(missing, token, now, 1, 0, "[]", "m", "v", "h"))
+            persistence.commitWagerConfirmedSettled(
+                missing, RoundStatus.INITIATED, token, now, 1, 0, "[]", "m", "v", "h"))
         .isZero();
     assertThat(
             persistence.commitWagerConfirmedPayoutPending(
-                missing, token, now, 1, 2, "[]", "m", "v", "h", "owner", now, now))
+                missing,
+                RoundStatus.INITIATED,
+                token,
+                now,
+                1,
+                2,
+                "[]",
+                "m",
+                "v",
+                "h",
+                "owner",
+                now,
+                now))
         .isZero();
-    assertThat(persistence.markWagerUnknown(missing, token, now, now)).isZero();
-    assertThat(persistence.markFailed(missing, token, now, "SELF_EXCLUDED", 403)).isZero();
-    assertThat(persistence.settlePayout(missing, token, now, 1)).isZero();
-    assertThat(persistence.releasePayoutTransient(missing, token, now, now)).isZero();
-    assertThat(persistence.markReconciliationRequired(missing, token, now)).isZero();
+    assertThat(persistence.markWagerUnknown(missing, RoundStatus.INITIATED, token, now, now))
+        .isZero();
+    assertThat(
+            persistence.markFailed(
+                missing, RoundStatus.INITIATED, token, now, "SELF_EXCLUDED", 403))
+        .isZero();
+    assertThat(persistence.settlePayout(missing, RoundStatus.PAYOUT_PENDING, token, now, 1))
+        .isZero();
+    assertThat(
+            persistence.releasePayoutTransient(
+                missing, RoundStatus.PAYOUT_PENDING, token, now, now))
+        .isZero();
+    assertThat(
+            persistence.markReconciliationRequired(missing, RoundStatus.PAYOUT_PENDING, token, now))
+        .isZero();
   }
 
   @Test

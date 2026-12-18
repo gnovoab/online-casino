@@ -134,6 +134,12 @@ public final class HttpStubServer implements AutoCloseable {
     requests.clear();
   }
 
+  public synchronized void reset() {
+    responses.clear();
+    requests.clear();
+    responders.clear();
+  }
+
   public String baseUrl() {
     return "http://127.0.0.1:" + server.getAddress().getPort();
   }
