@@ -14,10 +14,13 @@ export interface AuthState {
   /** User-visible session notice (ui-spec §3), e.g. signed out in a sibling tab. */
   notice: "signed-out-other-tab" | null;
   loading: boolean;
+  /** True from an explicit logout until the Shell has landed on `/` (suppresses guard redirects). */
+  logoutInProgress: boolean;
   setSession: (session: Session) => void;
   clearSession: () => void;
   clearNotice: () => void;
   logout: () => Promise<void>;
+  finishLogout: () => void;
 }
 
 export const AuthContext = createContext<AuthState | null>(null);

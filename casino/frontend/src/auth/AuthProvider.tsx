@@ -24,6 +24,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const excluded = useSyncExternalStore(subscribeSession, getExcluded);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<"signed-out-other-tab" | null>(null);
+  const [logoutInProgress, setLogoutInProgress] = useState(false);
 
   const setSession = useCallback((next: Session) => {
     setNotice(null);
@@ -40,6 +41,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    // Protect the intentional logout navigation from the protected-route guard:
+    // wiping the session makes the route unauthenticated before the logout POST
+    // resolves. Shell clears this only after it has landed on `/`.
+    setLogoutInProgress(true);
     setNotice(null);
     wipeSession(false);
     broadcastAuthEvent("logged-out");
@@ -48,6 +53,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* local in-memory session is already cleared */
     }
+  }, []);
+
+  const finishLogout = useCallback(() => {
+    setLogoutInProgress(false);
   }, []);
 
   // Sibling-tab lifecycle events (ADR-005): token-free signals only; the refresh
@@ -86,8 +95,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ session, excluded, notice, loading, setSession, clearSession, clearNotice, logout }),
-    [session, excluded, notice, loading, setSession, clearSession, clearNotice, logout],
+    () => ({
+      session,
+      excluded,
+      notice,
+      loading,
+      logoutInProgress,
+      setSession,
+      clearSession,
+      clearNotice,
+      logout,
+      finishLogout,
+    }),
+    [
+      session,
+      excluded,
+      notice,
+      loading,
+      logoutInProgress,
+      setSession,
+      clearSession,
+      clearNotice,
+      logout,
+      finishLogout,
+    ],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

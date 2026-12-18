@@ -65,13 +65,21 @@ function useWalletBalance(): string | null {
 }
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { session, loading, logout } = useAuth();
+  const { session, loading, logout, logoutInProgress, finishLogout } = useAuth();
   const username = useSyncExternalStore(subscribeSession, getSessionUsername);
   const balance = useWalletBalance();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [loggingOut, setLoggingOut] = useState(false);
   const inFlightRef = useRef(false);
   const headerRef = useRef<HTMLElement>(null);
+
+  // Explicit logout suppresses the protected-route redirect until the Shell has
+  // navigated to `/` and that location has committed; only then is the intent
+  // cleared so later guest visits to protected routes redirect to /login again.
+  useEffect(() => {
+    if (logoutInProgress && !loggingOut && pathname === "/") finishLogout();
+  }, [logoutInProgress, loggingOut, pathname, finishLogout]);
 
   // Keep --casino-header-height (scroll-padding/scroll-margin basis, WCAG 2.4.11)
   // in sync with the sticky header, which wraps taller on narrow viewports.

@@ -36,6 +36,22 @@ function authFetchMock(refresh: () => Promise<Response>, logout: () => Promise<R
         ),
       );
     }
+    if (url === "/v1/players/me") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            playerId: "8f9c2a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b",
+            email: "jane@example.com",
+            username: "lucky_player",
+            firstName: "Jane",
+            lastName: "Doe",
+            status: "ACTIVE",
+            createdAt: "2026-01-15T10:15:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
     // S-2: only the lobby catalog gets the empty-catalog fallback; any
     // other unmatched URL fails loudly instead of silently succeeding.
     if (url === "/v1/lobby/games" || url.startsWith("/v1/lobby/games?")) {
@@ -166,6 +182,48 @@ describe("AuthProvider session lifecycle", () => {
     expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
     expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
+  it("lands on / with the signed-out banner when logout clears a protected route (#96)", async () => {
+    let resolveLogout: (response: Response) => void = () => undefined;
+    const logoutPending = new Promise<Response>((resolve) => {
+      resolveLogout = resolve;
+    });
+    authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => logoutPending,
+    );
+
+    const { router } = renderRouter("/profile");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Player Profile" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+    // Session clearing stays immediate and always works, but the protected-route
+    // guard must not race the intentional logout into /login?returnTo=/profile.
+    expect(getStoredSession()).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(router.state.location.pathname).toBe("/profile");
+    expect(router.state.location.search).toBe("");
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+
+    resolveLogout(new Response(null, { status: 204 }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.search).toBe("");
+    expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+
+    // Once landed, the suppression is cleared: a later guest visit to a
+    // protected route redirects to /login as usual.
+    await act(async () => {
+      await router.navigate("/wallet");
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(router.state.location.search).toBe("?returnTo=%2Fwallet");
   });
 
   const jwtWithUsername = (username: string) => {
