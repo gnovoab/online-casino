@@ -226,6 +226,45 @@ class RoundSagaTest {
             T0.plusSeconds(60));
 
     assertThat(commit.applied()).isFalse();
+    assertThat(commit.totalWinMinorUnits()).isZero();
+    assertThat(commit.round()).isEqualTo(alreadyResolved);
+  }
+
+  @Test
+  @DisplayName("Zero-row winning RNG commit exposes no discarded win and leaves payout gated")
+  void settleConfirmedWagerGuardedRaceDoesNotExposeDiscardedWin() {
+    rng.resetWinningBellTripleCoin20();
+    GameRound alreadyResolved =
+        round(roundId, playerId, RoundStatus.PAYOUT_PENDING, 5_000L, "[]", null, null);
+    when(persistence.commitWagerConfirmedPayoutPending(
+            eq(roundId),
+            eq(RoundStatus.INITIATED),
+            eq(token),
+            eq(T0),
+            eq(9_900L),
+            eq(5_000L),
+            anyString(),
+            anyString(),
+            anyString(),
+            anyString(),
+            eq("handler-1"),
+            eq(T0.plusSeconds(60)),
+            eq(T0.plusSeconds(60))))
+        .thenReturn(0);
+    when(persistence.findById(roundId)).thenReturn(Optional.of(alreadyResolved));
+
+    RngCommit commit =
+        saga.settleConfirmedWager(
+            new RoundFence(roundId, RoundStatus.INITIATED, token),
+            loadedPack,
+            20L,
+            9_900L,
+            "handler-1",
+            T0.plusSeconds(60),
+            T0.plusSeconds(60));
+
+    assertThat(commit.applied()).isFalse();
+    assertThat(commit.totalWinMinorUnits()).isZero();
     assertThat(commit.round()).isEqualTo(alreadyResolved);
   }
 

@@ -86,7 +86,8 @@ public final class RoundSaga {
               lockedUntil,
               nextRetryAt);
     }
-    return new RngCommit(updated == 1, reload(fence.roundId()), totalWinMinorUnits);
+    boolean applied = updated == 1;
+    return new RngCommit(applied, reload(fence.roundId()), applied ? totalWinMinorUnits : 0L);
   }
 
   public GuardedTransition markWagerUnknown(RoundFence fence, Instant nextRetryAt) {
