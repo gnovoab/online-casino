@@ -189,6 +189,9 @@ a {
   margin-top: var(--casino-spacing-6);
 }
 fieldset {
+  /* Fieldsets default to min-inline-size: min-content, which lets a form
+     overflow its card on narrow viewports (e.g. /register at 320px). */
+  min-inline-size: 0;
   margin: 0 0 var(--casino-spacing-4);
   padding: var(--casino-spacing-4);
   border: 1px solid var(--casino-color-border-subtle);
@@ -210,6 +213,7 @@ fieldset {
 .field select {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   min-height: var(--casino-spacing-11);
   padding: 0 var(--casino-spacing-3);
   font: inherit;
