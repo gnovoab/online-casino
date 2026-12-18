@@ -13,6 +13,7 @@ import com.gnovoab.casino.player.service.SelfExclusionTransactionService;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.IdentityHashService;
 import com.gnovoab.casino.wallet.domain.LedgerEntry;
+import com.gnovoab.casino.wallet.domain.RefundReason;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.Wallet;
 import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
@@ -307,7 +308,7 @@ class InternalWalletConcurrencyIntegrationTest {
 
   @Test
   @DisplayName(
-      "Mixed concurrent WAGER/PAYOUT/DEPOSIT/SelfExclusion has zero deadlocks and balance parity")
+      "Mixed concurrent WAGER/PAYOUT/REFUND/DEPOSIT/SelfExclusion has zero deadlocks and balance parity")
   void mixedConcurrentWorkloadHasZeroDeadlocksAndBalanceParity() throws Exception {
     Player wagerPlayer = savePlayer("100.00");
     Player payoutPlayer = savePlayer("100.00");
@@ -316,6 +317,14 @@ class InternalWalletConcurrencyIntegrationTest {
         "wager:mixed-p",
         new BigDecimal("5.00"),
         "round-mixed-p",
+        "classic-3reel",
+        "slot-engine");
+    Player refundPlayer = savePlayer("100.00");
+    walletService.debitGameWager(
+        refundPlayer.getId(),
+        "wager:mixed-r",
+        new BigDecimal("5.00"),
+        "round-mixed-r",
         "classic-3reel",
         "slot-engine");
     Player depositPlayer = savePlayer("100.00");
@@ -327,8 +336,8 @@ class InternalWalletConcurrencyIntegrationTest {
             exclusionPlayer.getDateOfBirth(),
             exclusionPlayer.getPostcode());
 
-    ExecutorService pool = Executors.newFixedThreadPool(4);
-    CyclicBarrier barrier = new CyclicBarrier(4);
+    ExecutorService pool = Executors.newFixedThreadPool(5);
+    CyclicBarrier barrier = new CyclicBarrier(5);
     try {
       List<Future<?>> futures = new ArrayList<>();
       futures.add(
@@ -351,6 +360,18 @@ class InternalWalletConcurrencyIntegrationTest {
                 new BigDecimal("10.00"),
                 "round-mixed-p",
                 "classic-3reel",
+                "slot-engine");
+          }));
+      futures.add(
+          pool.submit(() -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            return walletService.refundGameWager(
+                refundPlayer.getId(),
+                "refund:mixed-r",
+                new BigDecimal("5.00"),
+                "round-mixed-r",
+                "classic-3reel",
+                RefundReason.VOID,
                 "slot-engine");
           }));
       futures.add(
@@ -379,11 +400,14 @@ class InternalWalletConcurrencyIntegrationTest {
         .isEqualByComparingTo("95.00");
     assertThat(walletRepository.findByPlayerId(payoutPlayer.getId()).orElseThrow().getBalance())
         .isEqualByComparingTo("105.00");
+    assertThat(walletRepository.findByPlayerId(refundPlayer.getId()).orElseThrow().getBalance())
+        .isEqualByComparingTo("100.00");
     assertThat(walletRepository.findByPlayerId(depositPlayer.getId()).orElseThrow().getBalance())
         .isEqualByComparingTo("110.00");
     assertThat(playerRepository.findById(exclusionPlayer.getId()).orElseThrow().getStatus())
         .isEqualTo(PlayerStatus.SELF_EXCLUDED);
-    for (Player player : List.of(wagerPlayer, payoutPlayer, depositPlayer, exclusionPlayer)) {
+    for (Player player :
+        List.of(wagerPlayer, payoutPlayer, refundPlayer, depositPlayer, exclusionPlayer)) {
       Wallet wallet = walletRepository.findByPlayerId(player.getId()).orElseThrow();
       List<LedgerEntry> entries =
           ledgerEntryRepository.findAll().stream()
@@ -393,7 +417,7 @@ class InternalWalletConcurrencyIntegrationTest {
           entries.stream()
               .map(entry ->
                   switch (entry.getType()) {
-                    case DEPOSIT, PAYOUT -> entry.getAmount();
+                    case DEPOSIT, PAYOUT, REFUND -> entry.getAmount();
                     case WITHDRAWAL, WAGER -> entry.getAmount().negate();
                   })
               .reduce(BigDecimal.ZERO, BigDecimal::add);

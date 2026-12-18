@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.PlayerAccessStatusPort;
 import com.gnovoab.casino.wallet.config.WalletProperties;
+import com.gnovoab.casino.wallet.domain.RefundReason;
 import com.gnovoab.casino.wallet.domain.TransactionPageResponse;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.Wallet;
@@ -368,6 +369,133 @@ class WalletServiceTest {
             new BigDecimal("12.50"),
             "round-001",
             "classic-3reel",
+            "slot-engine");
+    org.mockito.Mockito.verifyNoMoreInteractions(walletTransactionService);
+  }
+
+  @Test
+  @DisplayName("Internal REFUND validates inputs, no mutable cap pre-DB, and delegates")
+  void internalRefundValidationAndDelegation() {
+    UUID playerId = UUID.randomUUID();
+    WalletTransactionResponse expected =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            TransactionType.REFUND,
+            new BigDecimal("500000.00"),
+            new BigDecimal("600000.00"),
+            "classic-3reel",
+            "round-001",
+            UPDATED_AT);
+    when(walletTransactionService.refund(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("500000.00"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"))
+        .thenReturn(expected);
+
+    assertThat(
+            service.refundGameWager(
+                playerId,
+                "refund:round-001",
+                new BigDecimal("500000.00"),
+                "round-001",
+                "classic-3reel",
+                RefundReason.VOID,
+                "slot-engine"))
+        .isEqualTo(expected);
+    assertValidationError(() ->
+        service.refundGameWager(
+            null,
+            "refund:round-001",
+            new BigDecimal("2.50"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("2.50"),
+            "round-001",
+            "classic-3reel",
+            null,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            " short ",
+            new BigDecimal("2.50"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("2.50"),
+            "bad space",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("2.50"),
+            "round-001",
+            "Classic-3Reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            "refund:round-001",
+            null,
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("1.999"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("0.00"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    assertValidationError(() ->
+        service.refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("100000000000000000.00"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
+            "slot-engine"));
+    verify(walletTransactionService)
+        .refund(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("500000.00"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.VOID,
             "slot-engine");
     org.mockito.Mockito.verifyNoMoreInteractions(walletTransactionService);
   }

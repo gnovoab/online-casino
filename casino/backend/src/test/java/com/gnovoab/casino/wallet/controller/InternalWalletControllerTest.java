@@ -10,7 +10,9 @@ import static org.mockito.Mockito.when;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedService;
 import com.gnovoab.casino.wallet.config.WalletProperties;
+import com.gnovoab.casino.wallet.domain.InternalRefundRequest;
 import com.gnovoab.casino.wallet.domain.InternalWalletMutationRequest;
+import com.gnovoab.casino.wallet.domain.RefundReason;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
 import com.gnovoab.casino.wallet.service.WalletService;
@@ -314,6 +316,175 @@ class InternalWalletControllerTest {
             playerId, "round-001", TransactionType.WAGER, "classic-3reel", null, auth);
     assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
     assertThat(result.getBody()).isEqualTo(response);
+  }
+
+  @Test
+  @DisplayName("Unauthorized gameId on REFUND fails 403 GAME_ACCESS_DENIED before service call")
+  void unauthorizedGameIdRefundRejectedBeforeService() {
+    var auth = authentication(Set.of("classic-3reel"));
+    InternalRefundRequest request =
+        new InternalRefundRequest(
+            new BigDecimal("2.50"), "blackjack", "round-001", RefundReason.VOID);
+
+    assertThatThrownBy(() ->
+            controller.refundGameWager(UUID.randomUUID(), "refund:round-001", null, request, auth))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("GAME_ACCESS_DENIED");
+          assertThat(ce.isClearRefreshCookie()).isFalse();
+        });
+    verifyNoInteractions(walletService);
+  }
+
+  @Test
+  @DisplayName("Missing authentication on REFUND fails 401 UNAUTHORIZED before service call")
+  void missingAuthenticationRefundFailsClosed() {
+    InternalRefundRequest request =
+        new InternalRefundRequest(
+            new BigDecimal("2.50"), "classic-3reel", "round-001", RefundReason.VOID);
+    Authentication noPrincipalAuth = mock(Authentication.class);
+
+    assertThatThrownBy(() ->
+            controller.refundGameWager(
+                UUID.randomUUID(), "refund:round-001", null, request, noPrincipalAuth))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("UNAUTHORIZED");
+        });
+    verifyNoInteractions(walletService);
+  }
+
+  @Test
+  @DisplayName("REFUND validation rejects malformed inputs 400 before service call")
+  void refundValidationPrecedesService() {
+    var auth = authentication(Set.of("classic-3reel"));
+    UUID playerId = UUID.randomUUID();
+    assertThatThrownBy(
+            () -> controller.refundGameWager(playerId, null, null, validRefundRequest(), auth))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(
+            ex -> assertThat(((CasinoException) ex).getErrorCode()).isEqualTo("VALIDATION_ERROR"));
+    assertThatThrownBy(
+            () -> controller.refundGameWager(playerId, "short", null, validRefundRequest(), auth))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(
+            ex -> assertThat(((CasinoException) ex).getErrorCode()).isEqualTo("VALIDATION_ERROR"));
+    for (InternalRefundRequest invalid :
+        new InternalRefundRequest[] {
+          new InternalRefundRequest(
+              new BigDecimal("0.00"), "classic-3reel", "round-001", RefundReason.VOID),
+          new InternalRefundRequest(
+              new BigDecimal("1.999"), "classic-3reel", "round-001", RefundReason.VOID),
+          new InternalRefundRequest(
+              new BigDecimal("100000000000000000.00"),
+              "classic-3reel",
+              "round-001",
+              RefundReason.VOID),
+          new InternalRefundRequest(
+              new BigDecimal("2.50"), "Classic-3Reel", "round-001", RefundReason.VOID),
+          new InternalRefundRequest(
+              new BigDecimal("2.50"), "classic-3reel", "bad space", RefundReason.VOID)
+        }) {
+      assertThatThrownBy(
+              () -> controller.refundGameWager(playerId, "refund:round-001", null, invalid, auth))
+          .isInstanceOf(CasinoException.class)
+          .satisfies(ex -> {
+            CasinoException ce = (CasinoException) ex;
+            assertThat(ce.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(ce.getErrorCode()).isEqualTo("VALIDATION_ERROR");
+          });
+    }
+    verifyNoInteractions(walletService);
+  }
+
+  @Test
+  @DisplayName("REFUND validation rejects null request fields 400 before service call")
+  void refundValidationRejectsNullFields() {
+    var auth = authentication(Set.of("classic-3reel"));
+    UUID playerId = UUID.randomUUID();
+    List<InternalRefundRequest> nullFieldRequests =
+        List.of(
+            refundRequestWith(null, "classic-3reel", "round-001", RefundReason.VOID),
+            refundRequestWith(new BigDecimal("2.50"), "classic-3reel", null, RefundReason.VOID),
+            refundRequestWith(new BigDecimal("2.50"), null, "round-001", RefundReason.VOID),
+            refundRequestWith(new BigDecimal("2.50"), "classic-3reel", "round-001", null));
+    for (InternalRefundRequest request : nullFieldRequests) {
+      assertThatThrownBy(
+              () -> controller.refundGameWager(playerId, "refund:round-001", null, request, auth))
+          .isInstanceOf(CasinoException.class)
+          .satisfies(ex -> {
+            CasinoException ce = (CasinoException) ex;
+            assertThat(ce.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(ce.getErrorCode()).isEqualTo("VALIDATION_ERROR");
+          });
+    }
+    verifyNoInteractions(walletService);
+  }
+
+  private static InternalRefundRequest refundRequestWith(
+      @org.jspecify.annotations.Nullable BigDecimal amount,
+      @org.jspecify.annotations.Nullable String gameId,
+      @org.jspecify.annotations.Nullable String externalReferenceId,
+      @org.jspecify.annotations.Nullable RefundReason reason) {
+    InternalRefundRequest request = mock(InternalRefundRequest.class);
+    when(request.amount()).thenReturn(amount);
+    when(request.gameId()).thenReturn(gameId);
+    when(request.externalReferenceId()).thenReturn(externalReferenceId);
+    when(request.reason()).thenReturn(reason);
+    return request;
+  }
+
+  @Test
+  @DisplayName("Authorized REFUND delegates without re-applying per-service WAGER/PAYOUT caps")
+  void authorizedRefundDelegates() {
+    UUID playerId = UUID.randomUUID();
+    var auth = authentication(Set.of("classic-3reel"));
+    InternalRefundRequest request =
+        new InternalRefundRequest(
+            new BigDecimal("300000.00"), "classic-3reel", "round-001", RefundReason.REJECTED_WAGER);
+    WalletTransactionResponse response =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            TransactionType.REFUND,
+            new BigDecimal("300000.00"),
+            new BigDecimal("300000.00"),
+            "classic-3reel",
+            "round-001",
+            Instant.parse("2026-12-16T10:00:00Z"));
+    when(walletService.refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("300000.00"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.REJECTED_WAGER,
+            "slot-engine"))
+        .thenReturn(response);
+
+    var result = controller.refundGameWager(playerId, "refund:round-001", null, request, auth);
+
+    assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(result.getBody()).isEqualTo(response);
+    assertThat(result.getHeaders().getFirst("Cache-Control")).isEqualTo("no-store");
+    verify(walletService)
+        .refundGameWager(
+            playerId,
+            "refund:round-001",
+            new BigDecimal("300000.00"),
+            "round-001",
+            "classic-3reel",
+            RefundReason.REJECTED_WAGER,
+            "slot-engine");
+  }
+
+  private static InternalRefundRequest validRefundRequest() {
+    return new InternalRefundRequest(
+        new BigDecimal("2.50"), "classic-3reel", "round-001", RefundReason.VOID);
   }
 
   private static UsernamePasswordAuthenticationToken authentication(Set<String> allowedGameIds) {

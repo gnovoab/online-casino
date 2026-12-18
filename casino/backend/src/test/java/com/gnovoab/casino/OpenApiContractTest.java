@@ -47,6 +47,7 @@ class OpenApiContractTest {
     assertThat(body).doesNotContain("/v1/internal/");
     assertThat(body).contains("WAGER");
     assertThat(body).contains("PAYOUT");
+    assertThat(body).contains("REFUND");
     assertThat(body).contains("gameId");
     assertThat(body).contains("externalReferenceId");
 
@@ -73,8 +74,14 @@ class OpenApiContractTest {
     assertThat(internalYaml)
         .contains("/v1/internal/wallets/{playerId}/wagers")
         .contains("/v1/internal/wallets/{playerId}/payouts")
+        .contains("/v1/internal/wallets/{playerId}/refunds")
         .contains("/v1/internal/wallets/{playerId}/ledger-entries")
-        .contains("/.well-known/jwks.json");
+        .contains("/.well-known/jwks.json")
+        .contains("InternalRefundRequest")
+        .contains("refundGameWager")
+        .contains("SETTLEMENT_CONFLICT")
+        .contains("REFUND_EXCEEDS_WAGER")
+        .contains("REFUND_WINDOW_EXPIRED");
     assertThat(publicYaml)
         .doesNotContain("/v1/internal/")
         .doesNotContain("/.well-known/jwks.json")

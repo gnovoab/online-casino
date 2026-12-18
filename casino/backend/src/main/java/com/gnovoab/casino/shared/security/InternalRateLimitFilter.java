@@ -45,12 +45,15 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
       PathPatternParser.defaultInstance.parse("/v1/internal/wallets/*/wagers");
   private static final PathPattern PAYOUTS_PATTERN =
       PathPatternParser.defaultInstance.parse("/v1/internal/wallets/*/payouts");
+  private static final PathPattern REFUNDS_PATTERN =
+      PathPatternParser.defaultInstance.parse("/v1/internal/wallets/*/refunds");
   private static final PathPattern LEDGER_ENTRIES_PATTERN =
       PathPatternParser.defaultInstance.parse("/v1/internal/wallets/*/ledger-entries");
 
   private final InternalSecurityProperties properties;
   private final FixedWindowCounter wagerCounters;
   private final FixedWindowCounter payoutCounters;
+  private final FixedWindowCounter refundCounters;
   private final FixedWindowCounter lookupCounters;
   private final Semaphore bulkheadSemaphore;
 
@@ -63,6 +66,7 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
     this.properties = properties;
     this.wagerCounters = new FixedWindowCounter(clock, 60);
     this.payoutCounters = new FixedWindowCounter(clock, 60);
+    this.refundCounters = new FixedWindowCounter(clock, 60);
     this.lookupCounters = new FixedWindowCounter(clock, 60);
 
     // Bulkhead: 60% of HikariCP max pool size
@@ -138,6 +142,9 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
     if (HttpMethod.POST.matches(request.getMethod()) && PAYOUTS_PATTERN.matches(path)) {
       return EndpointType.PAYOUT;
     }
+    if (HttpMethod.POST.matches(request.getMethod()) && REFUNDS_PATTERN.matches(path)) {
+      return EndpointType.REFUND;
+    }
     if (HttpMethod.GET.matches(request.getMethod()) && LEDGER_ENTRIES_PATTERN.matches(path)) {
       return EndpointType.LOOKUP;
     }
@@ -151,6 +158,7 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
         switch (type) {
           case WAGER -> wagerCounters;
           case PAYOUT -> payoutCounters;
+          case REFUND -> refundCounters;
           case LOOKUP -> lookupCounters;
         };
 
@@ -158,6 +166,7 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
         switch (type) {
           case WAGER -> properties.wagerRateLimitPerMinute();
           case PAYOUT -> properties.payoutRateLimitPerMinute();
+          case REFUND -> properties.refundRateLimitPerMinute();
           case LOOKUP -> properties.lookupRateLimitPerMinute();
         };
 
@@ -210,6 +219,7 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
   private enum EndpointType {
     WAGER,
     PAYOUT,
+    REFUND,
     LOOKUP
   }
 

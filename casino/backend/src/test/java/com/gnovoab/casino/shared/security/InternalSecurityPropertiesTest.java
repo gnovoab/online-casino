@@ -47,6 +47,7 @@ class InternalSecurityPropertiesTest {
         600,
         600,
         600,
+        600,
         8192,
         0.60,
         clients);
@@ -79,6 +80,7 @@ class InternalSecurityPropertiesTest {
               300,
               30,
               true,
+              600,
               600,
               600,
               600,
@@ -130,6 +132,35 @@ class InternalSecurityPropertiesTest {
             properties(true, false, 300, 30, null)
                 .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
         .doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("Rate limits including refund budget must be positive")
+  void rateLimitsMustBePositive() {
+    for (int[] limits :
+        new int[][] {
+          {0, 600, 600, 600}, {600, 0, 600, 600}, {600, 600, 0, 600}, {600, 600, 600, 0}
+        }) {
+      InternalSecurityProperties props =
+          new InternalSecurityProperties(
+              true,
+              "casino-wallet-internal",
+              300,
+              30,
+              true,
+              limits[0],
+              limits[1],
+              limits[2],
+              limits[3],
+              8192,
+              0.60,
+              Map.of(
+                  "slot-engine",
+                  client(Map.of("kid-1", PEM), Set.of("classic-3reel"), null, null)));
+      assertThatThrownBy(() -> props.validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("rate limits must be positive");
+    }
   }
 
   @Test

@@ -4,6 +4,7 @@ import com.gnovoab.casino.shared.config.OpenApiConfig;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.AuthenticatedService;
 import com.gnovoab.casino.wallet.config.WalletProperties;
+import com.gnovoab.casino.wallet.domain.InternalRefundRequest;
 import com.gnovoab.casino.wallet.domain.InternalWalletMutationRequest;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.WalletTransactionResponse;
@@ -227,6 +228,86 @@ public class InternalWalletController {
     return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(response);
   }
 
+  @PostMapping("/refunds")
+  @SecurityRequirement(name = OpenApiConfig.INTERNAL_SERVICE_BEARER_AUTH_SCHEME)
+  @Operation(
+      operationId = "refundGameWager",
+      summary = "Credit a capped play-money refund for a voided selection or rejected wager",
+      description =
+          "Atomically credits a REFUND (>= 0.01, scale <= 2, capped by priorWager.amount) for an existing settled WAGER, "
+              + "locking players (FOR UPDATE) before wallets (FOR UPDATE) (ADR-007). "
+              + "Pre-DB validation & authorization: malformed playerId, missing/malformed Idempotency-Key, "
+              + "invalid reason/amount/gameId/externalReferenceId return 400 VALIDATION_ERROR; "
+              + "allowedGameIds is checked strictly before any DB access (403 GAME_ACCESS_DENIED). "
+              + "Mutual exclusion: PAYOUT and REFUND cannot both settle a reference (409 SETTLEMENT_CONFLICT). "
+              + "Refunds are permitted for ACTIVE players and SELF_EXCLUDED players within the configured settlement window "
+              + "(422 REFUND_WINDOW_EXPIRED when exceeded); reason is persisted internally and never returned in the response.")
+  @ApiResponses({
+    @ApiResponse(responseCode = "200", description = "Refund credited (or replayed idempotently)"),
+    @ApiResponse(responseCode = "400", description = "Validation error"),
+    @ApiResponse(
+        responseCode = "401",
+        description = "Missing, invalid, or expired internal service JWT"),
+    @ApiResponse(
+        responseCode = "403",
+        description = "GAME_ACCESS_DENIED, FORBIDDEN, or ineligible status"),
+    @ApiResponse(responseCode = "404", description = "Player not found"),
+    @ApiResponse(
+        responseCode = "409",
+        description =
+            "IDEMPOTENCY_KEY_CONFLICT, EXTERNAL_REFERENCE_CONFLICT, GAME_MISMATCH, or SETTLEMENT_CONFLICT"),
+    @ApiResponse(responseCode = "413", description = "Payload too large (> 8 KB)"),
+    @ApiResponse(
+        responseCode = "422",
+        description = "WAGER_NOT_FOUND, REFUND_EXCEEDS_WAGER, or REFUND_WINDOW_EXPIRED"),
+    @ApiResponse(
+        responseCode = "429",
+        description = "Rate limit exceeded (per-service REFUND budget)"),
+    @ApiResponse(
+        responseCode = "503",
+        description = "Service unavailable (lock timeout, deadlock, or bulkhead saturation)")
+  })
+  public ResponseEntity<WalletTransactionResponse> refundGameWager(
+      @Parameter(
+              description = "UUID of the target player whose PLAY wallet is being mutated",
+              required = true)
+          @PathVariable("playerId")
+          UUID playerId,
+      @Parameter(
+              description =
+                  "Deterministic idempotency key (8-128 printable non-whitespace ASCII chars)",
+              required = true)
+          @RequestHeader(name = "Idempotency-Key", required = true)
+          @Pattern(
+              regexp = "^[\\x21-\\x7E]{8,128}$",
+              message = "Idempotency-Key must be 8-128 printable non-whitespace ASCII characters")
+          @Nullable String idempotencyKey,
+      @Parameter(description = "Optional correlation ID for distributed tracing", required = false)
+          @RequestHeader(name = "X-Correlation-Id", required = false)
+          @Nullable String correlationId,
+      @Valid @RequestBody InternalRefundRequest request,
+      Authentication authentication) {
+
+    AuthenticatedService principal = requireServicePrincipal(authentication);
+    validateIdempotencyKey(idempotencyKey);
+    String validIdempotencyKey = java.util.Objects.requireNonNull(idempotencyKey);
+    validateRefundRequest(request);
+    validateAmountBounds(request.amount(), MAX_REFUND_AMOUNT);
+    requireAllowedGame(principal, request.gameId());
+
+    WalletTransactionResponse response =
+        walletService.refundGameWager(
+            playerId,
+            validIdempotencyKey,
+            request.amount(),
+            request.externalReferenceId(),
+            request.gameId(),
+            request.reason(),
+            principal.serviceId());
+
+    return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(response);
+  }
+
   @GetMapping("/ledger-entries")
   @SecurityRequirement(name = OpenApiConfig.INTERNAL_SERVICE_BEARER_AUTH_SCHEME)
   @Operation(
@@ -328,6 +409,7 @@ public class InternalWalletController {
       java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
 
   private static final BigDecimal MIN_GAME_AMOUNT = new BigDecimal("0.01");
+  private static final BigDecimal MAX_REFUND_AMOUNT = new BigDecimal("99999999999999999.99");
 
   private static void validateIdempotencyKey(@Nullable String idempotencyKey) {
     if (idempotencyKey == null) {
@@ -353,6 +435,22 @@ public class InternalWalletController {
         || request.amount() == null
         || request.externalReferenceId() == null
         || request.gameId() == null
+        || !EXTERNAL_REFERENCE_PATTERN.matcher(request.externalReferenceId()).matches()
+        || !GAME_ID_PATTERN.matcher(request.gameId()).matches()) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Request validation failed.");
+    }
+  }
+
+  private static void validateRefundRequest(InternalRefundRequest request) {
+    if (request == null
+        || request.amount() == null
+        || request.externalReferenceId() == null
+        || request.gameId() == null
+        || request.reason() == null
         || !EXTERNAL_REFERENCE_PATTERN.matcher(request.externalReferenceId()).matches()
         || !GAME_ID_PATTERN.matcher(request.gameId()).matches()) {
       throw new CasinoException(

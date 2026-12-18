@@ -3,6 +3,7 @@ package com.gnovoab.casino.wallet.service;
 import com.gnovoab.casino.shared.error.CasinoException;
 import com.gnovoab.casino.shared.security.PlayerAccessStatusPort;
 import com.gnovoab.casino.wallet.config.WalletProperties;
+import com.gnovoab.casino.wallet.domain.RefundReason;
 import com.gnovoab.casino.wallet.domain.TransactionPageResponse;
 import com.gnovoab.casino.wallet.domain.TransactionType;
 import com.gnovoab.casino.wallet.domain.Wallet;
@@ -36,6 +37,7 @@ public class WalletService {
       Pattern.compile("^[A-Za-z0-9._:/-]{1,128}$");
   private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("^[\\x21-\\x7E]{8,128}$");
   private static final BigDecimal MIN_GAME_AMOUNT = new BigDecimal("0.01");
+  private static final BigDecimal MAX_REFUND_AMOUNT = new BigDecimal("99999999999999999.99");
 
   private final WalletRepository walletRepository;
   private final PlayerAccessStatusPort playerAccessStatusPort;
@@ -106,6 +108,29 @@ public class WalletService {
     validateAmountBounds(amount, walletProperties.maxWagerAmount());
     return walletTransactionService.debitGameWager(
         playerId, idempotencyKey, amount, externalReferenceId, gameId, serviceId);
+  }
+
+  /** Internal game service refund credit (POST /v1/internal/wallets/{playerId}/refunds). */
+  public WalletTransactionResponse refundGameWager(
+      @Nullable UUID playerId,
+      String idempotencyKey,
+      @Nullable BigDecimal amount,
+      String externalReferenceId,
+      String gameId,
+      @Nullable RefundReason reason,
+      String serviceId) {
+    if (playerId == null || reason == null) {
+      throw validationError("Request validation failed.");
+    }
+    validateMutationInputs(idempotencyKey, externalReferenceId, gameId);
+    if (amount == null
+        || amount.scale() > 2
+        || amount.compareTo(MIN_GAME_AMOUNT) < 0
+        || amount.compareTo(MAX_REFUND_AMOUNT) > 0) {
+      throw validationError("Amount is outside the allowed bounds.");
+    }
+    return walletTransactionService.refund(
+        playerId, idempotencyKey, amount, externalReferenceId, gameId, reason, serviceId);
   }
 
   /** Internal game service payout credit (POST /v1/internal/wallets/{playerId}/payouts). */

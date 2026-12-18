@@ -57,6 +57,7 @@ class InternalServiceJwtAuthenticationFilterTest {
             600,
             600,
             600,
+            600,
             8192,
             0.60,
             Map.of(
@@ -345,6 +346,7 @@ class InternalServiceJwtAuthenticationFilterTest {
             300,
             30,
             true,
+            600,
             600,
             600,
             600,
