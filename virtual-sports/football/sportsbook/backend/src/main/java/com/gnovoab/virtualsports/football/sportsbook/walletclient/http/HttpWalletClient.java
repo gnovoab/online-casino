@@ -139,11 +139,17 @@ public class HttpWalletClient
         localAdmissionDeferred(),
         localAdmissionDeferred(),
         outcome -> outcome instanceof WagerOutcome.Confirmed,
-        outcome -> outcome instanceof WagerOutcome.Rejected);
+        outcome ->
+            outcome instanceof WagerOutcome.Rejected || isLocalWagerAdmissionDeferred(outcome));
   }
 
   private WagerOutcome localAdmissionDeferred() {
     return new WagerOutcome.Ambiguous("LOCAL_RATE_LIMIT");
+  }
+
+  private static boolean isLocalWagerAdmissionDeferred(Object outcome) {
+    return outcome instanceof WagerOutcome.Ambiguous ambiguous
+        && "LOCAL_RATE_LIMIT".equals(ambiguous.lastErrorCode());
   }
 
   private WagerAttempt wagerAttempt(

@@ -824,9 +824,42 @@ class HttpWalletClientTest {
   void pacerDeniedRetryPreservesStickyWagerAmbiguity() {
     HttpWalletClient oneTokenClient = build(properties(server.baseUrl(), 1));
     server.enqueue(StubResponse.of(502, ""));
-    assertThat(oneTokenClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
-        .isInstanceOf(WagerOutcome.Ambiguous.class);
+    WagerOutcome outcome =
+        oneTokenClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty());
+    assertThat(outcome).isInstanceOf(WagerOutcome.Ambiguous.class);
+    assertThat(((WagerOutcome.Ambiguous) outcome).lastErrorCode()).isEqualTo("WAGER_AMBIGUOUS");
     assertThat(server.requests()).hasSize(1);
+    assertThat(
+            resilience
+                .policies(WalletOperation.WAGER)
+                .circuitBreaker()
+                .getMetrics()
+                .getNumberOfFailedCalls())
+        .isEqualTo(1);
+  }
+
+  @Test
+  void localPacerDenialsDoNotOpenWagerCircuitBreaker() {
+    HttpWalletClient oneTokenClient = build(properties(server.baseUrl(), 1));
+    server.enqueue(ok("WAGER", "1.00"));
+    assertThat(oneTokenClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WagerOutcome.Confirmed.class);
+    for (int i = 0; i < 25; i++) {
+      WagerOutcome denied =
+          oneTokenClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty());
+      assertThat(denied).isInstanceOf(WagerOutcome.Ambiguous.class);
+      assertThat(((WagerOutcome.Ambiguous) denied).lastErrorCode()).isEqualTo("LOCAL_RATE_LIMIT");
+    }
+    assertThat(server.requests()).hasSize(1);
+    assertThat(resilience.policies(WalletOperation.WAGER).circuitBreaker().getState())
+        .isEqualTo(CircuitBreaker.State.CLOSED);
+    assertThat(
+            resilience
+                .policies(WalletOperation.WAGER)
+                .circuitBreaker()
+                .getMetrics()
+                .getNumberOfFailedCalls())
+        .isZero();
   }
 
   @Test
