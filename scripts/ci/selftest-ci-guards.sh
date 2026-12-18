@@ -94,4 +94,114 @@ junit 2 1 0; expect_fail "failed-test evidence" evidence_cmd com.example.app
 junit 2 0 0; expect_fail "missing JaCoCo package scope" evidence_cmd com.example.missing
 rm -f "$build/reports/jacoco/test/jacocoTestReport.xml"; expect_fail "missing JaCoCo report" evidence_cmd com.example.app
 expect_fail "missing OpenAPI spec fails validation" bash "$CI/check-openapi-contracts.sh" "$tmp/missing-openapi.yaml"
+# --- Stage 2 PR size measurement/report and strict policy (governed solo-owner exception) ---
+measure_cmd() { (cd "$repo" && bash "$CI/measure-pr-size.sh" "$@"); }
+policy_cmd() { (cd "$repo" && bash "$CI/validate-pr-size-policy.sh" --owner gnovoab "$@"); }
+expect_measure_fail() {
+  local name="$1" code="$2" err; shift 2
+  if err="$(measure_cmd "$@" 2>&1 >/dev/null)"; then fail "$name unexpectedly passed"; fi
+  [[ "$err" == *"ERROR[$code]"* ]] || fail "$name wrong code: $err"
+  pass "$name"
+}
+expect_policy_result() {
+  local name="$1" expected="$2" code="$3" out; shift 3
+  if [[ "$expected" == PASS ]]; then out="$(policy_cmd "$@" 2>/dev/null)" || fail "$name failed: $out"
+  elif out="$(policy_cmd "$@" 2>/dev/null)"; then fail "$name unexpectedly passed"; fi
+  [[ "$out" == *"\"reason_code\": \"$code\""* ]] || fail "$name wrong reason code: $out"
+  pass "$name"
+}
+expect_policy_pass() { expect_policy_result "$1" PASS "$2" "${@:3}"; }
+expect_policy_fail() { expect_policy_result "$1" FAIL "$2" "${@:3}"; }
+decision_url="https://github.com/gnovoab/ai-task-board/issues/146#issuecomment-7842289434"
+record_body() {
+  printf 'OWNER-SIZE-EXCEPTION-AUTHORIZED\npr=%s\nhead-sha=%s\nmeasured-non-test-lines=%s\ndefault-ceiling=400\nauthorized-max-lines=%s\njustification=atomic schema and lock ordering change\ndecision-reference=%s\nEND-OWNER-SIZE-EXCEPTION-AUTHORIZED\n' "$3" "$2" "$4" "$5" "$decision_url" > "$1"
+}
+comments_json() {
+  python3 - "$@" <<'PY'
+import json, sys
+out, items = sys.argv[1], []
+for i, spec in enumerate(sys.argv[2:]):
+    kind, login, body = spec.split("|", 2)
+    items.append({"id": 42 + i, "author": {"login": login, "type": kind}, "body": open(body, encoding="utf-8").read()})
+open(out, "w", encoding="utf-8").write(json.dumps(items))
+PY
+}
+small_head="$(git -C "$repo" rev-parse small)"
+out="$(measure_cmd --base "$base" --head "$small_head" --pr 80 --author dev)" || fail "measure small: $out"
+[[ "$out" == *'"over_ceiling": false'* && "$out" == *'"non_test_changed_lines": 1'* && "$out" == *'"ceiling": 400'* ]] || fail "small report: $out"
+pass "measurement reports within-ceiling PR fields and exits 0"
+out="$(measure_cmd --base "$base" --head "$testonly_head" --pr 80 --author dev)" || fail "measure testonly: $out"
+[[ "$out" == *'"non_test_changed_lines": 1'* && "$out" == *'"test_changed_lines": 501'* ]] || fail "testonly report: $out"
+pass "measurement preserves test exclusion and reports test lines"
+out="$(measure_cmd --base "$base" --head "$over_head" --pr 80 --author dev)" || fail "over measurement must exit 0: $out"
+[[ "$out" == *'"over_ceiling": true'* && "$out" == *'"non_test_changed_lines": 401'* ]] || fail "over report: $out"
+pass "over-ceiling mechanical report succeeds with over_ceiling=true"
+out="$(measure_cmd --base "$base" --head "$binary_head" --pr 80 --author dev)" || fail "binary measurement: $out"
+[[ "$out" == *'"binary_non_test_files": 1'* && "$out" == *'"non_test_changed_lines": 401'* ]] || fail "binary report: $out"
+pass "binary non-test sentinel semantics preserved"
+out="$(measure_cmd --base "$base" --head "$prod_head" --pr 80 --author dev)" || fail "prodfalse measurement: $out"
+[[ "$out" == *'"non_test_changed_lines": 401'* ]] || fail "production .test. path report: $out"
+pass "production .test. path still counted as non-test"
+rename_head="$(git -C "$repo" rev-parse rename_out)"
+out="$(measure_cmd --base "$base" --head "$rename_head" --pr 80 --author dev)" || fail "rename measurement: $out"
+[[ "$out" == *'"non_test_changed_lines": 0'* && "$out" == *'"over_ceiling": false'* ]] || fail "rename report: $out"
+pass "rename accounting preserved"
+expect_measure_fail "measurement rejects short base SHA" INVALID_BASE_SHA --base "${base:0:39}" --head "$over_head" --pr 80 --author dev
+expect_measure_fail "measurement rejects invalid head SHA" INVALID_HEAD_SHA --base "$base" --head "abc" --pr 80 --author dev
+expect_measure_fail "measurement rejects invalid PR number" INVALID_PR_NUMBER --base "$base" --head "$over_head" --pr 0 --author dev
+expect_measure_fail "measurement fails closed when diff is unavailable" DIFF_FAILED --base "$base" --head "0000000000000000000000000000000000000000" --pr 80 --author dev
+fakebin="$tmp/fakebin"; mkdir -p "$fakebin"
+printf '#!/usr/bin/env bash\nprintf "1\\tnot-a-number\\tprod.txt\\n"\n' > "$fakebin/git"; chmod +x "$fakebin/git"
+err="$(cd "$repo" && PATH="$fakebin:$PATH" bash "$CI/measure-pr-size.sh" --base "$base" --head "$over_head" --pr 80 --author dev 2>&1 >/dev/null || true)"
+[[ "$err" == *"ERROR[MALFORMED_NUMSTAT]"* ]] || fail "malformed numstat: $err"
+pass "malformed numstat fails closed"
+printf '#!/usr/bin/env bash\nexit 2\n' > "$fakebin/git"
+err="$(cd "$repo" && PATH="$fakebin:$PATH" bash "$CI/measure-pr-size.sh" --base "$base" --head "$over_head" --pr 80 --author dev 2>&1 >/dev/null || true)"
+[[ "$err" == *"ERROR[DIFF_FAILED]"* ]] || fail "git tooling failure: $err"
+pass "git tooling failure fails closed"
+expect_policy_pass "policy passes within ceiling without comments evidence" WITHIN_CEILING --base "$base" --head "$small_head" --pr 80 --author dev
+expect_policy_fail "over-ceiling without comments evidence fails" COMMENTS_EVIDENCE_MISSING --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/missing-comments.json"
+printf '[]' > "$tmp/empty-comments.json"
+expect_policy_fail "over-ceiling with no owner record fails" OWNER_EXCEPTION_REQUIRED --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/empty-comments.json"
+record_body "$tmp/body-valid.txt" "$over_head" 80 401 420
+comments_json "$tmp/comments.json" "User|gnovoab|$tmp/body-valid.txt"
+expect_policy_pass "valid owner-authored record authorises current head" OWNER_EXCEPTION_AUTHORIZED --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments.json"
+expect_policy_pass "solo owner-authored PR uses governed owner exception" OWNER_EXCEPTION_AUTHORIZED --base "$base" --head "$over_head" --pr 80 --author gnovoab --comments "$tmp/comments.json"
+record_body "$tmp/body-stale.txt" "$prod_head" 80 401 420
+comments_json "$tmp/comments-stale.json" "User|gnovoab|$tmp/body-stale.txt"
+expect_policy_fail "record for different head SHA fails as stale" STALE_EXCEPTION_HEAD_SHA --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-stale.json"
+comments_json "$tmp/comments-fresh.json" "User|gnovoab|$tmp/body-stale.txt" "User|gnovoab|$tmp/body-valid.txt"
+expect_policy_pass "fresh current-head record required after head change and passes" OWNER_EXCEPTION_AUTHORIZED --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-fresh.json"
+printf 'SIZE-EXCEPTION-APPROVED head-sha=%s\n' "$over_head" > "$tmp/body-legacy.txt"
+comments_json "$tmp/comments-legacy.json" "User|gnovoab|$tmp/body-legacy.txt"
+expect_policy_fail "legacy marker cannot bypass strict policy" LEGACY_EXCEPTION_MARKER_NOT_ACCEPTED --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-legacy.json"
+expect_policy_fail "policy fails closed on measurement error" MEASUREMENT_FAILED --base "$base" --head "short" --pr 80 --author dev --comments "$tmp/comments.json"
+expect_record_fail() { local name="$1" code="$2" body="$3"; comments_json "$tmp/comments-bad.json" "User|gnovoab|$body"; expect_policy_fail "$name" "$code" --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-bad.json"; }
+mutate_record() { sed "$1" "$tmp/body-valid.txt" > "$tmp/body-bad.txt"; }
+mutate_record '/^decision-reference=/d'; expect_record_fail "missing record field fails" EXCEPTION_RECORD_MALFORMED "$tmp/body-bad.txt"
+mutate_record '/^pr=80$/p'; expect_record_fail "duplicate record field fails" EXCEPTION_RECORD_MALFORMED "$tmp/body-bad.txt"
+mutate_record 's/^OWNER-SIZE-EXCEPTION-AUTHORIZED$/OWNER-SIZE-EXCEPTION-AUTHORIZED typo/'; expect_record_fail "malformed record marker fails" EXCEPTION_RECORD_MALFORMED "$tmp/body-bad.txt"
+mutate_record 's/^pr=80$/pr 80/'; expect_record_fail "malformed record field format fails" EXCEPTION_RECORD_MALFORMED "$tmp/body-bad.txt"
+record_body "$tmp/body-bad.txt" "$over_head" 80 -1 420; expect_record_fail "negative line count fails" EXCEPTION_INVALID_INTEGER "$tmp/body-bad.txt"
+record_body "$tmp/body-bad.txt" "$over_head" abc 401 420; expect_record_fail "non-integer PR fails" EXCEPTION_INVALID_INTEGER "$tmp/body-bad.txt"
+record_body "$tmp/body-bad.txt" not-a-full-sha 80 401 420; expect_record_fail "malformed record head SHA fails" EXCEPTION_INVALID_HEAD_SHA "$tmp/body-bad.txt"
+mutate_record 's/^justification=.*/justification=/'; expect_record_fail "empty justification fails" EXCEPTION_JUSTIFICATION_INVALID "$tmp/body-bad.txt"
+mutate_record 's#^decision-reference=.*#decision-reference=not-a-url#'; expect_record_fail "malformed decision reference fails" EXCEPTION_DECISION_REFERENCE_INVALID "$tmp/body-bad.txt"
+mutate_record 's/^default-ceiling=400$/default-ceiling=500/'; expect_record_fail "wrong default ceiling fails" EXCEPTION_DEFAULT_CEILING_MISMATCH "$tmp/body-bad.txt"
+record_body "$tmp/body-bad.txt" "$over_head" 81 401 420; expect_record_fail "wrong PR number fails" EXCEPTION_PR_MISMATCH "$tmp/body-bad.txt"
+record_body "$tmp/body-bad.txt" "$over_head" 80 400 420; expect_record_fail "mismatched measured lines fails" EXCEPTION_MEASURED_LINES_MISMATCH "$tmp/body-bad.txt"
+record_body "$tmp/body-bad.txt" "$over_head" 80 401 400; expect_record_fail "measured above authorised maximum fails" EXCEPTION_AUTHORIZED_MAX_EXCEEDED "$tmp/body-bad.txt"
+comments_json "$tmp/comments-bad.json" "User|mallory|$tmp/body-valid.txt"
+expect_policy_fail "untrusted record author fails" UNTRUSTED_EXCEPTION_AUTHOR --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-bad.json"
+comments_json "$tmp/comments-bad.json" "Bot|gnovoab|$tmp/body-valid.txt"
+expect_policy_fail "bot record author fails" UNTRUSTED_EXCEPTION_AUTHOR --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-bad.json"
+comments_json "$tmp/comments-bad.json" "User|gnovoab|$tmp/body-valid.txt" "User|gnovoab|$tmp/body-valid.txt"
+expect_policy_fail "duplicate current-head records fail closed" EXCEPTION_RECORD_DUPLICATE_OR_CONFLICTING --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-bad.json"
+record_body "$tmp/body-valid-conflict.txt" "$over_head" 80 401 430
+comments_json "$tmp/comments-bad.json" "User|gnovoab|$tmp/body-valid.txt" "User|gnovoab|$tmp/body-valid-conflict.txt"
+expect_policy_fail "conflicting current-head records fail closed" EXCEPTION_RECORD_DUPLICATE_OR_CONFLICTING --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-bad.json"
+printf '{bad json' > "$tmp/bad-comments.json"
+expect_policy_fail "malformed comments JSON fails closed" COMMENTS_JSON_INVALID --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/bad-comments.json"
+printf '{"comments":"wrong-shape"}' > "$tmp/shape-comments.json"
+expect_policy_fail "malformed comments JSON shape fails closed" COMMENTS_JSON_INVALID --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/shape-comments.json"
 echo "All CI guard self-tests passed."
