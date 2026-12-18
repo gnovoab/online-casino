@@ -133,7 +133,69 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Mechanical advisory evidence only: selftests, OpenAPI lint, trusted base-branch report-only size
+  # measurement. Never fails on over-ceiling; only pr-size-policy is authoritative for enforcement.
   pr-evidence:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run CI guard self-tests
+        run: bash scripts/ci/selftest-ci-guards.sh
+      - name: Measure PR size with trusted base-branch scripts (report only)
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          TRUSTED_DIR: ${{ runner.temp }}/trusted-base
+          PYTHONSAFEPATH: "1"
+        run: |
+          set -euo pipefail
+          git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null
+          git rev-parse --verify "${PR_HEAD_SHA}^{commit}" >/dev/null
+          mkdir -p "$TRUSTED_DIR/scripts/ci"
+          git show "$PR_BASE_SHA:scripts/ci/measure-pr-size.sh" > "$TRUSTED_DIR/scripts/ci/measure-pr-size.sh"
+          git show "$PR_BASE_SHA:scripts/ci/pr_size.py" > "$TRUSTED_DIR/scripts/ci/pr_size.py"
+          bash "$TRUSTED_DIR/scripts/ci/measure-pr-size.sh" --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" --pr "$PR_NUMBER" --author "$PR_AUTHOR" > "$RUNNER_TEMP/pr-size-report.json"
+      - name: Publish mechanical PR size report summary
+        if: always()
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -s "$RUNNER_TEMP/pr-size-report.json" ]; then
+            {
+              echo "### Mechanical advisory PR size report (report-only; never fails on over-ceiling; only pr-size-policy is authoritative for enforcement)"
+              echo "Trusted base-branch measurement scripts source: \`$PR_BASE_SHA\`"
+              echo '```json'
+              cat "$RUNNER_TEMP/pr-size-report.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload mechanical PR size report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr-size-report
+          path: ${{ runner.temp }}/pr-size-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Lint OpenAPI contracts
+        run: bash scripts/ci/check-openapi-contracts.sh
+
+  # Strict policy; non-required during observation. Runs only trusted base-branch scripts and never
+  # checks out/executes PR code. Procedural owner-authorized governance is not technically independent
+  # human approval; accepted residual risk: PR-modified workflow YAML can alter jobs/status names.
+  pr-size-policy:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -143,26 +205,103 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
-      - name: Run CI guard self-tests
-        run: bash scripts/ci/selftest-ci-guards.sh
-      - name: Collect PR comments for size-exception audit
+          persist-credentials: false
+      - name: Verify trusted base checkout and exact PR head object
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PR_BASE_SHA"
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD_SHA"
+      - name: Collect PR comments only (no PR body) for owner exception validation
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh pr view "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --json comments --jq '.comments' > "$RUNNER_TEMP/pr-comments.json"
-      - name: Check non-test PR size against canonical 400-line ceiling
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments' > "$RUNNER_TEMP/pr-comments.json"
+      - name: Enforce strict PR size policy with trusted base-branch scripts
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_COMMENTS_FILE: ${{ runner.temp }}/pr-comments.json
+        run: bash scripts/ci/validate-pr-size-policy.sh --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" --pr "$PR_NUMBER" --author "$PR_AUTHOR" --comments "$PR_COMMENTS_FILE" --owner "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/pr-size-policy.json"
+      - name: Publish strict PR size policy summary
+        if: always()
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -s "$RUNNER_TEMP/pr-size-policy.json" ]; then
+            {
+              echo "### Strict PR size policy result (non-required observation; procedural owner-authorized governance, not independent human approval)"
+              echo "Trusted base-branch policy scripts source: \`$PR_BASE_SHA\`"
+              echo '```json'
+              cat "$RUNNER_TEMP/pr-size-policy.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload strict PR size policy result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr-size-policy-result
+          path: ${{ runner.temp }}/pr-size-policy.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Transitional non-required legacy compatibility only; it never authorizes pr-size-policy and
+  # must not become required. Retirement/required migration requires separate human approval.
+  # Exact PR head is provided by a no-checkout worktree (no PR files in cwd) and PYTHONSAFEPATH=1.
+  pr-evidence-legacy:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare trusted legacy script and exact PR head worktree
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PR_BASE_SHA"
+          cp scripts/ci/check-pr-size.sh "$RUNNER_TEMP/check-pr-size-legacy-trusted.sh"
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD_SHA"
+          git worktree add --detach --no-checkout "$RUNNER_TEMP/legacy-pr-head" "$PR_HEAD_SHA"
+      - name: Collect PR comments for legacy compatibility audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments' > "$RUNNER_TEMP/pr-comments.json"
+      - name: Transitional legacy size check (does not bypass pr-size-policy)
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_COMMENTS_FILE: ${{ runner.temp }}/pr-comments.json
           SIZE_EXCEPTION_APPROVERS: ${{ github.repository_owner }}
-        run: bash scripts/ci/check-pr-size.sh
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "22"
-      - name: Lint OpenAPI contracts
-        run: bash scripts/ci/check-openapi-contracts.sh
+          LEGACY_HEAD_DIR: ${{ runner.temp }}/legacy-pr-head
+          PYTHONSAFEPATH: "1"
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
+          cd "$LEGACY_HEAD_DIR"
+          bash "$RUNNER_TEMP/check-pr-size-legacy-trusted.sh"
 
   security:
     runs-on: ubuntu-latest
