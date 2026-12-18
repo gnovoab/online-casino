@@ -29,6 +29,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Run Gradle check (Spotless, Error Prone, NullAway, ArchUnit, Tests, JaCoCo)
         run: ./gradlew check --no-daemon
+      - name: Verify JUnit and JaCoCo evidence
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/verify-test-evidence.sh" --build-dir "$GITHUB_WORKSPACE/casino/backend/build" --package-prefix com.gnovoab.casino.player --package-prefix com.gnovoab.casino.wallet --package-prefix com.gnovoab.casino.shared.security
       - name: Run Pitest mutation testing
         run: ./gradlew pitest --no-daemon
       - name: Build backend bootJar
@@ -78,6 +80,89 @@ jobs:
           path: casino/frontend/coverage/
           if-no-files-found: ignore
           retention-days: 7
+
+  slot-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Determine whether slot-engine checks are required
+        id: slot_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/ci/detect-slot-engine-changes.sh
+      - name: Report slot-engine scope decision
+        run: |
+          echo "slot-engine checks required: ${{ steps.slot_scope.outputs.changed }} (${{ steps.slot_scope.outputs.reason }})"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        if: steps.slot_scope.outputs.changed == 'true'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        if: steps.slot_scope.outputs.changed == 'true'
+      - name: Run slot-engine check (Spotless, Checkstyle, Error Prone, NullAway, ArchUnit, Tests, JaCoCo)
+        if: steps.slot_scope.outputs.changed == 'true'
+        working-directory: casino-games/slot-engine/backend
+        run: ./gradlew check --no-daemon
+      - name: Verify slot-engine JUnit and JaCoCo evidence
+        if: steps.slot_scope.outputs.changed == 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/verify-test-evidence.sh" --build-dir "$GITHUB_WORKSPACE/casino-games/slot-engine/backend/build" --package-prefix com.gnovoab.casino.slot
+      - name: Run slot-engine Pitest mutation testing
+        if: steps.slot_scope.outputs.changed == 'true'
+        working-directory: casino-games/slot-engine/backend
+        run: ./gradlew pitest --no-daemon
+      - name: Run slot-engine math verification
+        if: steps.slot_scope.outputs.changed == 'true'
+        working-directory: casino-games/slot-engine/backend
+        run: ./gradlew verifySlotMath --no-daemon
+      - name: Upload slot-engine reports
+        if: always() && steps.slot_scope.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: slot-engine-reports
+          path: |
+            casino-games/slot-engine/backend/build/test-results/
+            casino-games/slot-engine/backend/build/reports/tests/
+            casino-games/slot-engine/backend/build/reports/jacoco/
+            casino-games/slot-engine/backend/build/reports/pitest/
+            casino-games/slot-engine/backend/build/verification/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  pr-evidence:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Run CI guard self-tests
+        run: bash scripts/ci/selftest-ci-guards.sh
+      - name: Collect PR comments for size-exception audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr view "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --json comments --jq '.comments' > "$RUNNER_TEMP/pr-comments.json"
+      - name: Check non-test PR size against canonical 400-line ceiling
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_COMMENTS_FILE: ${{ runner.temp }}/pr-comments.json
+          SIZE_EXCEPTION_APPROVERS: ${{ github.repository_owner }}
+        run: bash scripts/ci/check-pr-size.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Lint OpenAPI contracts
+        run: bash scripts/ci/check-openapi-contracts.sh
 
   security:
     runs-on: ubuntu-latest

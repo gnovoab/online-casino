@@ -29,6 +29,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Run engine check (Spotless, Checkstyle, Error Prone, NullAway, ArchUnit, Tests, JaCoCo)
         run: ./gradlew :engine:check --no-daemon
+      - name: Verify engine JUnit and JaCoCo evidence
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/verify-test-evidence.sh" --build-dir "$GITHUB_WORKSPACE/virtual-sports/football/engine/backend/build" --package-prefix com.gnovoab.virtualsports.football.engine
       - name: Run engine Pitest mutation testing
         run: ./gradlew :engine:pitest --no-daemon
       - name: Build engine bootJar
@@ -68,6 +70,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Run sportsbook check (Spotless, Checkstyle, Error Prone, NullAway, ArchUnit, Tests, JaCoCo)
         run: ./gradlew :sportsbook:check --no-daemon
+      - name: Verify sportsbook JUnit and JaCoCo evidence
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/verify-test-evidence.sh" --build-dir "$GITHUB_WORKSPACE/virtual-sports/football/sportsbook/backend/build" --package-prefix com.gnovoab.virtualsports.football.sportsbook
       - name: Run sportsbook Pitest mutation testing
         run: ./gradlew :sportsbook:pitest --no-daemon
       - name: Build sportsbook bootJar
@@ -118,10 +122,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - name: Secrets scan (Gitleaks)
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Secret scanning runs once in the required `security` job (casino-ci.yml), same
+      # repo-wide config/version/scope; this job keeps its Trivy image scans.
       - name: Download engine bootJar artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
