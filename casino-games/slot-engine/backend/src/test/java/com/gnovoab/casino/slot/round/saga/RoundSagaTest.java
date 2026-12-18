@@ -183,6 +183,7 @@ class RoundSagaTest {
     assertThat(commit.applied()).isTrue();
     assertThat(commit.totalWinMinorUnits()).isEqualTo(5_000L);
     assertThat(commit.round().status()).isEqualTo(RoundStatus.PAYOUT_PENDING);
+    assertThat(rng.invocations()).isEqualTo(3);
     verify(persistence, never())
         .commitWagerConfirmedSettled(
             any(),
@@ -228,6 +229,7 @@ class RoundSagaTest {
     assertThat(commit.applied()).isFalse();
     assertThat(commit.totalWinMinorUnits()).isZero();
     assertThat(commit.round()).isEqualTo(alreadyResolved);
+    assertThat(rng.invocations()).isEqualTo(3);
   }
 
   @Test
@@ -266,6 +268,7 @@ class RoundSagaTest {
     assertThat(commit.applied()).isFalse();
     assertThat(commit.totalWinMinorUnits()).isZero();
     assertThat(commit.round()).isEqualTo(alreadyResolved);
+    assertThat(rng.invocations()).isEqualTo(3);
   }
 
   @Test
@@ -362,12 +365,22 @@ class RoundSagaTest {
 
     RoundFence initiated = new RoundFence(roundId, RoundStatus.INITIATED, token);
     RoundFence payout = new RoundFence(roundId, RoundStatus.PAYOUT_PENDING, token);
-    assertThat(saga.markWagerUnknown(initiated, T0.plusSeconds(30)).applied()).isFalse();
-    assertThat(saga.markFailed(initiated, "WAGER_NOT_COMMITTED", 503).applied()).isFalse();
-    assertThat(saga.settlePayout(payout, 14_900L).applied()).isFalse();
-    assertThat(saga.releasePayoutTransient(payout, T0.plusSeconds(30)).applied()).isFalse();
-    assertThat(saga.markReconciliationRequired(payout).applied()).isFalse();
-    assertThat(saga.markReconciliationRequired(payout).round()).isEqualTo(resolved);
+    GuardedTransition unknownRace = saga.markWagerUnknown(initiated, T0.plusSeconds(30));
+    GuardedTransition failedRace = saga.markFailed(initiated, "WAGER_NOT_COMMITTED", 503);
+    GuardedTransition settledRace = saga.settlePayout(payout, 14_900L);
+    GuardedTransition transientRace = saga.releasePayoutTransient(payout, T0.plusSeconds(30));
+    GuardedTransition reconciliationRace = saga.markReconciliationRequired(payout);
+    assertThat(unknownRace.applied()).isFalse();
+    assertThat(failedRace.applied()).isFalse();
+    assertThat(settledRace.applied()).isFalse();
+    assertThat(transientRace.applied()).isFalse();
+    assertThat(reconciliationRace.applied()).isFalse();
+    assertThat(unknownRace.round()).isEqualTo(resolved);
+    assertThat(failedRace.round()).isEqualTo(resolved);
+    assertThat(settledRace.round()).isEqualTo(resolved);
+    assertThat(transientRace.round()).isEqualTo(resolved);
+    assertThat(reconciliationRace.round()).isEqualTo(resolved);
+    assertThat(rng.invocations()).isZero();
   }
 
   @Test

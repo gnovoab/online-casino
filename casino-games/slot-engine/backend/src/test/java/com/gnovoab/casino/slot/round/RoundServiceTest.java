@@ -776,6 +776,9 @@ class RoundServiceTest {
         .thenReturn(1);
     when(walletPort.payout(any(PayoutCommand.class)))
         .thenReturn(new PayoutOutcome.Confirmed(14_900L));
+    when(persistence.settlePayout(
+            eq(roundId), eq(RoundStatus.PAYOUT_PENDING), any(), eq(T0), eq(14_900L)))
+        .thenReturn(1);
 
     CreateRoundOutcome outcome = service.createRound(player, GAME_ID, KEY, BODY);
 
