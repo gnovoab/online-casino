@@ -133,8 +133,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Mechanical evidence only: selftests, OpenAPI lint, trusted base-branch report-only size measurement.
-  # Never fails on over-ceiling; strict enforcement lives in pr-size-policy (separate non-required check).
+  # Mechanical advisory evidence only: selftests, OpenAPI lint, trusted base-branch report-only size
+  # measurement. Never fails on over-ceiling; only pr-size-policy is authoritative for enforcement.
   pr-evidence:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -145,6 +145,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Run CI guard self-tests
         run: bash scripts/ci/selftest-ci-guards.sh
       - name: Measure PR size with trusted base-branch scripts (report only)
@@ -154,6 +155,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           TRUSTED_DIR: ${{ runner.temp }}/trusted-base
+          PYTHONSAFEPATH: "1"
         run: |
           set -euo pipefail
           git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null
@@ -169,7 +171,7 @@ jobs:
         run: |
           if [ -s "$RUNNER_TEMP/pr-size-report.json" ]; then
             {
-              echo "### Mechanical PR size report (report-only; never fails on over-ceiling)"
+              echo "### Mechanical advisory PR size report (report-only; never fails on over-ceiling; only pr-size-policy is authoritative for enforcement)"
               echo "Trusted base-branch measurement scripts source: \`$PR_BASE_SHA\`"
               echo '```json'
               cat "$RUNNER_TEMP/pr-size-report.json"
@@ -254,6 +256,7 @@ jobs:
 
   # Transitional non-required legacy compatibility only; it never authorizes pr-size-policy and
   # must not become required. Retirement/required migration requires separate human approval.
+  # Exact PR head is provided by a no-checkout worktree (no PR files in cwd) and PYTHONSAFEPATH=1.
   pr-evidence-legacy:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -267,7 +270,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Prepare trusted legacy script and exact PR head measurement
+      - name: Prepare trusted legacy script and exact PR head worktree
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -278,7 +281,7 @@ jobs:
           cp scripts/ci/check-pr-size.sh "$RUNNER_TEMP/check-pr-size-legacy-trusted.sh"
           git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
           test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD_SHA"
-          git checkout --quiet --detach "$PR_HEAD_SHA"
+          git worktree add --detach --no-checkout "$RUNNER_TEMP/legacy-pr-head" "$PR_HEAD_SHA"
       - name: Collect PR comments for legacy compatibility audit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -291,7 +294,14 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_COMMENTS_FILE: ${{ runner.temp }}/pr-comments.json
           SIZE_EXCEPTION_APPROVERS: ${{ github.repository_owner }}
-        run: bash "$RUNNER_TEMP/check-pr-size-legacy-trusted.sh"
+          LEGACY_HEAD_DIR: ${{ runner.temp }}/legacy-pr-head
+          PYTHONSAFEPATH: "1"
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
+          cd "$LEGACY_HEAD_DIR"
+          bash "$RUNNER_TEMP/check-pr-size-legacy-trusted.sh"
 
   security:
     runs-on: ubuntu-latest
