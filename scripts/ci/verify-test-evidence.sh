@@ -21,9 +21,7 @@ exec python3 - "${test_results_dir:-$build_dir/test-results/test}" "${jacoco_rep
 import glob, sys, xml.etree.ElementTree as ET
 from pathlib import Path
 tr, jacoco, *prefixes = sys.argv[1:]
-def fail(message):
-    print(f"ERROR: {message}", file=sys.stderr)
-    raise SystemExit(1)
+def fail(message): print(f"ERROR: {message}", file=sys.stderr); raise SystemExit(1)
 files = sorted(glob.glob(str(Path(tr) / "TEST-*.xml")))
 if not files:
     fail(f"no JUnit XML files found in {tr}")

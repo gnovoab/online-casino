@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Enforces the canonical non-test PR size ceiling (~400 changed lines) using
-# git diff --numstat base...HEAD. An over-ceiling PR needs a head-SHA-bound
-# approval comment from a non-author code owner:
+# Enforces the canonical ~400 non-test PR size ceiling with git diff --numstat.
+# Over-ceiling PRs need a PR-comment marker from a non-author code owner (never PR body):
 #   SIZE-EXCEPTION-APPROVED head-sha=<40-char-full-sha>
-# Markers are read only from authenticated PR comments (never the PR body).
 set -euo pipefail
 exec python3 - "$@" <<'PY'
 import json, os, re, subprocess, sys
@@ -15,9 +13,7 @@ author = args.get("--author", os.environ.get("PR_AUTHOR", ""))
 ceiling = int(args.get("--ceiling", os.environ.get("PR_SIZE_CEILING", "400")))
 comments_file = args.get("--comments", os.environ.get("PR_COMMENTS_FILE", ""))
 approvers = {a.lower() for a in re.split(r"[,\s]+", args.get("--approvers", os.environ.get("SIZE_EXCEPTION_APPROVERS", os.environ.get("GITHUB_REPOSITORY_OWNER", "gnovoab")))) if a}
-def fail(message):
-    print(f"ERROR: {message}", file=sys.stderr)
-    raise SystemExit(1)
+def fail(message): print(f"ERROR: {message}", file=sys.stderr); raise SystemExit(1)
 if not base:
     fail("PR_BASE_SHA/--base is required")
 if not re.fullmatch(r"[0-9a-f]{40}", head):
@@ -27,12 +23,14 @@ try:
 except subprocess.CalledProcessError:
     fail(f"cannot compute diff from {base}")
 def is_test(path):
-    return "/src/test/" in path or path.startswith("src/test/") or ".test." in path or ".spec." in path or path.startswith("e2e/") or "/e2e/" in path
+    parts = path.split("/")
+    return "/src/test/" in "/" + path or "e2e" in parts[:-1] or bool(re.fullmatch(r".+\.(test|spec)\.[^/]+", parts[-1]))
 total = 0
 for line in numstat.splitlines():
     added, deleted, path = line.split("\t", 2)
-    if not is_test(path) and added != "-" and deleted != "-":
-        total += int(added) + int(deleted)
+    if is_test(path):
+        continue
+    total += ceiling + 1 if added == "-" or deleted == "-" else int(added) + int(deleted)
 print(f"Non-test PR diff: {total} changed lines (ceiling {ceiling})")
 if total <= ceiling:
     print("PR size gate PASS")
@@ -57,7 +55,7 @@ for comment in comments:
     if not shas:
         continue
     login = ((comment.get("author") or comment.get("user") or {}).get("login") or "").lower()
-    user_type = (comment.get("user") or {}).get("type") or ""
+    user_type = (comment.get("author") or {}).get("type") or (comment.get("user") or {}).get("type") or ""
     cid = comment.get("id") or comment.get("url") or "unknown"
     for sha in shas:
         if sha != head:
