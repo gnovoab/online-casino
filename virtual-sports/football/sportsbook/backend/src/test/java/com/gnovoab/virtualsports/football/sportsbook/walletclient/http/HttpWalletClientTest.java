@@ -385,12 +385,10 @@ class HttpWalletClientTest {
     server.enqueue(ok("WAGER", "1.00"));
     assertThat(limitedClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
         .isInstanceOf(WagerOutcome.Confirmed.class);
+    int beforeDenied = server.requests().size();
     assertThat(limitedClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
-        .isEqualTo(
-            new WagerOutcome.Rejected(
-                SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
-                503,
-                SportsbookErrorCode.SERVICE_UNAVAILABLE));
+        .isInstanceOf(WagerOutcome.Ambiguous.class);
+    assertThat(server.requests()).hasSize(beforeDenied);
   }
 
   @Test
@@ -784,11 +782,7 @@ class HttpWalletClientTest {
         .isInstanceOf(WagerOutcome.Confirmed.class);
     assertThat(server.requests()).hasSize(2);
     assertThat(wagerClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
-        .isEqualTo(
-            new WagerOutcome.Rejected(
-                SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
-                503,
-                SportsbookErrorCode.SERVICE_UNAVAILABLE));
+        .isInstanceOf(WagerOutcome.Ambiguous.class);
     assertThat(server.requests()).hasSize(2);
 
     server.clearRequests();
@@ -833,5 +827,71 @@ class HttpWalletClientTest {
     assertThat(oneTokenClient.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
         .isInstanceOf(WagerOutcome.Ambiguous.class);
     assertThat(server.requests()).hasSize(1);
+  }
+
+  @Test
+  void largeRetryAfterIsHandedBackAsOutboxRetryableInsteadOfSleepingInClient() {
+    WalletProperties props = properties(server.baseUrl(), 100, 4, Duration.ofSeconds(2));
+    HttpWalletClient payoutClient = build(props);
+    server.enqueue(
+        new StubResponse(
+            503, Map.of("Retry-After", "600"), "{\"errorCode\":\"SERVICE_UNAVAILABLE\"}"));
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("SERVICE_UNAVAILABLE", 600));
+    assertThat(server.requests()).hasSize(1);
+    assertThat(sleeps).isEmpty();
+
+    server.clearRequests();
+    server.enqueue(
+        new StubResponse(
+            429, Map.of("Retry-After", "-5"), "{\"errorCode\":\"RATE_LIMIT_EXCEEDED\"}"));
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("RATE_LIMIT_EXCEEDED", null));
+
+    server.clearRequests();
+    server.enqueue(
+        new StubResponse(
+            429, Map.of("Retry-After", "not-a-number"), "{\"errorCode\":\"RATE_LIMIT_EXCEEDED\"}"));
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("RATE_LIMIT_EXCEEDED", null));
+  }
+
+  @Test
+  void oversizedWalletResponseIsRejectedByBoundedReader() {
+    HttpWalletClient payoutClient = build(properties(server.baseUrl(), 100));
+    String overCap = "a".repeat(65537);
+    for (int i = 0; i < 4; i++) {
+      server.enqueue(StubResponse.of(200, overCap));
+    }
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WalletCreditOutcome.Retryable.class);
+    assertThat(server.requests()).hasSize(4);
+  }
+
+  @Test
+  void productionCreateClientDoesNotFollowRedirects() {
+    WalletProperties props = properties(server.baseUrl(), 100);
+    ServiceJwtMinter minter =
+        new ServiceJwtMinter(
+            (java.security.interfaces.RSAPrivateKey) pair.getPrivate(),
+            props.serviceJwt(),
+            clock,
+            JSON);
+    HttpWalletClient production =
+        HttpWalletClient.create(
+            props,
+            minter,
+            new WalletPacerRegistry(props, clock),
+            new WalletResilienceRegistry(props, Sleeper.noOp(), clock, new SimpleMeterRegistry()),
+            JSON);
+    String wagersPath = "/v1/internal/wallets/" + playerId + "/wagers";
+    server.respondWith(
+        wagersPath, request -> new StubResponse(302, Map.of("Location", "/redirected"), ""));
+    server.respondWith("/redirected", request -> ok("WAGER", "1.00"));
+    assertThat(production.wager(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isInstanceOf(WagerOutcome.Ambiguous.class);
+    assertThat(server.requests())
+        .extracting(HttpStubServer.RecordedRequest::path)
+        .doesNotContain("/redirected");
   }
 }

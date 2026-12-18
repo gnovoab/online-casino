@@ -1,5 +1,6 @@
 package com.gnovoab.virtualsports.football.sportsbook.config;
 
+import com.gnovoab.virtualsports.football.sportsbook.shared.OutboundHttpSecurity;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.http.HttpWalletClient;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.http.ServiceJwtMinter;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience.Sleeper;
@@ -61,7 +62,10 @@ public class WalletClientConfig {
       ServiceJwtMinter serviceJwtMinter,
       WalletPacerRegistry pacerRegistry,
       WalletResilienceRegistry resilienceRegistry,
-      JsonMapper jsonMapper) {
+      JsonMapper jsonMapper,
+      Environment environment) {
+    OutboundHttpSecurity.requireHttps(
+        properties.baseUrl(), "football.wallet.base-url", environment);
     return HttpWalletClient.create(
         properties, serviceJwtMinter, pacerRegistry, resilienceRegistry, jsonMapper);
   }

@@ -10,6 +10,7 @@ import com.gnovoab.virtualsports.football.sportsbook.support.HttpStubServer;
 import com.gnovoab.virtualsports.football.sportsbook.support.HttpStubServer.StubResponse;
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -58,7 +59,7 @@ class HttpSnapshotRecoveryClientTest {
   @Test
   void disabledClientReturnsEmptyWithoutHttp() {
     HttpSnapshotRecoveryClient client =
-        HttpSnapshotRecoveryClient.create(props("http://127.0.0.1:1", false, ""), JSON);
+        HttpSnapshotRecoveryClient.create(props("http://127.0.0.1:1", false, ""));
     assertThat(client.fetchActiveMatches()).isEmpty();
     assertThat(client.fetchSnapshot("vf-1")).isEmpty();
   }
@@ -71,7 +72,7 @@ class HttpSnapshotRecoveryClientTest {
       server.enqueue(StubResponse.of(404, ""));
       server.enqueue(StubResponse.of(200, "{\"snapshot\":null}"));
       HttpSnapshotRecoveryClient client =
-          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, "reader-token"), JSON);
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, "reader-token"));
       var active = client.fetchActiveMatches();
       assertThat(active).hasSize(1);
       var match = active.get(0);
@@ -104,7 +105,7 @@ class HttpSnapshotRecoveryClientTest {
       server.enqueue(StubResponse.of(200, "{\"items\":\"no\"}"));
       server.enqueue(StubResponse.of(200, "{\"items\":[{\"seriesId\":1}]}"));
       HttpSnapshotRecoveryClient client =
-          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""), JSON);
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""));
       assertThatThrownBy(client::fetchActiveMatches)
           .isInstanceOf(SnapshotRecoveryException.class)
           .satisfies(ex ->
@@ -144,7 +145,7 @@ class HttpSnapshotRecoveryClientTest {
       server.enqueue(StubResponse.of(400, ""));
       server.enqueue(StubResponse.of(503, ""));
       HttpSnapshotRecoveryClient client =
-          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""), JSON);
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""));
       assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
           .isInstanceOf(SnapshotRecoveryException.class)
           .satisfies(ex ->
@@ -171,8 +172,7 @@ class HttpSnapshotRecoveryClientTest {
     HttpStubServer dead = new HttpStubServer();
     String baseUrl = dead.baseUrl();
     dead.close();
-    HttpSnapshotRecoveryClient client =
-        HttpSnapshotRecoveryClient.create(props(baseUrl, true, ""), JSON);
+    HttpSnapshotRecoveryClient client = HttpSnapshotRecoveryClient.create(props(baseUrl, true, ""));
     assertThatThrownBy(client::fetchActiveMatches)
         .isInstanceOf(SnapshotRecoveryException.class)
         .satisfies(
@@ -193,7 +193,7 @@ class HttpSnapshotRecoveryClientTest {
       server.enqueue(StubResponse.of(200, "{}"));
       server.enqueue(StubResponse.of(200, ""));
       HttpSnapshotRecoveryClient client =
-          HttpSnapshotRecoveryClient.create(props(server.baseUrl() + "/", true, ""), JSON);
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl() + "/", true, ""));
       assertThatThrownBy(client::fetchActiveMatches)
           .isInstanceOf(SnapshotRecoveryException.class)
           .satisfies(ex ->
@@ -238,11 +238,112 @@ class HttpSnapshotRecoveryClientTest {
           """;
       server.enqueue(StubResponse.of(200, body));
       HttpSnapshotRecoveryClient client =
-          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""), JSON);
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""));
       var snapshot = client.fetchSnapshot("vf-1").orElseThrow();
       assertThat(snapshot.markets()).hasSize(1);
       assertThat(snapshot.markets().get(0).selections()).hasSize(1);
       assertThat(snapshot.markets().get(0).selections().get(0).result().partial()).isFalse();
+    }
+  }
+
+  @Test
+  void rejectsInvalidSeriesIdsAndEncodedPathIsBuiltSafely() throws Exception {
+    try (HttpStubServer server = new HttpStubServer()) {
+      server.enqueue(StubResponse.of(200, "{\"snapshot\":" + snapshotJson() + "}"));
+      server.enqueue(
+          StubResponse.of(
+              200, "{\"snapshot\":" + snapshotJson().replace("\"vf-1\"", "\"other\"") + "}"));
+      HttpSnapshotRecoveryClient client =
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""));
+      for (String bad : List.of("../admin", "vf 1", "vf/1", "a".repeat(65))) {
+        assertThatThrownBy(() -> client.fetchSnapshot(bad))
+            .isInstanceOf(SnapshotRecoveryException.class)
+            .satisfies(ex ->
+                assertThat(failureKind(ex))
+                    .isEqualTo(SnapshotRecoveryException.Kind.INVALID_RESPONSE));
+      }
+      assertThat(server.requests()).isEmpty();
+      assertThat(client.fetchSnapshot("vf-1")).isPresent();
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class)
+          .satisfies(ex ->
+              assertThat(failureKind(ex))
+                  .isEqualTo(SnapshotRecoveryException.Kind.INVALID_RESPONSE));
+    }
+  }
+
+  @Test
+  void rejectsOversizedEnvelopesDuplicateKeysAndExcessiveCollections() throws Exception {
+    String match = snapshotJson();
+    String tooManyItems =
+        "{\"items\":["
+            + java.util.stream.IntStream.range(0, 101)
+                .mapToObj(i -> match.replace("vf-1", "vf-" + i))
+                .collect(java.util.stream.Collectors.joining(","))
+            + "]}";
+    String tooManyMarkets =
+        "{\"snapshot\":{\"seriesId\":\"vf-1\",\"competitionId\":\"l\",\"competitionName\":\"L\","
+            + "\"homeTeam\":\"H\",\"awayTeam\":\"A\",\"kickoffAt\":\"2026-12-17T13:30:00Z\","
+            + "\"lastSequenceNumber\":2,\"markets\":["
+            + java.util.stream.IntStream.range(0, 101)
+                .mapToObj(i ->
+                    "{\"marketId\":\"m"
+                        + i
+                        + "\",\"name\":\"M\",\"status\":\"OPEN\",\"selections\":[]}")
+                .collect(java.util.stream.Collectors.joining(","))
+            + "]}}";
+    String market =
+        "{\"marketId\":\"m\",\"name\":\"M\",\"status\":\"OPEN\",\"selections\":["
+            + java.util.stream.IntStream.range(0, 101)
+                .mapToObj(i ->
+                    "{\"selectionCode\":\"s"
+                        + i
+                        + "\",\"status\":\"OPEN\",\"odds\":\"2.10\",\"oddsVersion\":1,\"validUntil\":\"2026-12-17T12:06:00Z\"}")
+                .collect(java.util.stream.Collectors.joining(","))
+            + "]}";
+    String tooManySelections =
+        "{\"snapshot\":{\"seriesId\":\"vf-1\",\"competitionId\":\"l\",\"competitionName\":\"L\","
+            + "\"homeTeam\":\"H\",\"awayTeam\":\"A\",\"kickoffAt\":\"2026-12-17T13:30:00Z\","
+            + "\"lastSequenceNumber\":2,\"markets\":["
+            + market
+            + "]}}";
+    String duplicateKeys = "{\"snapshot\":{\"seriesId\":\"vf-1\",\"seriesId\":\"vf-1\"}}";
+    String oversized =
+        "{\"snapshot\":{\"padding\":\"" + "a".repeat(SnapshotJson.MAX_RESPONSE_BYTES) + "\"}}";
+    try (HttpStubServer server = new HttpStubServer()) {
+      server.enqueue(StubResponse.of(200, tooManyItems));
+      server.enqueue(StubResponse.of(200, tooManyMarkets));
+      server.enqueue(StubResponse.of(200, tooManySelections));
+      server.enqueue(StubResponse.of(200, duplicateKeys));
+      server.enqueue(StubResponse.of(200, oversized));
+      HttpSnapshotRecoveryClient client =
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""));
+      assertThatThrownBy(client::fetchActiveMatches).isInstanceOf(SnapshotRecoveryException.class);
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class);
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class);
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class);
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class);
+    }
+  }
+
+  @Test
+  void productionClientDoesNotFollowRedirects() throws Exception {
+    try (HttpStubServer server = new HttpStubServer()) {
+      server.respondWith(
+          "/v1/matches/vf-1/snapshot",
+          request -> new StubResponse(302, java.util.Map.of("Location", "/redirected"), ""));
+      server.respondWith("/redirected", request -> StubResponse.of(200, "{\"snapshot\":null}"));
+      HttpSnapshotRecoveryClient client =
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""));
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class);
+      assertThat(server.requests())
+          .extracting(HttpStubServer.RecordedRequest::path)
+          .containsExactly("/v1/matches/vf-1/snapshot");
     }
   }
 }

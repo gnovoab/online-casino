@@ -69,10 +69,16 @@ class ConfigBeansTest {
             Duration.ofSeconds(60)));
   }
 
+  private MockEnvironment insecureEnv() {
+    MockEnvironment env = new MockEnvironment();
+    env.setProperty("football.security.allow-insecure-http", "true");
+    return env;
+  }
+
   @Test
   void authConfigWiresJwksAndVerifier() {
     AuthConfig config = new AuthConfig();
-    JwksCache cache = config.jwksCache(auth(), clock);
+    JwksCache cache = config.jwksCache(auth(), clock, insecureEnv());
     assertThat(cache).isNotNull();
     PlayerJwtVerifier verifier = config.playerJwtVerifier(cache, auth(), clock);
     assertThat(verifier).isNotNull();
@@ -102,7 +108,8 @@ class ConfigBeansTest {
             provided,
             config.walletPacerRegistry(wallet(""), clock),
             resilience,
-            JSON);
+            JSON,
+            insecureEnv());
     assertThat(client).isNotNull();
   }
 
@@ -122,7 +129,7 @@ class ConfigBeansTest {
             false,
             "");
     ReadModelConfig readModelConfig = new ReadModelConfig();
-    SnapshotRecoveryPort port = readModelConfig.snapshotRecoveryPort(props, JSON);
+    SnapshotRecoveryPort port = readModelConfig.snapshotRecoveryPort(props, insecureEnv());
     assertThat(port.fetchActiveMatches()).isEmpty();
     assertThat(readModelConfig.readModelBootstrapSleeper(duration -> {})).isNotNull();
   }
@@ -152,5 +159,42 @@ class ConfigBeansTest {
     ConcurrentKafkaListenerContainerFactory<String, String> factory =
         config.feedKafkaListenerContainerFactory(consumerFactory, handler);
     assertThat(factory).isNotNull();
+  }
+
+  @Test
+  void outboundClientsRejectPlainHttpOutsideDevWithoutExplicitOptIn() {
+    MockEnvironment prod = new MockEnvironment();
+    assertThatThrownBy(() -> new AuthConfig().jwksCache(auth(), clock, prod))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() ->
+            new ReadModelConfig()
+                .snapshotRecoveryPort(
+                    new FeedProperties(
+                        "t",
+                        "d",
+                        true,
+                        10,
+                        1000,
+                        1000,
+                        10,
+                        Duration.ofSeconds(60),
+                        URI.create("http://localhost:8081"),
+                        false,
+                        ""),
+                    prod))
+        .isInstanceOf(IllegalStateException.class);
+    WalletProperties props = wallet(privateKeyBase64);
+    WalletClientConfig walletConfig = new WalletClientConfig();
+    ServiceJwtMinter minter = walletConfig.serviceJwtMinter(props, clock, JSON, prod);
+    assertThatThrownBy(() ->
+            walletConfig.httpWalletClient(
+                props,
+                minter,
+                walletConfig.walletPacerRegistry(props, clock),
+                walletConfig.walletResilienceRegistry(
+                    props, walletConfig.walletSleeper(), clock, new SimpleMeterRegistry()),
+                JSON,
+                prod))
+        .isInstanceOf(IllegalStateException.class);
   }
 }

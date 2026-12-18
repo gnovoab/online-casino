@@ -2,6 +2,8 @@ package com.gnovoab.virtualsports.football.sportsbook.auth.jwks;
 
 import com.gnovoab.virtualsports.football.sportsbook.auth.JwtJson;
 import com.gnovoab.virtualsports.football.sportsbook.config.AuthProperties;
+import com.gnovoab.virtualsports.football.sportsbook.shared.BoundedHttpBody;
+import com.gnovoab.virtualsports.football.sportsbook.shared.OutboundHttpSecurity;
 import java.net.URI;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
@@ -22,6 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class HttpJwksFetcher implements JwksFetcher {
 
   private static final Pattern MAX_AGE = Pattern.compile("max-age=(\\d+)");
+  private static final int MAX_JWKS_BYTES = 65536;
 
   private final RestClient restClient;
   private final URI jwksUri;
@@ -33,11 +36,13 @@ public class HttpJwksFetcher implements JwksFetcher {
   }
 
   public static HttpJwksFetcher create(AuthProperties properties) {
-    var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
-    factory.setConnectTimeout(properties.connectTimeout());
-    factory.setReadTimeout(properties.readTimeout());
     return new HttpJwksFetcher(
-        RestClient.builder().requestFactory(factory).build(), properties.jwksUri());
+        RestClient.builder()
+            .requestFactory(
+                OutboundHttpSecurity.noRedirectRequestFactory(
+                    properties.connectTimeout(), properties.readTimeout()))
+            .build(),
+        properties.jwksUri());
   }
 
   @Override
@@ -70,7 +75,7 @@ public class HttpJwksFetcher implements JwksFetcher {
 
   private Optional<FetchedJwks> parse(ClientHttpResponse response) {
     try {
-      byte[] body = response.getBody().readAllBytes();
+      byte[] body = BoundedHttpBody.readBytes(response, MAX_JWKS_BYTES);
       JsonNode root = strictMapper.readTree(body);
       if (root == null || !root.isObject()) {
         return Optional.empty();

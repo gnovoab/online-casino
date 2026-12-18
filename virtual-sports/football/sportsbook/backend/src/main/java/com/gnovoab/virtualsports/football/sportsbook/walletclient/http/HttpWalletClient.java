@@ -1,6 +1,8 @@
 package com.gnovoab.virtualsports.football.sportsbook.walletclient.http;
 
 import com.gnovoab.virtualsports.football.sportsbook.config.WalletProperties;
+import com.gnovoab.virtualsports.football.sportsbook.shared.BoundedHttpBody;
+import com.gnovoab.virtualsports.football.sportsbook.shared.OutboundHttpSecurity;
 import com.gnovoab.virtualsports.football.sportsbook.shared.SportsbookErrorCode;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.LookupEntry;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.LookupOutcome;
@@ -37,7 +39,6 @@ import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -55,6 +56,7 @@ public class HttpWalletClient
     implements WalletWagerPort, WalletPayoutPort, WalletRefundPort, WalletLookupPort {
 
   private static final Pattern CORRELATION_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
+  private static final int MAX_WALLET_RESPONSE_BYTES = 65536;
 
   private final WalletProperties properties;
   private final ServiceJwtMinter jwtMinter;
@@ -111,10 +113,9 @@ public class HttpWalletClient
   }
 
   private static RestClient restClient(Duration connect, Duration read) {
-    SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-    factory.setConnectTimeout(connect);
-    factory.setReadTimeout(read);
-    return RestClient.builder().requestFactory(factory).build();
+    return RestClient.builder()
+        .requestFactory(OutboundHttpSecurity.noRedirectRequestFactory(connect, read))
+        .build();
   }
 
   @Override
@@ -134,17 +135,14 @@ public class HttpWalletClient
                       () -> wagerAttempt(uri, body, betId, amount, context, ambiguousSeen));
           return classifyWager(last, ambiguousSeen.get(), betId, amount);
         },
-        localUnavailableWager(),
-        localUnavailableWager(),
+        localAdmissionDeferred(),
+        localAdmissionDeferred(),
         outcome -> outcome instanceof WagerOutcome.Confirmed,
         outcome -> outcome instanceof WagerOutcome.Rejected);
   }
 
-  private WagerOutcome localUnavailableWager() {
-    return new WagerOutcome.Rejected(
-        SportsbookErrorCode.SERVICE_UNAVAILABLE.name(),
-        503,
-        SportsbookErrorCode.SERVICE_UNAVAILABLE);
+  private WagerOutcome localAdmissionDeferred() {
+    return new WagerOutcome.Ambiguous("LOCAL_RATE_LIMIT");
   }
 
   private WagerAttempt wagerAttempt(
@@ -180,12 +178,8 @@ public class HttpWalletClient
     }
     if (status == 429) {
       Integer retryAfter = retryAfterSeconds(result);
-      boolean tooLongToRetry =
-          retryAfter != null
-              && retryAfter > 0
-              && Duration.ofSeconds(retryAfter).compareTo(properties.retry().maxBackoff()) > 0;
       ambiguousSeen.set(true);
-      return new WagerAttempt(result, !tooLongToRetry, retryAfter);
+      return new WagerAttempt(result, !retryAfterExceedsMaxBackoff(retryAfter), retryAfter);
     }
     if (status == 502 || status == 504) {
       // Unverified proxy/rate-limited response: retry bounded, but sticky ambiguity is kept.
@@ -207,7 +201,7 @@ public class HttpWalletClient
     if (result == null) {
       return ambiguousSeen
           ? new WagerOutcome.Ambiguous("WAGER_AMBIGUOUS")
-          : localUnavailableWager();
+          : localAdmissionDeferred();
     }
     if (result.status() == 200) {
       TransactionReceipt receipt = parseReceipt(result.body());
@@ -332,7 +326,8 @@ public class HttpWalletClient
     if (status >= 400 && status < 500) {
       return new CreditAttempt(result, false, null, false);
     }
-    return new CreditAttempt(result, true, retryAfterSeconds(result), false);
+    Integer retryAfter = retryAfterSeconds(result);
+    return new CreditAttempt(result, !retryAfterExceedsMaxBackoff(retryAfter), retryAfter, false);
   }
 
   private WalletCreditOutcome classifyCreditAttempt(
@@ -420,7 +415,8 @@ public class HttpWalletClient
     if (status >= 400 && status < 500) {
       return new LookupAttempt(result, false, null, false);
     }
-    return new LookupAttempt(result, true, retryAfterSeconds(result), false);
+    Integer retryAfter = retryAfterSeconds(result);
+    return new LookupAttempt(result, !retryAfterExceedsMaxBackoff(retryAfter), retryAfter, false);
   }
 
   private LookupOutcome classifyLookupAttempt(LookupAttempt attempt) {
@@ -536,7 +532,7 @@ public class HttpWalletClient
             new HttpResult(
                 response.getStatusCode().value(),
                 response.getHeaders(),
-                new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8)));
+                BoundedHttpBody.readUtf8(response, MAX_WALLET_RESPONSE_BYTES)));
   }
 
   private HttpResult get(RestClient client, URI uri, WalletCallContext context) {
@@ -553,7 +549,13 @@ public class HttpWalletClient
             new HttpResult(
                 response.getStatusCode().value(),
                 response.getHeaders(),
-                new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8)));
+                BoundedHttpBody.readUtf8(response, MAX_WALLET_RESPONSE_BYTES)));
+  }
+
+  private boolean retryAfterExceedsMaxBackoff(@Nullable Integer retryAfter) {
+    return retryAfter != null
+        && retryAfter > 0
+        && Duration.ofSeconds(retryAfter).compareTo(properties.retry().maxBackoff()) > 0;
   }
 
   private static boolean isLocalLookupRateLimit(Object outcome) {

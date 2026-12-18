@@ -42,7 +42,7 @@ class JwksCacheTest {
             },
             clock,
             Duration.ofSeconds(300),
-            Duration.ofSeconds(30));
+            Duration.ofSeconds(5));
     assertThat(cache.keyFor("kid-1")).isNotNull();
     assertThat(cache.fetchedAt()).isEqualTo(clock.instant());
     assertThat(cache.expiresAt()).isEqualTo(clock.instant().plusSeconds(10));
@@ -88,7 +88,7 @@ class JwksCacheTest {
             },
             clock,
             Duration.ofSeconds(300),
-            Duration.ofSeconds(30));
+            Duration.ofSeconds(5));
     assertThat(cache.keyFor("kid-1")).isNotNull();
     clock.advance(Duration.ofSeconds(11));
     assertThat(cache.keyFor("kid-1")).isNotNull();
@@ -125,7 +125,7 @@ class JwksCacheTest {
             },
             clock,
             Duration.ofSeconds(300),
-            Duration.ofSeconds(30));
+            Duration.ofSeconds(5));
     assertThat(cache.keyFor("kid-1")).isNotNull();
     clock.advance(Duration.ofSeconds(6));
     assertThatThrownBy(() -> cache.keyFor("kid-1")).isInstanceOf(JwksUnavailableException.class);
@@ -192,7 +192,7 @@ class JwksCacheTest {
             },
             clock,
             Duration.ofSeconds(300),
-            Duration.ofSeconds(30));
+            Duration.ofSeconds(5));
     cache.refreshIfStale();
     assertThat(calls[0]).isEqualTo(1);
     cache.refreshIfStale();
@@ -201,5 +201,65 @@ class JwksCacheTest {
     cache.refreshIfStale();
     assertThat(calls[0]).isEqualTo(2);
     assertThat(second).isNotNull();
+  }
+
+  @Test
+  void clampsResponseMaxAgeToConfiguredMaxAndAppliesRefreshFloor() {
+    int[] calls = {0};
+    Duration[] headerMaxAge = {Duration.ofSeconds(999)};
+    JwksCache cache =
+        new JwksCache(
+            etag -> {
+              calls[0]++;
+              return Optional.of(
+                  new FetchedJwks(
+                      Map.of("kid-1", (RSAPublicKey) pair.getPublic()),
+                      "e" + calls[0],
+                      headerMaxAge[0],
+                      false));
+            },
+            clock,
+            Duration.ofSeconds(300),
+            Duration.ofSeconds(30));
+    cache.keyFor("kid-1");
+    assertThat(cache.expiresAt()).isEqualTo(clock.instant().plusSeconds(300));
+    clock.advance(Duration.ofSeconds(300));
+    headerMaxAge[0] = Duration.ofSeconds(5);
+    cache.keyFor("kid-1");
+    assertThat(calls[0]).isEqualTo(2);
+    assertThat(cache.expiresAt()).isEqualTo(clock.instant().plusSeconds(30));
+    clock.advance(Duration.ofSeconds(29));
+    cache.keyFor("kid-1");
+    assertThat(calls[0]).isEqualTo(2);
+    clock.advance(Duration.ofSeconds(1));
+    cache.keyFor("kid-1");
+    assertThat(calls[0]).isEqualTo(3);
+  }
+
+  @Test
+  void zeroMaxAgeUsesRefreshFloorInsteadOfRefetchingOnEveryVerification() {
+    int[] calls = {0};
+    JwksCache cache =
+        new JwksCache(
+            etag -> {
+              calls[0]++;
+              return Optional.of(
+                  new FetchedJwks(
+                      Map.of("kid-1", (RSAPublicKey) pair.getPublic()),
+                      "e" + calls[0],
+                      Duration.ZERO,
+                      false));
+            },
+            clock,
+            Duration.ofSeconds(300),
+            Duration.ofSeconds(30));
+    assertThat(cache.keyFor("kid-1")).isNotNull();
+    assertThat(cache.keyFor("kid-1")).isNotNull();
+    assertThat(cache.keyFor("kid-1")).isNotNull();
+    assertThat(calls[0]).isEqualTo(1);
+    assertThat(cache.expiresAt()).isEqualTo(clock.instant().plusSeconds(30));
+    clock.advance(Duration.ofSeconds(30));
+    assertThat(cache.keyFor("kid-1")).isNotNull();
+    assertThat(calls[0]).isEqualTo(2);
   }
 }

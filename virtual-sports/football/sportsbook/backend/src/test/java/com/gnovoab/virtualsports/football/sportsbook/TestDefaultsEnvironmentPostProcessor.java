@@ -35,6 +35,9 @@ public class TestDefaultsEnvironmentPostProcessor implements EnvironmentPostProc
     if (environment.getProperty("football.feed.consumer-auto-startup") == null) {
       defaults.put("football.feed.consumer-auto-startup", "false");
     }
+    if (environment.getProperty("football.security.allow-insecure-http") == null) {
+      defaults.put("football.security.allow-insecure-http", "true");
+    }
     if (!defaults.isEmpty()) {
       environment
           .getPropertySources()

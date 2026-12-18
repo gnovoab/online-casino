@@ -5,18 +5,22 @@ import com.gnovoab.virtualsports.football.sportsbook.readmodel.SelectionResultVa
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.SelectionStatus;
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.snapshot.MatchSnapshot.MarketSnapshot;
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.snapshot.MatchSnapshot.SelectionSnapshot;
+import com.gnovoab.virtualsports.football.sportsbook.shared.BoundedHttpBody;
+import com.gnovoab.virtualsports.football.sportsbook.shared.OutboundHttpSecurity;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -30,27 +34,32 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public class HttpSnapshotRecoveryClient implements SnapshotRecoveryPort {
 
+  private static final Pattern SERIES_ID_PATTERN =
+      Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
+  private static final int MAX_ACTIVE_ITEMS = 100;
+  private static final int MAX_MARKETS_PER_MATCH = 100;
+  private static final int MAX_SELECTIONS_PER_MARKET = 100;
+
   private final RestClient restClient;
   private final FeedProperties properties;
-  private final JsonMapper jsonMapper;
+  private final JsonMapper jsonMapper = SnapshotJson.strictMapper();
   private final String baseUrl;
 
-  public HttpSnapshotRecoveryClient(
-      RestClient restClient, FeedProperties properties, JsonMapper jsonMapper) {
+  public HttpSnapshotRecoveryClient(RestClient restClient, FeedProperties properties) {
     this.restClient = restClient;
     this.properties = properties;
-    this.jsonMapper = jsonMapper;
     String base = properties.snapshotBaseUrl().toString();
     this.baseUrl = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
   }
 
-  public static HttpSnapshotRecoveryClient create(
-      FeedProperties properties, JsonMapper jsonMapper) {
-    SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-    factory.setConnectTimeout(Duration.ofSeconds(1));
-    factory.setReadTimeout(Duration.ofSeconds(3));
+  public static HttpSnapshotRecoveryClient create(FeedProperties properties) {
     return new HttpSnapshotRecoveryClient(
-        RestClient.builder().requestFactory(factory).build(), properties, jsonMapper);
+        RestClient.builder()
+            .requestFactory(
+                OutboundHttpSecurity.noRedirectRequestFactory(
+                    Duration.ofSeconds(1), Duration.ofSeconds(3)))
+            .build(),
+        properties);
   }
 
   @Override
@@ -68,9 +77,9 @@ public class HttpSnapshotRecoveryClient implements SnapshotRecoveryPort {
           "snapshot envelope is not an object");
     }
     JsonNode items = root.get("items");
-    if (items == null || !items.isArray()) {
+    if (items == null || !items.isArray() || items.size() > MAX_ACTIVE_ITEMS) {
       throw new SnapshotRecoveryException(
-          SnapshotRecoveryException.Kind.INVALID_RESPONSE, 200, "snapshot items missing");
+          SnapshotRecoveryException.Kind.INVALID_RESPONSE, 200, "snapshot items invalid");
     }
     List<MatchSnapshot> snapshots = new ArrayList<>();
     for (JsonNode item : items) {
@@ -86,10 +95,15 @@ public class HttpSnapshotRecoveryClient implements SnapshotRecoveryPort {
 
   @Override
   public Optional<MatchSnapshot> fetchSnapshot(String seriesId) {
+    if (seriesId == null || !SERIES_ID_PATTERN.matcher(seriesId).matches()) {
+      throw new SnapshotRecoveryException(
+          SnapshotRecoveryException.Kind.INVALID_RESPONSE, 0, "invalid snapshot series id");
+    }
     if (!properties.snapshotEnabled()) {
       return Optional.empty();
     }
-    HttpReply reply = get(URI.create(baseUrl + "/v1/matches/" + seriesId + "/snapshot"));
+    String encoded = URLEncoder.encode(seriesId, StandardCharsets.UTF_8);
+    HttpReply reply = get(URI.create(baseUrl + "/v1/matches/" + encoded + "/snapshot"));
     requireSuccess(reply, true);
     if (reply.status() == 404) {
       return Optional.empty();
@@ -106,7 +120,7 @@ public class HttpSnapshotRecoveryClient implements SnapshotRecoveryPort {
       return Optional.empty();
     }
     MatchSnapshot snapshot = parseMatch(snapshotNode);
-    if (snapshot == null) {
+    if (snapshot == null || !seriesId.equals(snapshot.seriesId())) {
       throw new SnapshotRecoveryException(
           SnapshotRecoveryException.Kind.INVALID_RESPONSE, 200, "invalid match snapshot");
     }
@@ -121,11 +135,22 @@ public class HttpSnapshotRecoveryClient implements SnapshotRecoveryPort {
           .accept(MediaType.APPLICATION_JSON)
           .headers(this::applyAuth)
           .exchange((request, response) -> {
-            byte[] bytes =
-                response.getBody() == null ? new byte[0] : response.getBody().readAllBytes();
-            return new HttpReply(
-                response.getStatusCode().value(), new String(bytes, StandardCharsets.UTF_8));
+            int status = response.getStatusCode().value();
+            try {
+              return new HttpReply(
+                  status, BoundedHttpBody.readUtf8(response, SnapshotJson.MAX_RESPONSE_BYTES));
+            } catch (BoundedHttpBody.BodyTooLargeException ex) {
+              throw new SnapshotRecoveryException(
+                  SnapshotRecoveryException.Kind.INVALID_RESPONSE,
+                  status,
+                  "snapshot response too large");
+            } catch (IOException ex) {
+              throw new SnapshotRecoveryException(
+                  SnapshotRecoveryException.Kind.TRANSPORT, 0, "snapshot read failed");
+            }
           });
+    } catch (SnapshotRecoveryException ex) {
+      throw ex;
     } catch (RuntimeException ex) {
       throw new SnapshotRecoveryException(
           SnapshotRecoveryException.Kind.TRANSPORT, 0, "snapshot request failed");
@@ -186,11 +211,19 @@ public class HttpSnapshotRecoveryClient implements SnapshotRecoveryPort {
       Instant kickoffAt = Instant.parse(requiredText(node, "kickoffAt"));
       long lastSequenceNumber = requiredLong(node, "lastSequenceNumber");
       JsonNode marketsNode = node.get("markets");
-      if (marketsNode == null || !marketsNode.isArray()) {
+      if (marketsNode == null
+          || !marketsNode.isArray()
+          || marketsNode.size() > MAX_MARKETS_PER_MATCH) {
         return null;
       }
       List<MatchSnapshot.MarketSnapshot> markets = new ArrayList<>();
       for (JsonNode marketNode : marketsNode) {
+        JsonNode selectionsNode = marketNode == null ? null : marketNode.get("selections");
+        if (selectionsNode != null
+            && selectionsNode.isArray()
+            && selectionsNode.size() > MAX_SELECTIONS_PER_MARKET) {
+          return null;
+        }
         MatchSnapshot.MarketSnapshot market = parseMarket(marketNode);
         if (market != null) {
           markets.add(market);

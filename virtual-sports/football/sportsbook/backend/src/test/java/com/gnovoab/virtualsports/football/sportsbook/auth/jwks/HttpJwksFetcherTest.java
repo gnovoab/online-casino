@@ -133,4 +133,10 @@ class HttpJwksFetcherTest {
     assertThat(HttpJwksFetcher.parseMaxAge("max-age=-5")).isNull();
     assertThat(HttpJwksFetcher.parseMaxAge("max-age=abc")).isNull();
   }
+
+  @Test
+  void oversizedJwksBodyReturnsEmptyInsteadOfBufferingUnbounded() {
+    body.set("{\"keys\":[],\"padding\":\"" + "a".repeat(70000) + "\"}");
+    assertThat(fetcher().fetch(null)).isEmpty();
+  }
 }

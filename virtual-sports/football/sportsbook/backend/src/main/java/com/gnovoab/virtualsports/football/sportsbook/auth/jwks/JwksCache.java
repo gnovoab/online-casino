@@ -105,18 +105,28 @@ public class JwksCache {
         return;
       }
       lastFailedRefreshAt = null;
-      Duration maxAge = document.maxAge() != null ? document.maxAge() : configuredMaxAge;
-      expiresAt = now.plus(maxAge);
+      expiresAt = now.plus(effectiveMaxAge(document.maxAge()));
       fetchedAt = now;
       return;
     }
     lastFailedRefreshAt = null;
     keys = document.keys();
     etag = document.etag();
-    Duration maxAge = document.maxAge() != null ? document.maxAge() : configuredMaxAge;
-    expiresAt = now.plus(maxAge);
+    expiresAt = now.plus(effectiveMaxAge(document.maxAge()));
     fetchedAt = now;
     loaded = true;
+  }
+
+  private Duration effectiveMaxAge(@Nullable Duration headerMaxAge) {
+    Duration capped =
+        headerMaxAge != null && headerMaxAge.compareTo(configuredMaxAge) < 0
+            ? headerMaxAge
+            : configuredMaxAge;
+    Duration floor =
+        configuredMaxAge.compareTo(unknownKidRefreshInterval) < 0
+            ? configuredMaxAge
+            : unknownKidRefreshInterval;
+    return capped.compareTo(floor) < 0 ? floor : capped;
   }
 
   /** Visible for diagnostics/tests: when the current keys expire. */

@@ -74,6 +74,7 @@ not create fixtures or publish events; enable both in a running feed deployment
 | `football.auth.issuer` | `${CASINO_JWT_ISSUER:https://casino.gnovoab.com}` | Required player JWT `iss` |
 | `football.auth.audience` | `casino-api` | Required player JWT single-string `aud` |
 | `football.wallet.base-url` | `${CASINO_INTERNAL_BASE_URL:http://localhost:8080}` | `casino` internal ADR-006/ADR-007 base URL |
+| `football.security.allow-insecure-http` | `false` | Opt-in for plain `http://` outbound wallet/JWKS/snapshot URLs outside `dev` (which allows local http); redirects are never followed |
 | `football.wallet.game-id` / `allowed-game-ids` | `virtual-football` / `virtual-football` | Literal `gameId` sent on every wallet call |
 | `football.wallet.rate-limits.{wager,payout,refund,lookup}-per-minute` | `480` each (`FOOTBALL_WALLET_*_RATE_PER_MINUTE`) | Paced peak = 80% of `casino`'s `600 req/min` per-operation budget (`OQ-FB-10` mirror; keep aligned in deployment) |
 | `football.wallet.timeouts.{connect,wager-read,async-read}` | `1s` / `3s` / `6s` | Outbound wallet HTTP timeouts |
