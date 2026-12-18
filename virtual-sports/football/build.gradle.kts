@@ -221,7 +221,6 @@ subprojects {
             check(ungatedPackages.isEmpty()) {
                 "JaCoCo report contains production packages outside gated includes: $ungatedPackages"
             }
-            }
         }
     }
 
