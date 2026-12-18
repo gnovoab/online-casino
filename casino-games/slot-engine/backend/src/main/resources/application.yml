@@ -65,6 +65,23 @@ slot:
     poll-retry-after-seconds: ${SLOT_POLL_RETRY_AFTER_SECONDS:2}
   rate-limit:
     post-rounds-per-minute: ${SLOT_POST_ROUNDS_RATE_LIMIT_PER_MINUTE:120}
+  wallet:
+    enabled: ${SLOT_WALLET_ENABLED:false}
+    base-url: ${SLOT_WALLET_BASE_URL:http://localhost:8080}
+    issuer: ${SLOT_WALLET_ISSUER:slot-engine}
+    audience: ${SLOT_WALLET_AUDIENCE:casino-wallet-internal}
+    signing-key-id: ${SLOT_WALLET_SIGNING_KEY_ID:slot-engine-2026-01}
+    jwt-ttl-seconds: ${SLOT_WALLET_JWT_TTL_SECONDS:60}
+    signing-private-key-pem: ${SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM:}
+    signing-public-key-pem: ${SLOT_WALLET_SIGNING_PUBLIC_KEY_PEM:}
+    max-attempts: ${SLOT_WALLET_MAX_ATTEMPTS:4}
+    retry-base-backoff: ${SLOT_WALLET_RETRY_BASE_BACKOFF:200ms}
+    retry-max-backoff: ${SLOT_WALLET_RETRY_MAX_BACKOFF:2s}
+    max-concurrent-calls: ${SLOT_WALLET_MAX_CONCURRENT_CALLS:4}
+    connect-timeout: ${SLOT_WALLET_CONNECT_TIMEOUT:1s}
+    wager-read-timeout: ${SLOT_WALLET_WAGER_READ_TIMEOUT:3s}
+    payout-read-timeout: ${SLOT_WALLET_PAYOUT_READ_TIMEOUT:6s}
+    lookup-read-timeout: ${SLOT_WALLET_LOOKUP_READ_TIMEOUT:6s}
 
 springdoc:
   api-docs:

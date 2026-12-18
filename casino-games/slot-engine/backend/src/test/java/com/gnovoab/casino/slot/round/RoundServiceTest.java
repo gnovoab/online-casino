@@ -1093,6 +1093,12 @@ class RoundServiceTest {
           public PayoutOutcome payout(PayoutCommand command) {
             throw new AssertionError("unexpected payout");
           }
+
+          @Override
+          public com.gnovoab.casino.slot.walletclient.LookupOutcome lookupWager(
+              com.gnovoab.casino.slot.walletclient.WagerLookupCommand command) {
+            throw new AssertionError("unexpected lookup");
+          }
         };
     RoundService service =
         new RoundService(

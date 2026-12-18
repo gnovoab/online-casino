@@ -63,4 +63,49 @@ class SlotMetricsTest {
           .doesNotContain("playerId", "roundId", "authorization", "cookie");
     }
   }
+
+  @Test
+  @DisplayName("Wallet outcomes use exact bounded operation/outcome allowlists and drop unknowns")
+  void recordsBoundedWalletOutcomes() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    SlotMetrics metrics = new SlotMetrics(registry);
+    java.util.List<String> operations = java.util.List.of("wager", "payout", "lookup");
+    java.util.List<String> outcomes =
+        java.util.List.of(
+            "success", "replayed", "nonretryable", "transient", "ambiguous", "circuit_open");
+    for (String operation : operations) {
+      for (String outcome : outcomes) {
+        metrics.recordWalletOutcome(operation, outcome);
+      }
+    }
+    metrics.recordWalletOutcome("wager", "lease_lost");
+    metrics.recordWalletOutcome("wager", "not_found");
+    metrics.recordWalletOutcome("player", "success");
+    metrics.recordWalletOutcome("wager", "UNKNOWN");
+    metrics.recordWalletOutcome("", "");
+
+    for (String operation : operations) {
+      for (String outcome : outcomes) {
+        assertThat(
+                registry
+                    .get(SlotMetrics.WALLET_OUTCOMES_COUNTER)
+                    .tag("operation", operation)
+                    .tag("outcome", outcome)
+                    .counter()
+                    .count())
+            .isEqualTo(1.0);
+      }
+    }
+    assertThat(
+            registry.find(SlotMetrics.WALLET_OUTCOMES_COUNTER).tag("operation", "wager").counters())
+        .hasSize(outcomes.size());
+    for (Meter meter : registry.getMeters()) {
+      assertThat(
+              meter.getId().getTags().stream()
+                  .map(io.micrometer.core.instrument.Tag::getKey)
+                  .toList())
+          .as("meter %s tags", meter.getId().getName())
+          .containsExactlyInAnyOrder("operation", "outcome");
+    }
+  }
 }

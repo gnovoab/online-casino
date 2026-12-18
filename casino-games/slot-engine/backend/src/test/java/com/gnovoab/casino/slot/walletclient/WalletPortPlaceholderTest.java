@@ -31,6 +31,9 @@ class WalletPortPlaceholderTest {
         port.payout(
             new PayoutCommand(roundId, playerId, "classic-3reel", 500L, "payout:" + roundId));
     assertThat(payout).isEqualTo(PayoutOutcome.NonRetryable.INSTANCE);
+    LookupOutcome lookup =
+        port.lookupWager(new WagerLookupCommand(roundId, playerId, "classic-3reel", 100L));
+    assertThat(lookup).isEqualTo(LookupOutcome.TransientFailure.INSTANCE);
   }
 
   @Test
@@ -62,5 +65,18 @@ class WalletPortPlaceholderTest {
         .isEqualTo(new PayoutOutcome.TransientFailure());
     assertThat(PayoutOutcome.NonRetryable.INSTANCE).isEqualTo(new PayoutOutcome.NonRetryable());
     assertThat(WagerOutcome.PreCommitFailure.values()).hasSize(3);
+
+    WagerLookupCommand lookupCommand =
+        new WagerLookupCommand(roundId, playerId, "classic-3reel", 100L);
+    assertThat(lookupCommand.roundId()).isEqualTo(roundId);
+    assertThat(lookupCommand.playerId()).isEqualTo(playerId);
+    assertThat(lookupCommand.gameId()).isEqualTo("classic-3reel");
+    assertThat(lookupCommand.expectedAmountMinorUnits()).isEqualTo(100L);
+    assertThat(new LookupOutcome.Found(9_900L).balanceAfterMinorUnits()).isEqualTo(9_900L);
+    assertThat(LookupOutcome.NotFound.INSTANCE).isEqualTo(new LookupOutcome.NotFound());
+    assertThat(LookupOutcome.Mismatch.INSTANCE).isEqualTo(new LookupOutcome.Mismatch());
+    assertThat(LookupOutcome.TransientFailure.INSTANCE)
+        .isEqualTo(new LookupOutcome.TransientFailure());
+    assertThat(LookupOutcome.Unavailable.INSTANCE).isEqualTo(new LookupOutcome.Unavailable());
   }
 }

@@ -1,9 +1,11 @@
 package com.gnovoab.casino.slot.testsupport;
 
+import com.gnovoab.casino.slot.walletclient.LookupOutcome;
 import com.gnovoab.casino.slot.walletclient.PayoutCommand;
 import com.gnovoab.casino.slot.walletclient.PayoutOutcome;
 import com.gnovoab.casino.slot.walletclient.WagerAttemptGuard;
 import com.gnovoab.casino.slot.walletclient.WagerCommand;
+import com.gnovoab.casino.slot.walletclient.WagerLookupCommand;
 import com.gnovoab.casino.slot.walletclient.WagerOutcome;
 import com.gnovoab.casino.slot.walletclient.WalletPort;
 import java.util.List;
@@ -18,20 +20,26 @@ public final class ControllableWalletPort implements WalletPort {
 
   private final AtomicInteger wagerCalls = new AtomicInteger();
   private final AtomicInteger payoutCalls = new AtomicInteger();
+  private final AtomicInteger lookupCalls = new AtomicInteger();
   private final List<WagerCommand> wagerCommands = new CopyOnWriteArrayList<>();
   private final List<PayoutCommand> payoutCommands = new CopyOnWriteArrayList<>();
+  private final List<WagerLookupCommand> lookupCommands = new CopyOnWriteArrayList<>();
   private volatile WagerOutcome wagerOutcome = new WagerOutcome.Confirmed(9_900L);
   private volatile PayoutOutcome payoutOutcome = new PayoutOutcome.Confirmed(14_900L);
+  private volatile LookupOutcome lookupOutcome = new LookupOutcome.Found(9_900L);
   private volatile @Nullable CountDownLatch wagerEntered;
   private volatile @Nullable CountDownLatch wagerRelease;
 
   public synchronized void reset() {
     wagerCalls.set(0);
     payoutCalls.set(0);
+    lookupCalls.set(0);
     wagerCommands.clear();
     payoutCommands.clear();
+    lookupCommands.clear();
     wagerOutcome = new WagerOutcome.Confirmed(9_900L);
     payoutOutcome = new PayoutOutcome.Confirmed(14_900L);
+    lookupOutcome = new LookupOutcome.Found(9_900L);
     wagerEntered = null;
     wagerRelease = null;
   }
@@ -42,6 +50,10 @@ public final class ControllableWalletPort implements WalletPort {
 
   public void nextPayoutOutcome(PayoutOutcome outcome) {
     this.payoutOutcome = outcome;
+  }
+
+  public void nextLookupOutcome(LookupOutcome outcome) {
+    this.lookupOutcome = outcome;
   }
 
   public void blockWagersUntilReleased() {
@@ -74,6 +86,10 @@ public final class ControllableWalletPort implements WalletPort {
     return payoutCalls.get();
   }
 
+  public int lookupCalls() {
+    return lookupCalls.get();
+  }
+
   public long wagerCalls(java.util.UUID playerId) {
     return wagerCommands.stream().filter(command -> command.playerId().equals(playerId)).count();
   }
@@ -88,6 +104,10 @@ public final class ControllableWalletPort implements WalletPort {
 
   public List<PayoutCommand> payoutCommands() {
     return List.copyOf(payoutCommands);
+  }
+
+  public List<WagerLookupCommand> lookupCommands() {
+    return List.copyOf(lookupCommands);
   }
 
   @Override
@@ -118,5 +138,12 @@ public final class ControllableWalletPort implements WalletPort {
     payoutCalls.incrementAndGet();
     payoutCommands.add(command);
     return payoutOutcome;
+  }
+
+  @Override
+  public LookupOutcome lookupWager(WagerLookupCommand command) {
+    lookupCalls.incrementAndGet();
+    lookupCommands.add(command);
+    return lookupOutcome;
   }
 }
