@@ -4,8 +4,8 @@
 # current-head, owner-authored OWNER-SIZE-EXCEPTION-AUTHORIZED record whose measured lines match
 # trusted measurement and are <= its authorised maximum (record default ceiling must be 400).
 # Legacy SIZE-EXCEPTION-APPROVED markers never authorise this policy.
-# Read-only; never executes PR code. JSON output has policy_result, reason_code, message;
-# failure exits 1 on policy failure and 2 on CLI usage errors.
+# Read-only; never executes PR code. JSON fields: policy_result, reason_code, message,
+# governance_model, measurement fields, exception (on PASS); exits 1 failure, 2 CLI misuse.
 # Usage: validate-pr-size-policy.sh --base <sha> --head <sha> --pr <n> --author <login> --comments <json> [--owner <login>]
 # Env fallbacks: PR_BASE_SHA, PR_HEAD_SHA, PR_NUMBER, PR_AUTHOR, PR_COMMENTS_FILE, SIZE_EXCEPTION_OWNER/GITHUB_REPOSITORY_OWNER.
 #
@@ -21,6 +21,10 @@
 #   justification=<1-500 printable chars engineering justification>
 #   decision-reference=https://github.com/<path-to-recorded-human-decision>
 #   END-OWNER-SIZE-EXCEPTION-AUTHORIZED
+# Operational guidance: marker tokens may appear only as exact record blocks in over-ceiling PR
+# comments; automation must not quote them in prose. Lookalike comments containing marker tokens
+# fail closed (EXCEPTION_RECORD_MALFORMED / UNTRUSTED_EXCEPTION_AUTHOR); hide or delete the
+# offending comment (or edit out the token) and rerun; a valid owner record is still required.
 # This is PROCEDURAL HUMAN GOVERNANCE, not technically independent human approval: a shared
 # GitHub identity cannot distinguish the human owner from an agent using the owner account/token.
 # Agents must not grant, infer, fabricate, or extend owner authorization.

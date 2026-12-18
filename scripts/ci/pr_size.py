@@ -20,12 +20,10 @@ MEAS_KEYS = ("author", "base_sha", "binary_non_test_files", "ceiling", "head_sha
 SHA40 = re.compile(r"[0-9a-f]{40}")
 
 class GateError(Exception):
-    def __init__(self, code, message):
-        self.code, self.message = code, message
+    def __init__(self, code, message): self.code, self.message = code, message
 
 def require(condition, code, message):
-    if not condition:
-        raise GateError(code, message)
+    if not condition: raise GateError(code, message)
 
 def parse_options(argv):
     require(len(argv) % 2 == 0 and all(argv[i].startswith("--") for i in range(0, len(argv), 2)) and len(set(argv[::2])) == len(argv) // 2,
@@ -33,10 +31,8 @@ def parse_options(argv):
     return dict(zip(argv[::2], argv[1::2]))
 
 def option(args, flag, env_name, default=""):
-    if flag in args:
-        return args[flag]
-    value = os.environ.get(env_name)
-    return default if value is None else value
+    if flag in args: return args[flag]
+    return os.environ.get(env_name, default)
 
 def is_test_path(path):
     parts = path.split("/")
@@ -50,10 +46,12 @@ def measure(base, head, pr_raw, author):
     require(len(author) <= 100 and re.fullmatch(r"\S+", author), "INVALID_AUTHOR", f"author must be a login without whitespace: {author!r}")
     try:
         numstat = subprocess.check_output(["git", "diff", "--numstat", f"{base}...{head}"], text=True, stderr=subprocess.PIPE)
-    except FileNotFoundError:
-        raise GateError("GIT_UNAVAILABLE", "git executable is not available")
     except subprocess.CalledProcessError:
         raise GateError("DIFF_FAILED", f"cannot compute git diff {base}...{head}")
+    except OSError:
+        raise GateError("GIT_UNAVAILABLE", "git executable is not available or could not be executed")
+    except UnicodeError:
+        raise GateError("DIFF_FAILED", f"cannot decode git diff output for {base}...{head}")
     non_test = test_lines = binary_non_test = 0
     for lineno, line in enumerate(numstat.splitlines(), 1):
         if not line:
@@ -148,8 +146,7 @@ def evaluate_blocks(blocks, legacy, head, meas, owner):
 
 def base_result(meas, code, message, status="FAIL"):
     out = {"governance_model": GOVERNANCE, "policy_result": status, "reason_code": code, "message": message}
-    if isinstance(meas, dict):
-        out.update({key: meas[key] for key in MEAS_KEYS if key in meas})
+    if isinstance(meas, dict): out.update({key: meas[key] for key in MEAS_KEYS if key in meas})
     return out
 
 def finish(result):
@@ -163,11 +160,14 @@ def cli_measure(argv):
         require(not unknown, "INVALID_ARGUMENT", f"unknown option(s): {','.join(unknown)}")
         report = measure(option(args, "--base", "PR_BASE_SHA"), option(args, "--head", "PR_HEAD_SHA"),
                          option(args, "--pr", "PR_NUMBER"), option(args, "--author", "PR_AUTHOR"))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
     except GateError as exc:
         print(f"ERROR[{exc.code}]: {exc.message}", file=sys.stderr)
         return 1
-    print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+    except Exception as exc:
+        print(f"ERROR[INTERNAL_ERROR]: unexpected measurement failure: {exc}", file=sys.stderr)
+        return 1
 
 def cli_validate(argv):
     try:
@@ -180,13 +180,14 @@ def cli_validate(argv):
     base, head = option(args, "--base", "PR_BASE_SHA"), option(args, "--head", "PR_HEAD_SHA")
     pr_raw, author = option(args, "--pr", "PR_NUMBER"), option(args, "--author", "PR_AUTHOR")
     comments_path = option(args, "--comments", "PR_COMMENTS_FILE").strip()
-    owner = option(args, "--owner", "SIZE_EXCEPTION_OWNER").strip() or option({}, "--none", "GITHUB_REPOSITORY_OWNER", "gnovoab").strip()
+    owner = option(args, "--owner", "SIZE_EXCEPTION_OWNER").strip() or os.environ.get("GITHUB_REPOSITORY_OWNER", "gnovoab").strip()
     owner = owner.lower()
     try:
         meas = measure(base, head, pr_raw, author)
-    except GateError as exc:
-        out = base_result(None, "MEASUREMENT_FAILED", f"trusted measurement failed ({exc.code})")
-        out["measurement_reason_code"] = exc.code
+    except Exception as exc:
+        code = exc.code if isinstance(exc, GateError) else "INTERNAL_ERROR"
+        out = base_result(None, "MEASUREMENT_FAILED", f"trusted measurement failed ({code})")
+        out["measurement_reason_code"] = code
         return finish(out)
     if not meas["over_ceiling"]:
         return finish(base_result(meas, "WITHIN_CEILING", f"non-test diff {meas['non_test_changed_lines']} within ceiling {meas['ceiling']}", "PASS"))

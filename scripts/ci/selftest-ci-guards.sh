@@ -107,7 +107,7 @@ expect_policy_result() {
   local name="$1" expected="$2" code="$3" out; shift 3
   if [[ "$expected" == PASS ]]; then out="$(policy_cmd "$@" 2>/dev/null)" || fail "$name failed: $out"
   elif out="$(policy_cmd "$@" 2>/dev/null)"; then fail "$name unexpectedly passed"; fi
-  [[ "$out" == *"\"reason_code\": \"$code\""* ]] || fail "$name wrong reason code: $out"
+  python3 -c 'import json,sys; d=json.loads(sys.argv[3]); raise SystemExit(0 if d.get("policy_result")==sys.argv[1] and d.get("reason_code")==sys.argv[2] else 1)' "$expected" "$code" "$out" || fail "$name exact JSON result mismatch: $out"
   pass "$name"
 }
 expect_policy_pass() { expect_policy_result "$1" PASS "$2" "${@:3}"; }
@@ -159,6 +159,14 @@ printf '#!/usr/bin/env bash\nexit 2\n' > "$fakebin/git"
 err="$(cd "$repo" && PATH="$fakebin:$PATH" bash "$CI/measure-pr-size.sh" --base "$base" --head "$over_head" --pr 80 --author dev 2>&1 >/dev/null || true)"
 [[ "$err" == *"ERROR[DIFF_FAILED]"* ]] || fail "git tooling failure: $err"
 pass "git tooling failure fails closed"
+printf '#!/usr/bin/env bash\nprintf "\\377\\376\\n"\n' > "$fakebin/git"
+err="$(cd "$repo" && PATH="$fakebin:$PATH" bash "$CI/measure-pr-size.sh" --base "$base" --head "$over_head" --pr 80 --author dev 2>&1 >/dev/null || true)"
+[[ "$err" == *"ERROR[DIFF_FAILED]"* ]] || fail "non-UTF8 git output: $err"
+pass "non-UTF8 git output fails closed as DIFF_FAILED"
+err="$(python3 -B -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("p",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.measure=lambda *a: (_ for _ in ()).throw(RuntimeError("boom")); raise SystemExit(m.cli_measure(["--base","x","--head","y","--pr","1","--author","a"]))' "$CI/pr_size.py" 2>&1 >/dev/null || true)"
+[[ "$err" == *"ERROR[INTERNAL_ERROR]"* ]] || fail "unexpected cli_measure exception: $err"; pass "unexpected cli_measure exception maps to ERROR[INTERNAL_ERROR]"
+out="$(python3 -B -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("p",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.measure=lambda *a: (_ for _ in ()).throw(RuntimeError("boom")); raise SystemExit(m.cli_validate(["--base","x","--head","y","--pr","1","--author","a"]))' "$CI/pr_size.py" 2>/dev/null || true)"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); raise SystemExit(0 if d.get("policy_result")=="FAIL" and d.get("reason_code")=="MEASUREMENT_FAILED" and d.get("measurement_reason_code")=="INTERNAL_ERROR" else 1)' "$out" || fail "unexpected cli_validate measure exception: $out"; pass "unexpected cli_validate measurement exception maps to MEASUREMENT_FAILED JSON"
 expect_policy_pass "policy passes within ceiling without comments evidence" WITHIN_CEILING --base "$base" --head "$small_head" --pr 80 --author dev
 expect_policy_fail "over-ceiling without comments evidence fails" COMMENTS_EVIDENCE_MISSING --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/missing-comments.json"
 printf '[]' > "$tmp/empty-comments.json"
@@ -167,6 +175,15 @@ record_body "$tmp/body-valid.txt" "$over_head" 80 401 420
 comments_json "$tmp/comments.json" "User|gnovoab|$tmp/body-valid.txt"
 expect_policy_pass "valid owner-authored record authorises current head" OWNER_EXCEPTION_AUTHORIZED --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments.json"
 expect_policy_pass "solo owner-authored PR uses governed owner exception" OWNER_EXCEPTION_AUTHORIZED --base "$base" --head "$over_head" --pr 80 --author gnovoab --comments "$tmp/comments.json"
+for spec in "SIZE_EXCEPTION_OWNER=gnovoab" "GITHUB_REPOSITORY_OWNER=gnovoab"; do
+  out="$(cd "$repo" && env -u SIZE_EXCEPTION_OWNER -u GITHUB_REPOSITORY_OWNER "$spec" bash "$CI/validate-pr-size-policy.sh" --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments.json" 2>/dev/null)" || fail "owner env fallback $spec failed: $out"
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); raise SystemExit(0 if d.get("policy_result")=="PASS" and d.get("reason_code")=="OWNER_EXCEPTION_AUTHORIZED" else 1)' "$out" || fail "owner env fallback $spec exact JSON mismatch: $out"
+  pass "owner env fallback $spec passes"
+done
+python3 -c 'import json,sys; b=open(sys.argv[3],encoding="utf-8").read(); open(sys.argv[1],"w",encoding="utf-8").write(json.dumps({"comments":[{"id":99,"user":{"login":sys.argv[2],"type":"User"},"body":b}]}))' "$tmp/comments-rest.json" gnovoab "$tmp/body-valid.txt"
+expect_policy_pass "wrapped REST comments JSON with user author passes" OWNER_EXCEPTION_AUTHORIZED --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-rest.json"
+rc=0; policy_cmd --base >/dev/null 2>&1 || rc=$?
+[[ "$rc" -eq 2 ]] || fail "policy CLI misuse expected exit 2, got $rc"; pass "policy CLI misuse exits 2"
 record_body "$tmp/body-stale.txt" "$prod_head" 80 401 420
 comments_json "$tmp/comments-stale.json" "User|gnovoab|$tmp/body-stale.txt"
 expect_policy_fail "record for different head SHA fails as stale" STALE_EXCEPTION_HEAD_SHA --base "$base" --head "$over_head" --pr 80 --author dev --comments "$tmp/comments-stale.json"
