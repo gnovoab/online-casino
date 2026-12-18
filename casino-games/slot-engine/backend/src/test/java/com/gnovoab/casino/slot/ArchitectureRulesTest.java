@@ -10,7 +10,7 @@ import com.gnovoab.casino.slot.math.RngPort;
 import com.gnovoab.casino.slot.math.config.ConfigPurityFixture;
 import com.gnovoab.casino.slot.math.kernel.KernelPurityFixture;
 import com.gnovoab.casino.slot.round.persistence.RoundPersistence;
-import com.gnovoab.casino.slot.walletclient.WalletPort;
+import com.gnovoab.casino.slot.round.saga.SagaWalletFixture;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -282,7 +282,8 @@ class ArchitectureRulesTest {
     JavaClasses fixture = new ClassFileImporter().importClasses(SagaWalletFixture.class);
     assertThatThrownBy(() -> SAGA_LAYER_NO_HTTP_OR_WALLET.check(fixture))
         .isInstanceOf(AssertionError.class)
-        .hasMessageContaining("round.saga");
+        .hasMessageContaining("SagaWalletFixture")
+        .hasMessageContaining("WalletPort");
   }
 
   private static final ArchRule MATH_KERNEL_PURITY =
@@ -451,11 +452,6 @@ class ArchitectureRulesTest {
   /** Test-only fixture proving direct HTTP client usage in round is rejected. */
   static class RoundHttpFixture {
     @Nullable private HttpClient client;
-  }
-
-  /** Test-only fixture proving a saga wallet-client dependency is rejected. */
-  static class SagaWalletFixture {
-    @Nullable private WalletPort wallet;
   }
 
   /** Test-only fixture proving the Clock rule rejects Instant.now(). */
