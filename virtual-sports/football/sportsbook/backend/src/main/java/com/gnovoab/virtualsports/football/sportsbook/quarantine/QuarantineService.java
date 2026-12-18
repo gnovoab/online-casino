@@ -80,9 +80,9 @@ public class QuarantineService {
     return buffer.markReplayFailed(rowId, now);
   }
 
-  /** Clears DLQ publication markers for the series triggers so a new alert is emitted. */
-  public void clearDlqPublishedForSeriesTriggers(String seriesId) {
-    buffer.clearDlqPublishedForSeriesTriggers(seriesId);
+  /** Clears the DLQ publication marker only for the failing trigger row. */
+  public boolean clearDlqPublishedForTrigger(long rowId) {
+    return buffer.clearDlqPublishedForTrigger(rowId);
   }
 
   /** Buffers a subsequent event for a quarantined/replaying series inside the caller's TX. */

@@ -65,12 +65,19 @@ class ReadModelBootstrapTest {
   }
 
   @Test
-  void onApplicationReadyAppliesHappyPathWithoutSleeping() {
+  void startAppliesHappyPathInEarlyLifecyclePhaseWithoutSleeping() {
     MatchSnapshot match = snapshot("vf-1", 2);
     when(port.fetchActiveMatches()).thenReturn(List.of(match));
     when(applyService.applySnapshot(match, clock.instant()))
         .thenReturn(new SnapshotApplyResult(true, 2, false));
-    bootstrap.onApplicationReady();
+    assertThat(bootstrap).isInstanceOf(org.springframework.context.SmartLifecycle.class);
+    assertThat(bootstrap.getPhase()).isLessThan(0);
+    assertThat(bootstrap.isAutoStartup()).isTrue();
+    assertThat(bootstrap.isRunning()).isFalse();
+    bootstrap.start();
+    assertThat(bootstrap.isRunning()).isTrue();
+    bootstrap.stop();
+    assertThat(bootstrap.isRunning()).isFalse();
     verify(applyService).applySnapshot(match, clock.instant());
     assertThat(sleeps).isEmpty();
     assertThat(registry.get("vs.feed.snapshot.applied").counter().count()).isEqualTo(1.0);
@@ -128,7 +135,7 @@ class ReadModelBootstrapTest {
   @Test
   void boundedRuntimeFailureStopsAndRecordsDbError() {
     when(port.fetchActiveMatches()).thenThrow(new IllegalStateException("db down"));
-    bootstrap.onApplicationReady();
+    bootstrap.start();
     assertThat(sleeps).hasSize(4).allMatch(delay -> delay.compareTo(Duration.ofSeconds(2)) <= 0);
     assertThat(
             registry.get("vs.feed.snapshot.failures").tag("outcome", "DB_ERROR").counter().count())

@@ -164,6 +164,10 @@ class Slice1FlowIntegrationTest {
   @Autowired private ReplayClaimService replayClaimService;
 
   @Autowired
+  private com.gnovoab.virtualsports.football.sportsbook.quarantine.replay.ReplayRecoveryService
+      replayRecoveryService;
+
+  @Autowired
   private com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedApplyService
       feedApplyService;
 
@@ -1574,5 +1578,52 @@ class Slice1FlowIntegrationTest {
                 "SELECT last_applied_sequence FROM matches WHERE series_id='vf-replay-null'",
                 Long.class))
         .isEqualTo(1L);
+  }
+
+  @Test
+  void replayFailureResetsOnlyFailingTriggerDlqMarkerNotHistoricalTriggers() {
+    Instant now = Instant.now();
+    UUID token = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO matches (series_id, competition_id, competition_name, home_team, away_team, kickoff_at, last_applied_sequence, quarantined, quarantine_reason, quarantined_at, replay_state, replay_requested_at, replay_lease_owner, replay_lease_token, replay_lease_expires_at, created_at, updated_at) VALUES ('vf-multi-trigger','league','League','Home','Away', ?, 0, true, 'INVALID_JSON', ?, 'IN_PROGRESS', ?, 'worker', ?, ?, ?, ?)",
+        Timestamp.from(now.plusSeconds(3600)),
+        Timestamp.from(now.minusSeconds(120)),
+        Timestamp.from(now.minusSeconds(120)),
+        token,
+        Timestamp.from(now.plusSeconds(60)),
+        Timestamp.from(now.minusSeconds(120)),
+        Timestamp.from(now.minusSeconds(120)));
+    for (int i = 0; i < 2; i++) {
+      jdbc.update(
+          "INSERT INTO quarantine_buffer (topic, partition, kafka_offset, series_id, message_id, sequence_number, schema_version, payload, headers, error_code, is_quarantine_trigger, dlq_published_at, received_at) VALUES ('vs.soccer.match-events.v1', 0, ?, 'vf-multi-trigger', ?, ?, 1, ?, '{}'::jsonb, 'INVALID_JSON', true, ?, ?)",
+          90L + i,
+          UUID.randomUUID(),
+          i == 0 ? 1L : 2L,
+          "not-json".getBytes(StandardCharsets.UTF_8),
+          Timestamp.from(now.minusSeconds(60)),
+          Timestamp.from(now.minusSeconds(120)));
+    }
+    Long firstId =
+        jdbc.queryForObject(
+            "SELECT id FROM quarantine_buffer WHERE series_id='vf-multi-trigger' AND kafka_offset=90",
+            Long.class);
+    Long secondId =
+        jdbc.queryForObject(
+            "SELECT id FROM quarantine_buffer WHERE series_id='vf-multi-trigger' AND kafka_offset=91",
+            Long.class);
+    assertThat(replayRecoveryService.markFailedAndReset(secondId, "vf-multi-trigger", token, now))
+        .isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT dlq_published_at FROM quarantine_buffer WHERE id = ?",
+                Timestamp.class,
+                firstId))
+        .isNotNull();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT dlq_published_at FROM quarantine_buffer WHERE id = ?",
+                Timestamp.class,
+                secondId))
+        .isNull();
   }
 }

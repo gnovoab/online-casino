@@ -320,12 +320,8 @@ public class FeedApplyService {
       return ReplayApplyResult.FENCED;
     }
     if (event.sequenceNumber() > match.lastAppliedSequence() + 1L) {
-      throw new FeedPoisonException(
-          DlqErrorCode.SEMANTIC_VALIDATION_ERROR,
-          event.messageId(),
-          event.sequenceNumber(),
-          event.schemaVersion(),
-          seriesId);
+      throw new SequenceGapException(
+          seriesId, match.lastAppliedSequence() + 1L, event.sequenceNumber());
     }
     if (!processed.insertIfAbsent(
         event.messageId(),

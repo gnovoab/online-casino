@@ -122,8 +122,8 @@ class QuarantineServiceTest {
     when(buffer.markReplayFailed(5L, now)).thenReturn(true);
     assertThat(service.markRowReplayedApplied(5L, "APPLIED", now)).isTrue();
     assertThat(service.markRowReplayFailed(5L, now)).isTrue();
-    service.clearDlqPublishedForSeriesTriggers("vf-1");
-    verify(buffer).clearDlqPublishedForSeriesTriggers("vf-1");
+    service.clearDlqPublishedForTrigger(1);
+    verify(buffer).clearDlqPublishedForTrigger(1);
     verify(buffer).markApplied(5L, now, "APPLIED");
     verify(buffer).markReplayFailed(5L, now);
   }

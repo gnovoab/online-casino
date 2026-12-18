@@ -18,6 +18,7 @@ import com.gnovoab.virtualsports.football.sportsbook.readmodel.SelectionResultRo
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.SelectionResultValue;
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.SelectionStatus;
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.snapshot.MatchSnapshot.SelectionSnapshot;
+import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCallContext;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -182,7 +183,7 @@ class SnapshotApplyServiceTest {
             any());
 
     when(readModel.lockMatchForUpdate("vf-1"))
-        .thenReturn(Optional.of(match(1, true, ReplayState.IN_PROGRESS)));
+        .thenReturn(Optional.of(match(1, true, ReplayState.REQUESTED)));
     SnapshotApplyResult quarantined = service.applySnapshot(snapshot(9, home), NOW);
     assertThat(quarantined.applied()).isFalse();
     assertThat(quarantined.lastAppliedSequence()).isEqualTo(1);
@@ -226,5 +227,85 @@ class SnapshotApplyServiceTest {
             any(),
             anyLong(),
             any());
+  }
+
+  @Test
+  void snapshotResultsCarrySanitizedRecoveryOrPassedOutboxContext() {
+    MatchSnapshot.SelectionSnapshot home =
+        new MatchSnapshot.SelectionSnapshot(
+            "HOME",
+            SelectionStatus.OPEN,
+            new BigDecimal("2.10"),
+            1,
+            NOW.plusSeconds(300),
+            new MatchSnapshot.ResultSnapshot(SelectionResultValue.WON, false));
+    when(readModel.lockMatchForUpdate("vf-1")).thenReturn(Optional.empty());
+    when(readModel.lockSelectionsForUpdateOrdered("vf-1")).thenReturn(List.of());
+    when(readModel.findSelection("vf-1", "1X2", "HOME"))
+        .thenReturn(Optional.of(existingSelection("HOME", homeId)));
+    when(readModel.insertResultOnce(any(SelectionResultRow.class))).thenReturn(true);
+    service.applySnapshot(snapshot(3, home), NOW);
+    org.mockito.ArgumentCaptor<WalletCallContext> generated =
+        org.mockito.ArgumentCaptor.forClass(WalletCallContext.class);
+    verify(betStateMachine)
+        .settleOpenBetsForSelection(
+            eq(homeId), eq(SelectionResultValue.WON), eq(NOW), generated.capture());
+    assertThat(
+            com.gnovoab.virtualsports.football.sportsbook.shared.TraceHeaderValidator
+                .validTraceParent(generated.getValue().traceParent()))
+        .isNotNull();
+    assertThat(generated.getValue().correlationId()).isNotBlank();
+
+    String traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    WalletCallContext provided = new WalletCallContext("corr-1", traceParent, "gnovoab=x");
+    when(readModel.lockMatchForUpdate("vf-1")).thenReturn(Optional.empty());
+    service.applySnapshot(snapshot(3, home), provided, NOW);
+    org.mockito.ArgumentCaptor<WalletCallContext> passed =
+        org.mockito.ArgumentCaptor.forClass(WalletCallContext.class);
+    verify(betStateMachine, org.mockito.Mockito.times(2))
+        .settleOpenBetsForSelection(
+            eq(homeId), eq(SelectionResultValue.WON), eq(NOW), passed.capture());
+    assertThat(passed.getAllValues().get(1)).isEqualTo(provided);
+
+    WalletCallContext invalid =
+        new WalletCallContext(
+            "bad corr!", "ff-00000000000000000000000000000000-0000000000000000-01", "Bad=x");
+    when(readModel.lockMatchForUpdate("vf-1")).thenReturn(Optional.empty());
+    service.applySnapshot(snapshot(3, home), invalid, NOW);
+    org.mockito.ArgumentCaptor<WalletCallContext> sanitized =
+        org.mockito.ArgumentCaptor.forClass(WalletCallContext.class);
+    verify(betStateMachine, org.mockito.Mockito.times(3))
+        .settleOpenBetsForSelection(
+            eq(homeId), eq(SelectionResultValue.WON), eq(NOW), sanitized.capture());
+    WalletCallContext cleaned = sanitized.getAllValues().get(2);
+    assertThat(
+            com.gnovoab.virtualsports.football.sportsbook.shared.TraceHeaderValidator
+                .validTraceParent(cleaned.traceParent()))
+        .isNotNull();
+    assertThat(cleaned.correlationId()).isNotEqualTo("bad corr!");
+    assertThat(cleaned.traceState()).isNull();
+  }
+
+  @Test
+  void quarantinedInProgressReplayGapSnapshotAppliesPreservingQuarantine() {
+    MatchSnapshot.SelectionSnapshot home =
+        new MatchSnapshot.SelectionSnapshot(
+            "HOME", SelectionStatus.OPEN, new BigDecimal("2.10"), 1, NOW.plusSeconds(300), null);
+    when(readModel.lockMatchForUpdate("vf-1"))
+        .thenReturn(Optional.of(match(1, true, ReplayState.IN_PROGRESS)));
+    when(readModel.lockSelectionsForUpdateOrdered("vf-1")).thenReturn(List.of());
+    SnapshotApplyResult result = service.applySnapshot(snapshot(4, home), NOW);
+    assertThat(result.applied()).isTrue();
+    assertThat(result.lastAppliedSequence()).isEqualTo(4);
+    verify(readModel)
+        .updateFixture(
+            eq("vf-1"),
+            eq("league"),
+            eq("League2"),
+            eq("Home2"),
+            eq("Away2"),
+            eq(NOW.plusSeconds(7200)),
+            eq(4L),
+            eq(NOW));
   }
 }

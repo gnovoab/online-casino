@@ -5,8 +5,7 @@ import java.time.Duration;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 /**
@@ -16,18 +15,20 @@ import org.springframework.stereotype.Component;
  * and never applying partial local state on failure.
  */
 @Component
-public class ReadModelBootstrap {
+public class ReadModelBootstrap implements SmartLifecycle {
 
   private static final Logger LOG = LoggerFactory.getLogger(ReadModelBootstrap.class);
   static final int MAX_ATTEMPTS = 5;
   static final Duration BASE_BACKOFF = Duration.ofMillis(200);
   static final Duration MAX_BACKOFF = Duration.ofSeconds(2);
+  private static final int LIFECYCLE_PHASE = Integer.MIN_VALUE + 1000;
 
   private final SnapshotRecoveryPort snapshotPort;
   private final SnapshotApplyService applyService;
   private final SnapshotRecoveryMetrics metrics;
   private final Clock clock;
   private final ReadModelBootstrapSleeper sleeper;
+  private volatile boolean running;
 
   public ReadModelBootstrap(
       SnapshotRecoveryPort snapshotPort,
@@ -42,9 +43,29 @@ public class ReadModelBootstrap {
     this.sleeper = sleeper;
   }
 
-  @EventListener(ApplicationReadyEvent.class)
-  public void onApplicationReady() {
+  /**
+   * Runs in the earliest lifecycle phase, before Kafka listener containers start, so bootstrap
+   * completes (or fails closed after bounded retries) before feed consumption begins.
+   */
+  @Override
+  public void start() {
     bootstrapWithRetry();
+    running = true;
+  }
+
+  @Override
+  public void stop() {
+    running = false;
+  }
+
+  @Override
+  public boolean isRunning() {
+    return running;
+  }
+
+  @Override
+  public int getPhase() {
+    return LIFECYCLE_PHASE;
   }
 
   /** Bounded startup retry/backoff; returns applied count (0 when all attempts fail closed). */

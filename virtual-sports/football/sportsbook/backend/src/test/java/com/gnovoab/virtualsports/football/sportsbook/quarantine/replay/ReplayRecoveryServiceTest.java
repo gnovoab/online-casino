@@ -65,7 +65,7 @@ class ReplayRecoveryServiceTest {
     assertThat(service.markFailedAndReset(1, "vf-1", token, now)).isTrue();
     verify(quarantine).markRowReplayFailed(1, now);
     verify(readModel).resetReplayToNoneForLease("vf-1", token, now);
-    verify(quarantine).clearDlqPublishedForSeriesTriggers("vf-1");
+    verify(quarantine).clearDlqPublishedForTrigger(1);
   }
 
   @Test
@@ -85,5 +85,15 @@ class ReplayRecoveryServiceTest {
     when(readModel.lockMatchForUpdate("vf-1"))
         .thenReturn(Optional.of(match(true, ReplayState.NONE, null)));
     assertThat(service.tryClearQuarantine("vf-1", token, now)).isEqualTo(ClearOutcome.LEASE_LOST);
+  }
+
+  @Test
+  void pauseReplayForGapRequiresLeaseAndResetsToRequested() {
+    when(readModel.lockMatchForUpdate("vf-1")).thenReturn(Optional.empty());
+    assertThat(service.pauseReplayForGap("vf-1", token, now)).isFalse();
+    when(readModel.lockMatchForUpdate("vf-1"))
+        .thenReturn(Optional.of(match(true, ReplayState.IN_PROGRESS, token)));
+    when(readModel.releaseReplayLeaseForGap("vf-1", token, now)).thenReturn(true);
+    assertThat(service.pauseReplayForGap("vf-1", token, now)).isTrue();
   }
 }

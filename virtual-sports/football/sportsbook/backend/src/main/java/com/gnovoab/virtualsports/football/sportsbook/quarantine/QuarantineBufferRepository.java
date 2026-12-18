@@ -144,12 +144,13 @@ public class QuarantineBufferRepository {
         == 1;
   }
 
-  public void clearDlqPublishedForSeriesTriggers(String seriesId) {
-    jdbc.sql(
-            "UPDATE quarantine_buffer SET dlq_published_at = NULL WHERE series_id = :seriesId"
-                + " AND is_quarantine_trigger = true")
-        .param("seriesId", seriesId)
-        .update();
+  public boolean clearDlqPublishedForTrigger(long id) {
+    return jdbc.sql(
+                "UPDATE quarantine_buffer SET dlq_published_at = NULL WHERE id = :id"
+                    + " AND is_quarantine_trigger = true")
+            .param("id", id)
+            .update()
+        == 1;
   }
 
   public long countAllRows() {

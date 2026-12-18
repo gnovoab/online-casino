@@ -87,7 +87,7 @@ class QuarantineBufferRepositoryTest {
     assertThat(repo.countAllRows()).isEqualTo(3L);
     assertThat(repo.countPendingDlqTriggers()).isEqualTo(3L);
 
-    when(statement.update()).thenReturn(1, 0, 1, 0, 1, 0);
+    when(statement.update()).thenReturn(1, 0, 1, 0, 1, 0, 1);
     Instant now = Instant.parse("2026-12-17T12:00:00Z");
     assertThat(repo.markDlqPublished(1L, now)).isTrue();
     assertThat(repo.markDlqPublished(1L, now)).isFalse();
@@ -95,7 +95,7 @@ class QuarantineBufferRepositoryTest {
     assertThat(repo.markApplied(1L, now, "APPLIED")).isFalse();
     assertThat(repo.markReplayFailed(1L, now)).isTrue();
     assertThat(repo.markReplayFailed(1L, now)).isFalse();
-    repo.clearDlqPublishedForSeriesTriggers("s");
+    assertThat(repo.clearDlqPublishedForTrigger(1L)).isTrue();
   }
 
   @Test

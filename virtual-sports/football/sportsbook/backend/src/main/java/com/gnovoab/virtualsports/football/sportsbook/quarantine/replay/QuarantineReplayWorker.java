@@ -1,7 +1,10 @@
 package com.gnovoab.virtualsports.football.sportsbook.quarantine.replay;
 
 import com.gnovoab.virtualsports.football.sportsbook.feed.FeedPoisonException;
+import com.gnovoab.virtualsports.football.sportsbook.feed.FeedRecordContext;
+import com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException;
 import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedApplyService;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedGapCoordinator;
 import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.ReplayApplyResult;
 import com.gnovoab.virtualsports.football.sportsbook.quarantine.QuarantineBufferRepository;
 import com.gnovoab.virtualsports.football.sportsbook.quarantine.QuarantineBufferRow;
@@ -22,6 +25,7 @@ import org.springframework.stereotype.Component;
  * REQUESTED under a fenced lease, drains buffered rows in (partition, offset) order through the
  * same validation/apply pipeline (including the trigger row), records outcomes per row, and only
  * then unsuspends in a final matches FOR UPDATE transaction when zero unreplayed rows remain.
+ * Sequence gaps during replay are routed to gap recovery (never classified as poison).
  */
 @Component
 @ConditionalOnProperty(
@@ -36,6 +40,7 @@ public class QuarantineReplayWorker {
   private final ReplayRecoveryService recoveryService;
   private final FeedApplyService applyService;
   private final QuarantineBufferRepository buffer;
+  private final FeedGapCoordinator gapCoordinator;
   private final OpsAlert opsAlert;
   private final Clock clock;
   private final String workerOwner = "replay-" + UUID.randomUUID();
@@ -47,6 +52,7 @@ public class QuarantineReplayWorker {
       ReplayRecoveryService recoveryService,
       FeedApplyService applyService,
       QuarantineBufferRepository buffer,
+      FeedGapCoordinator gapCoordinator,
       OpsAlert opsAlert,
       Clock clock,
       @Value("${football.workers.scheduling-enabled:true}") boolean schedulingEnabled) {
@@ -55,6 +61,7 @@ public class QuarantineReplayWorker {
     this.recoveryService = recoveryService;
     this.applyService = applyService;
     this.buffer = buffer;
+    this.gapCoordinator = gapCoordinator;
     this.opsAlert = opsAlert;
     this.clock = clock;
   }
@@ -110,6 +117,21 @@ public class QuarantineReplayWorker {
         } catch (FeedPoisonException poison) {
           recoveryService.markFailedAndReset(row.id(), seriesId, leaseToken, clock.instant());
           opsAlert.error("QUARANTINE_REPLAY_FAILED", seriesId);
+          return;
+        } catch (SequenceGapException gap) {
+          gapCoordinator.recordGap(
+              new FeedRecordContext(
+                  row.topic(),
+                  row.partition(),
+                  row.kafkaOffset(),
+                  row.seriesId(),
+                  row.payload(),
+                  row.headersJson(),
+                  null,
+                  null,
+                  null),
+              gap);
+          recoveryService.pauseReplayForGap(seriesId, leaseToken, clock.instant());
           return;
         }
       }

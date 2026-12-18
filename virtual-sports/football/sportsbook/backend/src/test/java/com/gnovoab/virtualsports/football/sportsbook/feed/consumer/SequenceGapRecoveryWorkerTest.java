@@ -114,7 +114,7 @@ class SequenceGapRecoveryWorkerTest {
   @Test
   void closingSnapshotResumesPartitionAndClearsGap() {
     when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-1", 5)));
-    when(applyService.applySnapshot(any(), any()))
+    when(applyService.applySnapshot(any(), any(), any()))
         .thenReturn(new SnapshotApplyResult(true, 5, false));
     assertThat(worker.recoveryTick()).isEqualTo(1);
     assertThat(coordinator.pendingCount()).isZero();
@@ -138,7 +138,7 @@ class SequenceGapRecoveryWorkerTest {
     assertThat(coordinator.find("vf-1").orElseThrow().attempts()).isEqualTo(1);
     clock.advance(Duration.ofSeconds(2));
     when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-1", 5)));
-    when(applyService.applySnapshot(any(), any()))
+    when(applyService.applySnapshot(any(), any(), any()))
         .thenReturn(new SnapshotApplyResult(false, 3, false));
     assertThat(worker.recoveryTick()).isZero();
     verify(opsAlert).error("SEQUENCE_GAP_NOT_CLOSED", "vf-1");
@@ -155,7 +155,8 @@ class SequenceGapRecoveryWorkerTest {
     assertThat(resumed).isEmpty();
     clock.advance(Duration.ofSeconds(2));
     doReturn(Optional.of(snapshot("vf-1", 5))).when(snapshotPort).fetchSnapshot("vf-1");
-    when(applyService.applySnapshot(any(), any())).thenThrow(new IllegalStateException("db"));
+    when(applyService.applySnapshot(any(), any(), any()))
+        .thenThrow(new IllegalStateException("db"));
     assertThat(worker.recoveryTick()).isZero();
     verify(opsAlert).error("SEQUENCE_GAP_APPLY_ERROR", "vf-1");
     assertThat(coordinator.find("vf-1").orElseThrow().attempts()).isEqualTo(2);
@@ -164,7 +165,7 @@ class SequenceGapRecoveryWorkerTest {
   @Test
   void quarantinedMatchDoesNotCloseGapAndDoesNotResume() {
     when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-1", 5)));
-    when(applyService.applySnapshot(any(), any()))
+    when(applyService.applySnapshot(any(), any(), any()))
         .thenReturn(new SnapshotApplyResult(false, 2, true));
     assertThat(worker.recoveryTick()).isZero();
     verify(opsAlert).error("SEQUENCE_GAP_NOT_CLOSED", "vf-1");
@@ -176,7 +177,7 @@ class SequenceGapRecoveryWorkerTest {
     coordinator.recordGap(context("vf-2", 2, 43), new SequenceGapException("vf-2", 3, 4));
     when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-1", 5)));
     when(snapshotPort.fetchSnapshot("vf-2")).thenReturn(Optional.empty());
-    when(applyService.applySnapshot(any(), any()))
+    when(applyService.applySnapshot(any(), any(), any()))
         .thenReturn(new SnapshotApplyResult(true, 5, false));
     assertThat(worker.recoveryTick()).isEqualTo(1);
     assertThat(resumed).isEmpty();
@@ -210,5 +211,15 @@ class SequenceGapRecoveryWorkerTest {
             false);
     disabled.scheduledRecovery();
     verify(snapshotPort, never()).fetchSnapshot(any());
+  }
+
+  @Test
+  void mismatchedSnapshotSeriesIsRejectedWithoutApplying() {
+    when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-other", 5)));
+    assertThat(worker.recoveryTick()).isZero();
+    verify(opsAlert).error("SEQUENCE_GAP_SNAPSHOT_MISMATCH", "vf-1");
+    verify(applyService, never()).applySnapshot(any(), any(), any());
+    assertThat(resumed).isEmpty();
+    assertThat(coordinator.find("vf-1").orElseThrow().attempts()).isEqualTo(1);
   }
 }

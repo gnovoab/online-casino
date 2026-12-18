@@ -97,8 +97,20 @@ public class SequenceGapRecoveryWorker {
         reschedule(gap);
         return false;
       }
-      SnapshotApplyResult result = applyService.applySnapshot(snapshotOpt.get(), clock.instant());
-      if (!result.quarantined() && result.lastAppliedSequence() >= gap.actualSequence()) {
+      MatchSnapshot snapshot = snapshotOpt.get();
+      if (!snapshot.seriesId().equals(gap.seriesId())) {
+        snapshotMetrics.recordFailure("SERIES_MISMATCH");
+        opsAlert.error("SEQUENCE_GAP_SNAPSHOT_MISMATCH", gap.seriesId());
+        reschedule(gap);
+        return false;
+      }
+      SnapshotApplyResult result =
+          applyService.applySnapshot(
+              snapshot,
+              new com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCallContext(
+                  gap.correlationId(), gap.traceParent(), gap.traceState()),
+              clock.instant());
+      if (result.lastAppliedSequence() >= gap.actualSequence()) {
         coordinator.complete(gap.seriesId(), gap.actualSequence());
         if (!coordinator.hasPendingForPartition(gap.topic(), gap.partition())) {
           partitions.resume(gap.topic(), gap.partition());

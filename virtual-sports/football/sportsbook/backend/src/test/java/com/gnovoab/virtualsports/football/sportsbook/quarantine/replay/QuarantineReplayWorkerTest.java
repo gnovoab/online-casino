@@ -9,7 +9,10 @@ import static org.mockito.Mockito.when;
 
 import com.gnovoab.virtualsports.football.sportsbook.feed.DlqErrorCode;
 import com.gnovoab.virtualsports.football.sportsbook.feed.FeedPoisonException;
+import com.gnovoab.virtualsports.football.sportsbook.feed.FeedRecordContext;
+import com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException;
 import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedApplyService;
+import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.FeedGapCoordinator;
 import com.gnovoab.virtualsports.football.sportsbook.feed.consumer.ReplayApplyResult;
 import com.gnovoab.virtualsports.football.sportsbook.quarantine.QuarantineBufferRepository;
 import com.gnovoab.virtualsports.football.sportsbook.quarantine.QuarantineBufferRow;
@@ -29,10 +32,12 @@ class QuarantineReplayWorkerTest {
   private final ReplayRecoveryService recovery = mock(ReplayRecoveryService.class);
   private final FeedApplyService apply = mock(FeedApplyService.class);
   private final QuarantineBufferRepository buffer = mock(QuarantineBufferRepository.class);
+  private final FeedGapCoordinator gapCoordinator = mock(FeedGapCoordinator.class);
   private final OpsAlert opsAlert = mock(OpsAlert.class);
   private final MutableClock clock = new MutableClock(Instant.parse("2026-12-17T12:00:00Z"));
   private final QuarantineReplayWorker worker =
-      new QuarantineReplayWorker(claim, recovery, apply, buffer, opsAlert, clock, true);
+      new QuarantineReplayWorker(
+          claim, recovery, apply, buffer, gapCoordinator, opsAlert, clock, true);
   private final UUID leaseToken = UUID.randomUUID();
 
   private MatchRow match(UUID token) {
@@ -140,7 +145,8 @@ class QuarantineReplayWorkerTest {
   @Test
   void scheduledReplayIsNoOpWhenSchedulingDisabled() {
     QuarantineReplayWorker disabled =
-        new QuarantineReplayWorker(claim, recovery, apply, buffer, opsAlert, clock, false);
+        new QuarantineReplayWorker(
+            claim, recovery, apply, buffer, gapCoordinator, opsAlert, clock, false);
     disabled.scheduledReplay();
     verify(claim, never()).claim(any());
   }
@@ -150,5 +156,19 @@ class QuarantineReplayWorkerTest {
     when(claim.claim(any())).thenReturn(List.of());
     worker.scheduledReplay();
     verify(claim).claim(any());
+  }
+
+  @Test
+  void replaySequenceGapIsRoutedToGapRecoveryNotPoisonFailure() {
+    when(claim.claim(any())).thenReturn(List.of(match(leaseToken)));
+    when(buffer.findUnappliedForSeriesOrdered("vf-1")).thenReturn(List.of(row(1)));
+    SequenceGapException gap = new SequenceGapException("vf-1", 2, 4);
+    when(apply.applyReplay(any(), any(), any())).thenThrow(gap);
+    worker.replayOnce();
+    verify(gapCoordinator)
+        .recordGap(any(FeedRecordContext.class), org.mockito.ArgumentMatchers.eq(gap));
+    verify(recovery).pauseReplayForGap("vf-1", leaseToken, clock.instant());
+    verify(recovery, never()).markFailedAndReset(any(Long.class), any(), any(), any());
+    verify(opsAlert, never()).error("QUARANTINE_REPLAY_FAILED", "vf-1");
   }
 }

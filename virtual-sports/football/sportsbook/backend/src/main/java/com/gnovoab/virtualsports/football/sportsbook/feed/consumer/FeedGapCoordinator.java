@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -30,6 +31,9 @@ public class FeedGapCoordinator {
       String seriesId,
       long expectedSequence,
       long actualSequence,
+      @Nullable String traceParent,
+      @Nullable String traceState,
+      @Nullable String correlationId,
       Instant recordedAt,
       int attempts,
       Instant nextAttemptAt) {}
@@ -55,6 +59,9 @@ public class FeedGapCoordinator {
             gap.seriesId(),
             gap.expectedSequence(),
             gap.actualSequence(),
+            context.traceParent(),
+            context.traceState(),
+            context.correlationId(),
             now,
             0,
             now);
@@ -110,6 +117,9 @@ public class FeedGapCoordinator {
               existing.seriesId(),
               existing.expectedSequence(),
               existing.actualSequence(),
+              existing.traceParent(),
+              existing.traceState(),
+              existing.correlationId(),
               existing.recordedAt(),
               attempts,
               nextAttemptAt);

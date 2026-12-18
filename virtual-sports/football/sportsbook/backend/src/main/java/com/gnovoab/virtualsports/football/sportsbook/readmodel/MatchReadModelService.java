@@ -171,4 +171,8 @@ public class MatchReadModelService {
   public boolean resetReplayToNoneForLease(String seriesId, UUID leaseToken, Instant now) {
     return matches.resetReplayToNoneForLease(seriesId, leaseToken, now);
   }
+
+  public boolean releaseReplayLeaseForGap(String seriesId, UUID leaseToken, Instant now) {
+    return matches.releaseReplayLeaseForGap(seriesId, leaseToken, now);
+  }
 }

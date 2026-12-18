@@ -471,9 +471,9 @@ class FeedApplyServiceTest {
             clock.instant());
     when(readModel.lockMatchForUpdate(SERIES)).thenReturn(Optional.of(lastZero));
     assertThatThrownBy(() -> service.applyReplay(row, SERIES, leaseToken))
-        .isInstanceOf(FeedPoisonException.class)
-        .extracting(ex -> ((FeedPoisonException) ex).errorCode())
-        .isEqualTo(DlqErrorCode.SEMANTIC_VALIDATION_ERROR);
+        .isInstanceOf(SequenceGapException.class)
+        .hasMessageContaining("expected 1")
+        .hasMessageContaining("got 2");
 
     // duplicate marker -> FENCED
     when(readModel.lockMatchForUpdate(SERIES)).thenReturn(Optional.of(leased));

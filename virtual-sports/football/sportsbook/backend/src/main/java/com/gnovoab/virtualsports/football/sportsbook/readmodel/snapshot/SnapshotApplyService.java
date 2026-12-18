@@ -39,11 +39,21 @@ public class SnapshotApplyService {
 
   @Transactional
   public SnapshotApplyResult applySnapshot(MatchSnapshot snapshot, Instant now) {
+    return applySnapshot(snapshot, WalletCallContext.empty(), now);
+  }
+
+  @Transactional
+  public SnapshotApplyResult applySnapshot(
+      MatchSnapshot snapshot, WalletCallContext context, Instant now) {
     String seriesId = snapshot.seriesId();
+    WalletCallContext outboxContext = context.sanitizedOrRecovery();
     Optional<MatchRow> existingOpt = readModel.lockMatchForUpdate(seriesId);
     if (existingOpt.isPresent()) {
       MatchRow existing = existingOpt.get();
-      if (existing.quarantined() || existing.replayState() != ReplayState.NONE) {
+      boolean replayGapRecovery =
+          existing.quarantined() && existing.replayState() == ReplayState.IN_PROGRESS;
+      if ((existing.quarantined() || existing.replayState() != ReplayState.NONE)
+          && !replayGapRecovery) {
         return new SnapshotApplyResult(false, existing.lastAppliedSequence(), true);
       }
       if (snapshot.lastSequenceNumber() <= existing.lastAppliedSequence()) {
@@ -120,7 +130,7 @@ public class SnapshotApplyService {
                             seriesId, selectionId, snapshot.lastSequenceNumber())));
             if (inserted) {
               betStateMachine.settleOpenBetsForSelection(
-                  selectionId, selection.result().result(), now, WalletCallContext.empty());
+                  selectionId, selection.result().result(), now, outboxContext);
             }
           }
         }

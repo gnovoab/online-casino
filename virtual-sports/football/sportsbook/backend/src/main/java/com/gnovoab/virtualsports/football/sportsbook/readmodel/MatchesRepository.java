@@ -226,6 +226,19 @@ public class MatchesRepository {
     return updated == 1;
   }
 
+  public boolean releaseReplayLeaseForGap(String seriesId, UUID leaseToken, Instant now) {
+    int updated =
+        jdbc.sql(
+                "UPDATE matches SET replay_lease_owner = NULL, replay_lease_token = NULL,"
+                    + " replay_lease_expires_at = NULL, updated_at = :now WHERE series_id = :seriesId"
+                    + " AND replay_state = 'IN_PROGRESS' AND replay_lease_token = :token")
+            .param("now", Timestamp.from(now))
+            .param("seriesId", seriesId)
+            .param("token", leaseToken)
+            .update();
+    return updated == 1;
+  }
+
   static @Nullable Timestamp timestamp(@Nullable Instant instant) {
     return instant == null ? null : Timestamp.from(instant);
   }
