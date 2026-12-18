@@ -19,7 +19,8 @@ export interface AuthState {
   setSession: (session: Session) => void;
   clearSession: () => void;
   clearNotice: () => void;
-  logout: () => Promise<void>;
+  /** Resolves true when this logout is still authoritative; false if a newer session superseded it. */
+  logout: () => Promise<boolean>;
   finishLogout: () => void;
 }
 

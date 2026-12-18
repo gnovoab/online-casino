@@ -105,8 +105,8 @@ export function Shell({ children }: { children: ReactNode }) {
     inFlightRef.current = true;
     setLoggingOut(true);
     try {
-      await logout();
-      navigate("/", { state: { signedOut: true } });
+      const completed = await logout();
+      if (completed) navigate("/", { state: { signedOut: true } });
     } finally {
       inFlightRef.current = false;
       setLoggingOut(false);

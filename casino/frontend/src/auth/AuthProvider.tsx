@@ -2,11 +2,12 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { logoutPlayer, refreshSession } from "../api/client";
+import { isLoginQueuedBehindLogout, logoutPlayer, refreshSession } from "../api/client";
 import { broadcastAuthEvent, subscribeAuthEvents } from "./authSessionChannel";
 import { AuthContext, type Session } from "./authContext";
 import {
@@ -25,8 +26,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<"signed-out-other-tab" | null>(null);
   const [logoutInProgress, setLogoutInProgress] = useState(false);
+  const sessionEpochRef = useRef(0);
 
   const setSession = useCallback((next: Session) => {
+    // A fresh login supersedes any pending explicit logout and must clear the
+    // protected-route suppression immediately (board #96 review blocker).
+    sessionEpochRef.current += 1;
+    setLogoutInProgress(false);
     setNotice(null);
     replaceStoredSession(next);
   }, []);
@@ -47,12 +53,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setLogoutInProgress(true);
     setNotice(null);
     wipeSession(false);
+    const epochAtStart = sessionEpochRef.current;
     broadcastAuthEvent("logged-out");
     try {
       await logoutPlayer();
     } catch {
       /* local in-memory session is already cleared */
     }
+    // A newer login/session wins over the stale logout: do not navigate to `/`
+    // with a signed-out banner and release guard suppression so the new session
+    // works immediately (board #96 review blocker).
+    if (sessionEpochRef.current !== epochAtStart || isLoginQueuedBehindLogout()) {
+      setLogoutInProgress(false);
+      return false;
+    }
+    return true;
   }, []);
 
   const finishLogout = useCallback(() => {
