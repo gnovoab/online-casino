@@ -11,6 +11,9 @@ const BALANCE_FORMATTER = new Intl.NumberFormat("en-GB", {
   maximumFractionDigits: 2,
 });
 
+/** Phase 1 wallets settle only in PLAY credits; any other currency hides the badge. */
+const WALLET_CURRENCIES = new Set(["PLAY"]);
+
 /**
  * Header balance (AC-SITE-3): display-only. Fetches on session establish/change,
  * on entering /wallet or /profile, and on `casino:balance-changed` (dispatched
@@ -45,7 +48,7 @@ function useWalletBalance(): string | null {
           typeof res.balance !== "number" ||
           !Number.isFinite(res.balance) ||
           typeof res.currency !== "string" ||
-          !res.currency
+          !WALLET_CURRENCIES.has(res.currency)
         )
           throw new Error("Malformed wallet response");
         setBalance({
