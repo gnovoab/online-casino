@@ -2,9 +2,9 @@
 useDefault = true
 
 [allowlist]
-description = "PR #47/#24: fake Idempotency-Key test fixtures (client-supplied opaque strings, not credentials); PR #199: bare fake private-key header fixture without key body"
+description = "PR #47/#24: fake Idempotency-Key test fixtures (client-supplied opaque strings, not credentials); PR #199: historical fake private-key/public-key test-fixture span (no key body)"
 regexes = [
   '''(key-12345678|bounds-key-001|bounds-key-002|spin-outage-0001)''',
-  '''^-----BEGIN PRIVATE KEY-----\s*$''',
+  '''^-----BEGIN PRIVATE KEY-----", null\)\)[\s\S]*?jwt\(null, "-----BEGIN PUBLIC KEY-----$''',
 ]
 stopwords = ["key-12345678", "bounds-key-001", "bounds-key-002", "spin-outage-0001"]
