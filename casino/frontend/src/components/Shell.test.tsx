@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { replaceStoredSession, setStoredSession } from "../auth/sessionStore";
 import { renderRouter } from "../test/renderRouter";
@@ -131,6 +131,10 @@ describe("Shell live balance badge (#90)", () => {
     const fetchMock = vi.fn((path: string, init?: RequestInit) => {
       if (path === "/v1/auth/refresh") return Promise.resolve(tokenBody("jwt-session"));
       if (path === "/v1/wallets/me") return wallet();
+      if (path.startsWith("/v1/wallets/me/transactions"))
+        return Promise.resolve(
+          json({ items: [], page: 0, pageSize: 20, totalItems: 0, totalPages: 0 }),
+        );
       void init;
       return Promise.resolve(new Response(null, { status: 204 }));
     });
@@ -138,6 +142,7 @@ describe("Shell live balance badge (#90)", () => {
     return fetchMock;
   }
 
+  const header = () => within(screen.getByRole("banner"));
   const walletCallCount = (fetchMock: ReturnType<typeof vi.fn>) =>
     fetchMock.mock.calls.filter(([path]) => path === "/v1/wallets/me").length;
 
@@ -197,7 +202,7 @@ describe("Shell live balance badge (#90)", () => {
     stubAuthedFetch(() => Promise.resolve(json(walletBody(250))));
 
     renderRouter("/wallet");
-    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
+    expect(await header().findByText("250.00 PLAY")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
     // Synchronous hide: the wipe lands before the logout POST settles.
@@ -263,10 +268,11 @@ describe("Shell live balance badge (#90)", () => {
 
     renderRouter("/wallet");
 
-    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
+    expect(await header().findByText("250.00 PLAY")).toBeInTheDocument();
     const walletAuths = mockWalletAuth(fetchMock);
-    expect(walletAuths[0]).toBe("Bearer jwt-old");
-    expect(new Set(walletAuths.slice(1))).toEqual(new Set(["Bearer jwt-new"]));
+    // Both the header badge and the wallet page fetch the balance; after the
+    // single-flight refresh every replay uses the rotated token.
+    expect(new Set(walletAuths)).toEqual(new Set(["Bearer jwt-old", "Bearer jwt-new"]));
     expect(refreshCalls).toBe(2);
   });
 
@@ -291,31 +297,33 @@ describe("Shell live balance badge (#90)", () => {
     expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
     expect(walletCallCount(fetchMock)).toBe(2);
 
-    fireEvent.click(screen.getByText("250.00 PLAY"));
+    fireEvent.click(header().getByText("250.00 PLAY"));
     await waitFor(() => expect(router.state.location.pathname).toBe("/wallet"));
-    expect(await screen.findByText("375.00 PLAY")).toBeInTheDocument();
-    expect(walletCallCount(fetchMock)).toBe(3);
+    expect(await header().findByText("375.00 PLAY")).toBeInTheDocument();
+    // Three header fetches plus the wallet page's own live balance fetch on /wallet.
+    expect(walletCallCount(fetchMock)).toBe(4);
   });
 
   it("refetches on entering /wallet and on the balance-changed mutation event", async () => {
-    const balances = [100, 250, 375];
+    const balances = [100, 250, 250, 375];
     let index = 0;
     const fetchMock = stubAuthedFetch(() =>
       Promise.resolve(json(walletBody(balances[Math.min(index++, balances.length - 1)]))),
     );
 
     renderRouter("/");
-    expect(await screen.findByText("100.00 PLAY")).toBeInTheDocument();
+    expect(await header().findByText("100.00 PLAY")).toBeInTheDocument();
     expect(walletCallCount(fetchMock)).toBe(1);
 
     fireEvent.click(screen.getByRole("link", { name: "Wallet" }));
-    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
-    expect(walletCallCount(fetchMock)).toBe(2);
+    expect(await header().findByText("250.00 PLAY")).toBeInTheDocument();
+    // Header + wallet page both fetch on entering /wallet.
+    expect(walletCallCount(fetchMock)).toBe(3);
 
     act(() => {
       window.dispatchEvent(new Event("casino:balance-changed"));
     });
-    expect(await screen.findByText("375.00 PLAY")).toBeInTheDocument();
-    expect(walletCallCount(fetchMock)).toBe(3);
+    expect(await header().findByText("375.00 PLAY")).toBeInTheDocument();
+    expect(walletCallCount(fetchMock)).toBe(4);
   });
 });
