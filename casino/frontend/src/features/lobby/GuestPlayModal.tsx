@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "../../components/Button";
 import { Modal } from "../../components/Modal";
-import { safeReturnTo } from "../auth/returnTo";
+import { safeSlotLaunchPath } from "./launchPath";
 import type { GameCatalogItem } from "./useLobbyGames";
 
 const DEFAULT_LOGIN_PATH = "/login?returnTo=%2F";
@@ -24,11 +24,10 @@ export function GuestPlayModal({
 }) {
   // Initial focus goes to the primary safe control (Log In), per ui-spec §7.
   const loginRef = useRef<HTMLAnchorElement>(null);
-  const launchTarget = game?.launchPath ? safeReturnTo(game.launchPath) : null;
-  const loginPath =
-    launchTarget && launchTarget !== "/"
-      ? `/login?returnTo=${encodeURIComponent(launchTarget)}`
-      : DEFAULT_LOGIN_PATH;
+  const launchTarget = safeSlotLaunchPath(game?.launchPath);
+  const loginPath = launchTarget
+    ? `/login?returnTo=${encodeURIComponent(launchTarget)}`
+    : DEFAULT_LOGIN_PATH;
   return (
     <Modal
       open={game !== null}
