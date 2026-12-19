@@ -130,7 +130,7 @@ class WalletWithdrawalExclusionRaceIntegrationTest {
           .perform(
               post("/v1/wallets/me/withdrawals")
                   .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
-                  .header("Idempotency-Key", "race-key-00001")
+                  .header("Idempotency-Key", "key-12345678")
                   .contentType(MediaType.APPLICATION_JSON)
                   .content("{\"amount\":80.00}"))
           .andExpect(status().isForbidden())
@@ -190,8 +190,7 @@ class WalletWithdrawalExclusionRaceIntegrationTest {
               assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
               try {
                 WalletTransactionResponse response =
-                    walletService.withdraw(
-                        player.getId(), "race-key-" + roundIndex, new BigDecimal("80.00"));
+                    walletService.withdraw(player.getId(), "key-12345678", new BigDecimal("80.00"));
                 return new WithdrawalOutcome("OK", response.balanceAfter());
               } catch (CasinoException ex) {
                 assertThat(ex.getStatus().value()).as("round %d", roundIndex).isEqualTo(403);

@@ -87,7 +87,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 class WalletWithdrawalIntegrationTest {
 
   private static final Instant BASE = Instant.parse("2026-12-11T10:20:00Z");
-  private static final String KEY = "withdraw-key-0001";
+  private static final String KEY = "key-12345678";
 
   @Container @ServiceConnection
   static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
@@ -127,7 +127,7 @@ class WalletWithdrawalIntegrationTest {
 
     MvcResult result =
         mockMvc
-            .perform(withdrawalRequest(token, "withdraw-key-0002", "60.00"))
+            .perform(withdrawalRequest(token, "bounds-key-001", "60.00"))
             .andExpect(status().isOk())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
             .andExpect(jsonPath("$.walletId").value(wallet.getId().toString()))
@@ -153,19 +153,19 @@ class WalletWithdrawalIntegrationTest {
     assertThat(entry.getType()).isEqualTo(TransactionType.WITHDRAWAL);
     assertThat(entry.getAmount()).isEqualByComparingTo(new BigDecimal("60.00"));
     assertThat(entry.getBalanceAfter()).isEqualByComparingTo(new BigDecimal("40.00"));
-    assertThat(entry.getIdempotencyKey()).isEqualTo("withdraw-key-0002");
+    assertThat(entry.getIdempotencyKey()).isEqualTo("bounds-key-001");
     assertThat(entry.getCreatedAt()).isEqualTo(BASE);
 
     IdempotencyRecord marker =
         idempotencyRecordRepository
-            .findById(new IdempotencyRecord.Id(wallet.getId(), "withdraw-key-0002"))
+            .findById(new IdempotencyRecord.Id(wallet.getId(), "bounds-key-001"))
             .orElseThrow();
     assertThat(marker.getRequestHash()).hasSize(64);
     assertThat(marker.getExpiresAt()).isEqualTo(BASE.plus(Duration.ofHours(24)));
     assertThat(marker.getResponseBody()).contains(body.get("transactionId").asText());
 
     mockMvc
-        .perform(withdrawalRequest(token, "withdraw-key-0003", "50.00"))
+        .perform(withdrawalRequest(token, "bounds-key-002", "50.00"))
         .andExpect(status().isUnprocessableEntity())
         .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
         .andExpect(jsonPath("$.errorCode").value("INSUFFICIENT_FUNDS"))
@@ -369,7 +369,7 @@ class WalletWithdrawalIntegrationTest {
         .perform(
             post("/v1/wallets/me/deposits")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
-                .header("Idempotency-Key", "topup-key-0001")
+                .header("Idempotency-Key", "spin-outage-0001")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"amount\":100.00}"))
         .andExpect(status().isOk());

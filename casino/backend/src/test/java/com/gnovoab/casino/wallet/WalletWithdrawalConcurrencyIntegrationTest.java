@@ -78,9 +78,9 @@ class WalletWithdrawalConcurrencyIntegrationTest {
       CountDownLatch start = new CountDownLatch(1);
       try {
         Future<Outcome> first =
-            pool.submit(() -> attemptWithdraw(player.getId(), "conc-key-00001", ready, start));
+            pool.submit(() -> attemptWithdraw(player.getId(), "bounds-key-001", ready, start));
         Future<Outcome> second =
-            pool.submit(() -> attemptWithdraw(player.getId(), "conc-key-00002", ready, start));
+            pool.submit(() -> attemptWithdraw(player.getId(), "bounds-key-002", ready, start));
         assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
         start.countDown();
         List<Outcome> outcomes =
@@ -131,15 +131,13 @@ class WalletWithdrawalConcurrencyIntegrationTest {
           pool.submit(() -> {
             ready.countDown();
             assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-            return walletService.withdraw(
-                player.getId(), "same-key-00001", new BigDecimal("50.00"));
+            return walletService.withdraw(player.getId(), "key-12345678", new BigDecimal("50.00"));
           });
       Future<WalletTransactionResponse> second =
           pool.submit(() -> {
             ready.countDown();
             assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-            return walletService.withdraw(
-                player.getId(), "same-key-00001", new BigDecimal("50.00"));
+            return walletService.withdraw(player.getId(), "key-12345678", new BigDecimal("50.00"));
           });
       assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
       start.countDown();
