@@ -4,6 +4,7 @@ import com.gnovoab.virtualsports.football.sportsbook.config.SettlementProperties
 import com.gnovoab.virtualsports.football.sportsbook.settlement.OutboxOperation;
 import com.gnovoab.virtualsports.football.sportsbook.settlement.SettlementOutboxRow;
 import com.gnovoab.virtualsports.football.sportsbook.shared.OpsAlert;
+import com.gnovoab.virtualsports.football.sportsbook.shared.RetryAfter;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.RefundReason;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCallContext;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCreditOutcome;
@@ -204,11 +205,9 @@ public class SettlementDispatcher {
   /** Bounded retry delay shared with finish transactions (Retry-After capped to max backoff). */
   static Duration retryDelay(
       SettlementProperties properties, int attemptCount, @Nullable Integer retryAfterSeconds) {
-    if (retryAfterSeconds != null && retryAfterSeconds > 0) {
-      Duration requested = Duration.ofSeconds(retryAfterSeconds);
-      return requested.compareTo(properties.retryMaxBackoff()) > 0
-          ? properties.retryMaxBackoff()
-          : requested;
+    Duration honored = RetryAfter.clamp(retryAfterSeconds, properties.retryMaxBackoff());
+    if (honored != null) {
+      return honored;
     }
     long multiplier = 1L << Math.min(attemptCount, 20);
     Duration delay = properties.retryBaseBackoff().multipliedBy(multiplier);

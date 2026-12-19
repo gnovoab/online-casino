@@ -24,4 +24,19 @@ class SnapshotPathsTest {
     assertThat(SnapshotPaths.matches(request("/v1/matchesx/active"))).isFalse();
     assertThat(SnapshotPaths.matches(request("/unmapped-route"))).isFalse();
   }
+
+  @Test
+  @DisplayName("malformed or hostile encoded paths are contained and never classified as routes")
+  void rejectsMalformedPathsWithoutThrowing() {
+    MockHttpServletRequest malformed =
+        new MockHttpServletRequest("GET", "/v1/matches/active") {
+          @Override
+          public String getRequestURI() {
+            throw new IllegalArgumentException("malformed encoded path");
+          }
+        };
+    assertThat(SnapshotPaths.matches(malformed)).isFalse();
+    // Hostile encoded traversal still falls inside the protected Snapshot boundary (no bypass).
+    assertThat(SnapshotPaths.matches(request("/v1/matches/%2e%2e/admin"))).isTrue();
+  }
 }

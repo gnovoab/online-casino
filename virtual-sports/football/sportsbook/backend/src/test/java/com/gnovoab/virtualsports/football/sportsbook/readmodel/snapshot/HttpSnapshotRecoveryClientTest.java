@@ -331,6 +331,30 @@ class HttpSnapshotRecoveryClientTest {
   }
 
   @Test
+  void rejectsDeeplyNestedAndOversizedStringJsonBodies() throws Exception {
+    String valid = snapshotJson();
+    String deep =
+        "{\"snapshot\":"
+            + valid.replaceFirst(
+                "\\}$", ",\"extra\":" + "{\"a\":".repeat(20) + "1" + "}".repeat(20) + "}")
+            + "}";
+    String longString =
+        "{\"snapshot\":"
+            + valid.replaceFirst("\\}$", ",\"extra\":\"" + "a".repeat(9000) + "\"")
+            + "}";
+    try (HttpStubServer server = new HttpStubServer()) {
+      server.enqueue(StubResponse.of(200, deep));
+      server.enqueue(StubResponse.of(200, longString));
+      HttpSnapshotRecoveryClient client =
+          HttpSnapshotRecoveryClient.create(props(server.baseUrl(), true, ""));
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class);
+      assertThatThrownBy(() -> client.fetchSnapshot("vf-1"))
+          .isInstanceOf(SnapshotRecoveryException.class);
+    }
+  }
+
+  @Test
   void productionClientDoesNotFollowRedirects() throws Exception {
     try (HttpStubServer server = new HttpStubServer()) {
       server.respondWith(

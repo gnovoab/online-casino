@@ -1,6 +1,7 @@
 package com.gnovoab.virtualsports.football.sportsbook.web;
 
 import com.gnovoab.virtualsports.football.sportsbook.shared.ProblemWriter;
+import com.gnovoab.virtualsports.football.sportsbook.shared.RequestPaths;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletException;
@@ -17,7 +18,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.util.ServletRequestPathUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Bounds POST /v1/bets request bodies before controller body resolution (16 KB contract cap). */
@@ -37,10 +37,8 @@ public class RequestBodyLimitFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    String path;
-    try {
-      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
-    } catch (IllegalArgumentException ex) {
+    String path = RequestPaths.pathValue(request);
+    if (path == null) {
       reject(response, "Request path is invalid.");
       return;
     }
