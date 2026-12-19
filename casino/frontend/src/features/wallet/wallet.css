@@ -1,0 +1,14 @@
+/* Wallet-only styles (ui-spec §5.4). Token custom properties only. */
+.wallet-forms {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--casino-spacing-6);
+}
+@media (min-width: 768px) {
+  .wallet-forms {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.wallet-form-card h2 {
+  margin-top: 0;
+}
