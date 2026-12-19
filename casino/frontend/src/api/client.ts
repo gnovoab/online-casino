@@ -203,14 +203,42 @@ export async function apiRequest<TResponse>(
 export const registerPlayer = (req: RegisterPlayerRequest) =>
   apiRequest<PlayerProfileResponse>("POST", "/v1/auth/register", { body: req, auth: false });
 
-export async function loginPlayer(req: LoginRequest): Promise<AuthTokenResponse> {
-  await awaitInFlightRefresh();
-  return apiRequest<AuthTokenResponse>("POST", "/v1/auth/login", { body: req, auth: false });
+let inFlightLogout: Promise<void> | null = null;
+let loginQueuedBehindLogout = false;
+
+/** True while a re-login is queued/executing behind an explicit logout request. */
+export function isLoginQueuedBehindLogout(): boolean {
+  return loginQueuedBehindLogout;
 }
 
-export async function logoutPlayer(): Promise<void> {
+export async function loginPlayer(req: LoginRequest): Promise<AuthTokenResponse> {
+  const queuedBehindLogout = inFlightLogout !== null;
+  if (queuedBehindLogout) {
+    loginQueuedBehindLogout = true;
+    await inFlightLogout?.catch(() => undefined);
+  }
   await awaitInFlightRefresh();
-  return apiRequest<void>("POST", "/v1/auth/logout", { headers: CLIENT_HEADERS, auth: false });
+  try {
+    return await apiRequest<AuthTokenResponse>("POST", "/v1/auth/login", {
+      body: req,
+      auth: false,
+    });
+  } finally {
+    if (queuedBehindLogout) loginQueuedBehindLogout = false;
+  }
+}
+
+export function logoutPlayer(): Promise<void> {
+  if (!inFlightLogout) {
+    const run = (async () => {
+      await awaitInFlightRefresh();
+      await apiRequest<void>("POST", "/v1/auth/logout", { headers: CLIENT_HEADERS, auth: false });
+    })();
+    inFlightLogout = run.finally(() => {
+      inFlightLogout = null;
+    });
+  }
+  return inFlightLogout;
 }
 
 /**

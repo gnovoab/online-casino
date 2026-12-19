@@ -16,12 +16,17 @@ import {
  * refresh response to the catalog. Dispatch by URL instead; lobby requests
  * get an empty catalog.
  */
-function authFetchMock(refresh: () => Promise<Response>, logout: () => Promise<Response>) {
+function authFetchMock(
+  refresh: () => Promise<Response>,
+  logout: () => Promise<Response>,
+  login?: () => Promise<Response>,
+) {
   return vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     if (url === "/v1/auth/refresh") return refresh();
     if (url === "/v1/auth/logout") return logout();
+    if (url === "/v1/auth/login" && login) return login();
     if (url === "/v1/wallets/me") {
       return Promise.resolve(
         new Response(
@@ -31,6 +36,22 @@ function authFetchMock(refresh: () => Promise<Response>, logout: () => Promise<R
             balance: 10,
             currency: "PLAY",
             updatedAt: "2026-12-11T10:20:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+    if (url === "/v1/players/me") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            playerId: "8f9c2a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b",
+            email: "jane@example.com",
+            username: "lucky_player",
+            firstName: "Jane",
+            lastName: "Doe",
+            status: "ACTIVE",
+            createdAt: "2026-01-15T10:15:00Z",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
@@ -110,7 +131,7 @@ describe("AuthProvider session lifecycle", () => {
     ).toHaveLength(1);
   });
 
-  it("clears local session even when logout request fails", async () => {
+  it("clears local session even when logout request fails from a protected route", async () => {
     authFetchMock(
       () =>
         Promise.resolve(
@@ -127,17 +148,22 @@ describe("AuthProvider session lifecycle", () => {
       () => Promise.reject(new Error("offline")),
     );
 
-    renderRouter("/");
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Log Out" })).toBeInTheDocument();
-    });
+    const { router } = renderRouter("/profile");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Player Profile" }),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
 
-    await waitFor(() => {
-      expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Log In" })).toBeInTheDocument();
+
+    await act(async () => {
+      await router.navigate("/wallet");
     });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(router.state.location.search).toBe("?returnTo=%2Fwallet");
   });
 
   const refreshOkResponse = () =>
@@ -166,6 +192,108 @@ describe("AuthProvider session lifecycle", () => {
     expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
     expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+  });
+
+  it("lands on / with the signed-out banner when logout clears a protected route (#96)", async () => {
+    let resolveLogout: (response: Response) => void = () => undefined;
+    const logoutPending = new Promise<Response>((resolve) => {
+      resolveLogout = resolve;
+    });
+    authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => logoutPending,
+    );
+
+    const { router } = renderRouter("/profile");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Player Profile" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+    // Session clearing stays immediate and always works, but the protected-route
+    // guard must not race the intentional logout into /login?returnTo=/profile.
+    expect(getStoredSession()).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(router.state.location.pathname).toBe("/profile");
+    expect(router.state.location.search).toBe("");
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+
+    resolveLogout(new Response(null, { status: 204 }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.search).toBe("");
+    expect(await screen.findByText("You have been signed out.")).toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/signed out in another tab/i)).not.toBeInTheDocument();
+
+    // Once landed, the suppression is cleared: a later guest visit to a
+    // protected route redirects to /login as usual.
+    await act(async () => {
+      await router.navigate("/wallet");
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(router.state.location.search).toBe("?returnTo=%2Fwallet");
+  });
+
+  it("keeps a re-login that lands while logout is pending and suppresses stale signed-out navigation (#96)", async () => {
+    let resolveLogout: (response: Response) => void = () => undefined;
+    const logoutPending = new Promise<Response>((resolve) => {
+      resolveLogout = resolve;
+    });
+    const fetchMock = authFetchMock(
+      () => Promise.resolve(refreshOkResponse()),
+      () => logoutPending,
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              accessToken: "jwt-relogin",
+              tokenType: "Bearer",
+              expiresInSeconds: 900,
+              lastLoginAt: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+    );
+
+    const { router } = renderRouter("/profile");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Player Profile" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
+    expect(getStoredSession()).toBeNull();
+    await screen.findByRole("link", { name: "Log In" });
+
+    await act(async () => {
+      await router.navigate("/login");
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign In" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Email or username"), {
+      target: { value: "lucky_player" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "StrongPass123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+
+    // Login must wait for the pending logout request so a late logout response
+    // cannot clear the fresh refresh cookie.
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === "/v1/auth/login")).toBe(false);
+
+    resolveLogout(new Response(null, { status: 204 }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    await waitFor(() => expect(getStoredSession()?.accessToken).toBe("jwt-relogin"));
+    expect(screen.queryByText("You have been signed out.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument();
+
+    await act(async () => {
+      await router.navigate("/wallet");
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/wallet"));
   });
 
   const jwtWithUsername = (username: string) => {

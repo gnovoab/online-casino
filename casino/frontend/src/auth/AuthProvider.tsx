@@ -2,11 +2,12 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { logoutPlayer, refreshSession } from "../api/client";
+import { isLoginQueuedBehindLogout, logoutPlayer, refreshSession } from "../api/client";
 import { broadcastAuthEvent, subscribeAuthEvents } from "./authSessionChannel";
 import { AuthContext, type Session } from "./authContext";
 import {
@@ -24,8 +25,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const excluded = useSyncExternalStore(subscribeSession, getExcluded);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<"signed-out-other-tab" | null>(null);
+  const [logoutInProgress, setLogoutInProgress] = useState(false);
+  const sessionEpochRef = useRef(0);
 
   const setSession = useCallback((next: Session) => {
+    // A fresh login supersedes any pending explicit logout and must clear the
+    // protected-route suppression immediately (board #96 review blocker).
+    sessionEpochRef.current += 1;
+    setLogoutInProgress(false);
     setNotice(null);
     replaceStoredSession(next);
   }, []);
@@ -40,14 +47,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    // Protect the intentional logout navigation from the protected-route guard:
+    // wiping the session makes the route unauthenticated before the logout POST
+    // resolves. Shell clears this only after it has landed on `/`.
+    setLogoutInProgress(true);
     setNotice(null);
     wipeSession(false);
+    const epochAtStart = sessionEpochRef.current;
     broadcastAuthEvent("logged-out");
     try {
       await logoutPlayer();
     } catch {
       /* local in-memory session is already cleared */
     }
+    // A newer login/session wins over the stale logout: do not navigate to `/`
+    // with a signed-out banner and release guard suppression so the new session
+    // works immediately (board #96 review blocker).
+    if (sessionEpochRef.current !== epochAtStart || isLoginQueuedBehindLogout()) {
+      setLogoutInProgress(false);
+      return false;
+    }
+    return true;
+  }, []);
+
+  const finishLogout = useCallback(() => {
+    setLogoutInProgress(false);
   }, []);
 
   // Sibling-tab lifecycle events (ADR-005): token-free signals only; the refresh
@@ -86,8 +110,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ session, excluded, notice, loading, setSession, clearSession, clearNotice, logout }),
-    [session, excluded, notice, loading, setSession, clearSession, clearNotice, logout],
+    () => ({
+      session,
+      excluded,
+      notice,
+      loading,
+      logoutInProgress,
+      setSession,
+      clearSession,
+      clearNotice,
+      logout,
+      finishLogout,
+    }),
+    [
+      session,
+      excluded,
+      notice,
+      loading,
+      logoutInProgress,
+      setSession,
+      clearSession,
+      clearNotice,
+      logout,
+      finishLogout,
+    ],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
