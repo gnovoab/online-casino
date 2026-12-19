@@ -39,6 +39,12 @@ class TraceHeaderValidatorTest {
   void tracestateEnforcesMemberGrammarAndBounds() {
     assertThat(TraceHeaderValidator.validTraceState("gnovoab=engine,vendor=1"))
         .isEqualTo("gnovoab=engine,vendor=1");
+    assertThat(TraceHeaderValidator.validTraceState("a=1, b=2")).isEqualTo("a=1, b=2");
+    assertThat(TraceHeaderValidator.validTraceState("a=1 , b=2")).isEqualTo("a=1 , b=2");
+    assertThat(TraceHeaderValidator.validTraceState("tenant@vendor=value"))
+        .isEqualTo("tenant@vendor=value");
+    assertThat(TraceHeaderValidator.validTraceState("a=value with space"))
+        .isEqualTo("a=value with space");
     assertThat(TraceHeaderValidator.validTraceState(null)).isNull();
     assertThat(TraceHeaderValidator.validTraceState("  ")).isNull();
     assertThat(TraceHeaderValidator.validTraceState("x".repeat(513))).isNull();
@@ -48,6 +54,26 @@ class TraceHeaderValidatorTest {
     assertThat(TraceHeaderValidator.validTraceState("a=1,,b=2")).isNull();
     assertThat(TraceHeaderValidator.validTraceState("a=1,a=2")).isNull();
     assertThat(TraceHeaderValidator.validTraceState("a=1;b=2")).isNull();
+    for (String invalid :
+        new String[] {
+          "a = b",
+          "a =b",
+          "a= b",
+          " a=1",
+          "a=1 ",
+          "a=1, b=2, ",
+          "a=1\r\n",
+          "a=1\n,b=2",
+          "a=\t1",
+          "a=1\tb=2",
+          "a=\u0001b",
+          "\u0000a=1",
+          "a=1,\u0001b=2",
+          "a=1, b=2\r",
+          "a=\u007fb"
+        }) {
+      assertThat(TraceHeaderValidator.validTraceState(invalid)).as("invalid %s", invalid).isNull();
+    }
     String thirtyThree =
         IntStream.range(0, 33).mapToObj(i -> "k" + i + "=v").collect(Collectors.joining(","));
     assertThat(TraceHeaderValidator.validTraceState(thirtyThree)).isNull();
