@@ -36,8 +36,9 @@ public class LobbyController {
       summary = "List public casino and virtual-sports game catalog",
       description =
           "Publicly accessible endpoint returning all games and their availability status for"
-              + " both Guests and Logged-In Players (AC-SITE-1, AC-SITE-1b). All Phase 1 games"
-              + " are COMING_SOON.")
+              + " both Guests and Logged-In Players (AC-SITE-1, AC-SITE-1b). classic-3reel is"
+              + " AVAILABLE with its nullable launchPath; all other games are COMING_SOON with"
+              + " launchPath null.")
   @ApiResponses({
     @ApiResponse(responseCode = "200", description = "Game catalog returned"),
     @ApiResponse(responseCode = "400", description = "Invalid category filter")
