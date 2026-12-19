@@ -83,14 +83,24 @@ public class WalletService {
     if (playerId == null) {
       throw unauthorized();
     }
-    if (idempotencyKey == null || idempotencyKey.length() < 8 || idempotencyKey.length() > 128) {
-      throw new CasinoException(
-          HttpStatus.BAD_REQUEST,
-          "VALIDATION_ERROR",
-          "Validation Failed",
-          "Header 'Idempotency-Key' is required and must be 8-128 characters.");
+    return walletTransactionService.deposit(
+        playerId, requireIdempotencyKeyHeader(idempotencyKey), amount);
+  }
+
+  /**
+   * Withdrawal orchestration: fail-closed header/principal validation here (outside the
+   * transaction, no locks held), then delegate to the transactional write path, which re-verifies
+   * ACTIVE status under the players row lock and debits only when the balance covers the amount
+   * (AC-WAL-3/4/8, AC-SE-8). Amount bounds/scale are enforced by bean validation on {@code
+   * WalletMutationRequest} at the controller (AC-WAL-5).
+   */
+  public WalletTransactionResponse withdraw(
+      @Nullable UUID playerId, @Nullable String idempotencyKey, BigDecimal amount) {
+    if (playerId == null) {
+      throw unauthorized();
     }
-    return walletTransactionService.deposit(playerId, idempotencyKey, amount);
+    return walletTransactionService.withdraw(
+        playerId, requireIdempotencyKeyHeader(idempotencyKey), amount);
   }
 
   /** Internal game service wager debit (POST /v1/internal/wallets/{playerId}/wagers). */
@@ -210,6 +220,17 @@ public class WalletService {
     Wallet wallet =
         walletRepository.findByPlayerId(playerId).orElseThrow(() -> invariantViolation(playerId));
     return walletTransactionService.getTransactions(wallet.getId(), type, from, to, page, pageSize);
+  }
+
+  private static String requireIdempotencyKeyHeader(@Nullable String idempotencyKey) {
+    if (idempotencyKey == null || idempotencyKey.length() < 8 || idempotencyKey.length() > 128) {
+      throw new CasinoException(
+          HttpStatus.BAD_REQUEST,
+          "VALIDATION_ERROR",
+          "Validation Failed",
+          "Header 'Idempotency-Key' is required and must be 8-128 characters.");
+    }
+    return idempotencyKey;
   }
 
   private void validateMutationInputs(
