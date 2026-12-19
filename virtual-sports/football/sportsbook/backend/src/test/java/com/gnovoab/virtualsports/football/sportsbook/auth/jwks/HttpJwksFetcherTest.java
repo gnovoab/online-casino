@@ -145,12 +145,21 @@ class HttpJwksFetcherTest {
 
   @Test
   void duplicateKeysDeepNestingAndOversizedStringsAreRejectedByStrictMapper() {
-    body.set("{\"keys\":[],\"keys\":[]}");
+    var pair = TestKeys.rsa();
+    String valid = TestKeys.jwksJson(TestKeys.jwk(pair, "kid-1"));
+    // Duplicate top-level key: last value is a valid JWKS, so an unconstrained parser succeeds.
+    body.set(valid.replaceFirst("\\{", "{\"keys\":[],"));
     assertThat(fetcher().fetch(null)).isEmpty();
-    body.set("{\"keys\":[],\"padding\":\"" + "a".repeat(3000) + "\"}");
+    // 3000-char unknown extra property exceeds maxStringLength=2048 on an otherwise valid JWKS.
+    body.set(valid.replaceFirst("\\}$", ",\"extra\":\"" + "a".repeat(3000) + "\"}"));
     assertThat(fetcher().fetch(null)).isEmpty();
-    body.set("{\"keys\":[{\"junk\":" + "{\"a\":".repeat(12) + "1" + "}".repeat(12) + "}]}");
+    // Deep unknown extra property exceeds maxNestingDepth=10 on an otherwise valid JWKS.
+    body.set(
+        valid.replaceFirst(
+            "\\}$", ",\"extra\":" + "{\"a\":".repeat(12) + "1" + "}".repeat(12) + "}"));
     assertThat(fetcher().fetch(null)).isEmpty();
+    body.set(valid);
+    assertThat(fetcher().fetch(null)).isPresent();
   }
 
   @Test
