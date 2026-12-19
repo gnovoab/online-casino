@@ -254,3 +254,7 @@ export async function selfExcludePlayer(req: SelfExclusionRequest): Promise<Self
   broadcastAuthEvent("self-excluded");
   return res;
 }
+
+export function getMyWallet(): Promise<WalletResponse> {
+  return apiRequest<WalletResponse>("GET", "/v1/wallets/me");
+}
