@@ -1,0 +1,75 @@
+/* Transaction history styles (ui-spec §5.4). Token custom properties only. */
+.wallet-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--casino-spacing-4);
+  margin-bottom: var(--casino-spacing-4);
+}
+.wallet-filters .field {
+  flex: 1 1 12rem;
+  margin-bottom: 0;
+}
+.wallet-filters select {
+  width: 100%;
+}
+.wallet-filter-actions {
+  flex-basis: 100%;
+}
+.wallet-table-region {
+  overflow-x: auto;
+}
+.wallet-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.wallet-table th,
+.wallet-table td {
+  padding: var(--casino-spacing-2);
+  border-bottom: 1px solid var(--casino-color-border-subtle);
+  text-align: left;
+  font-size: var(--casino-text-sm);
+}
+.wallet-table thead {
+  background: var(--casino-color-surface-secondary);
+}
+.wallet-table th {
+  color: var(--casino-color-text-muted);
+  font-weight: 600;
+}
+.wallet-numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.wallet-cell-label {
+  display: none;
+}
+@media (max-width: 639px) {
+  .wallet-table,
+  .wallet-table tbody,
+  .wallet-table tr,
+  .wallet-table td {
+    display: block;
+  }
+  .wallet-table thead {
+    display: none;
+  }
+  .wallet-table tr {
+    margin-bottom: var(--casino-spacing-3);
+    border: 1px solid var(--casino-color-border-subtle);
+    border-radius: var(--casino-radius-md);
+  }
+  .wallet-table td {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--casino-spacing-3);
+    border-bottom: 0;
+    text-align: right;
+  }
+  .wallet-cell-label {
+    display: inline;
+    color: var(--casino-color-text-muted);
+    font-weight: 600;
+    text-align: left;
+  }
+}

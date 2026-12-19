@@ -12,6 +12,8 @@ export type LoginRequest = components["schemas"]["LoginRequest"];
 export type AuthTokenResponse = components["schemas"]["AuthTokenResponse"];
 export type PlayerProfileResponse = components["schemas"]["PlayerProfileResponse"];
 export type WalletResponse = components["schemas"]["WalletResponse"];
+export type TransactionType = components["schemas"]["TransactionType"];
+export type TransactionPageResponse = components["schemas"]["TransactionPageResponse"];
 export type SelfExclusionDuration = components["schemas"]["SelfExclusionDuration"];
 export type SelfExclusionRequest = components["schemas"]["SelfExclusionRequest"];
 export type SelfExclusionResponse = components["schemas"]["SelfExclusionResponse"];
@@ -253,4 +255,26 @@ export async function selfExcludePlayer(req: SelfExclusionRequest): Promise<Self
   wipeSession(true);
   broadcastAuthEvent("self-excluded");
   return res;
+}
+
+export interface TransactionQuery {
+  type?: "DEPOSIT" | "WITHDRAWAL";
+  from?: string;
+  to?: string;
+  page: number;
+  pageSize: number;
+}
+
+export function listMyTransactions(query: TransactionQuery): Promise<TransactionPageResponse> {
+  const params = new URLSearchParams({
+    page: String(query.page),
+    pageSize: String(query.pageSize),
+  });
+  if (query.type) params.set("type", query.type);
+  if (query.from) params.set("from", query.from);
+  if (query.to) params.set("to", query.to);
+  return apiRequest<TransactionPageResponse>(
+    "GET",
+    `/v1/wallets/me/transactions?${params.toString()}`,
+  );
 }
