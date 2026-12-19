@@ -13,7 +13,7 @@ STATE_DIR="$PREVIEW_DIR/state"
 RUN_DIR="$PREVIEW_DIR/run"
 LOG_DIR="$PREVIEW_DIR/logs"
 SEED_HOOK="${PREVIEW_SEED_HOOK:-$CASINO_DIR/scripts/preview-seed.sh}"
-PROFILE="dev,preview"
+PROFILE="preview"
 API_PORT=18080
 WEB_PORT=14173
 DB_PORT=55432
@@ -31,6 +31,20 @@ sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 require_cmd() { command -v "$1" >/dev/null 2>&1 || die "required command '$1' not found; see casino/preview/README.md" 3; }
+
+file_mode() {
+  local path="$1"
+  if stat -f '%Lp' "$path" >/dev/null 2>&1; then stat -f '%Lp' "$path"; else stat -c '%a' "$path" 2>/dev/null || true; fi
+}
+
+validate_preview_resource_names() {
+  local name
+  for name in "$DB_CONTAINER" "$DB_VOLUME"; do
+    if [ -z "$name" ] || [ "${#name}" -gt 63 ] || ! [[ "$name" =~ ^casino-preview-[a-z0-9][a-z0-9-]*$ ]]; then
+      die "preview container/volume names must match ^casino-preview-[a-z0-9][a-z0-9-]*$ and be <=63 chars (got '$name')" 2
+    fi
+  done
+}
 
 require_build_prereqs() {
   local c java_major node_major
@@ -51,7 +65,12 @@ require_launch_prereqs() {
 
 ensure_dirs() {
   mkdir -p "$ARTIFACTS_DIR" "$STATE_DIR" "$RUN_DIR" "$LOG_DIR"
-  chmod 700 "$PREVIEW_DIR" "$STATE_DIR" "$RUN_DIR" "$LOG_DIR" 2>/dev/null || true
+  local d mode
+  for d in "$PREVIEW_DIR" "$STATE_DIR" "$RUN_DIR" "$LOG_DIR"; do
+    chmod 700 "$d" || die "failed to set mode 700 on preview directory $d" 5
+    mode="$(file_mode "$d")"
+    [ "$mode" = "700" ] || die "preview directory $d has mode ${mode:-unknown}, expected 700; refusing to continue" 5
+  done
 }
 
 ensure_clean_source() {
@@ -74,6 +93,18 @@ manifest_artifact_sha() {
   node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const a=(m.artifacts||[]).find(x=>x.name===process.argv[2]);process.stdout.write(a&&typeof a.sha256==="string"?a.sha256:"");' "$1" "$2"
 }
 
+resolve_postgres_image_digest() {
+  local digest=""
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker image inspect "$DB_IMAGE" >/dev/null 2>&1; then
+    digest="$(docker image inspect --format '{{.Id}}' "$DB_IMAGE" 2>/dev/null || true)"
+  fi
+  case "$digest" in
+    sha256:????????????????*) ;;
+    *) digest="unresolved" ;;
+  esac
+  printf '%s' "$digest"
+}
+
 write_manifest() {
   cat >"$1" <<EOF
 {
@@ -84,7 +115,7 @@ write_manifest() {
   "sourceDirty": false,
   "builtAtUtc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "profile": "$PROFILE",
-  "runtime": { "bindAddress": "127.0.0.1", "apiPort": $API_PORT, "webPort": $WEB_PORT, "dbPort": $DB_PORT, "postgresImage": "$DB_IMAGE" },
+  "runtime": { "bindAddress": "127.0.0.1", "apiPort": $API_PORT, "webPort": $WEB_PORT, "dbPort": $DB_PORT, "postgresImage": "$DB_IMAGE", "postgresImageDigest": "$6" },
   "artifacts": [
     { "name": "backend-bootJar", "path": "backend.jar", "sha256": "$2", "bytes": $3 },
     { "name": "frontend-dist", "path": "frontend-dist", "sha256": "$4", "files": $5 }
@@ -107,7 +138,7 @@ verify_artifacts() {
 }
 
 ensure_artifacts() {
-  local staging tmp_jar backend_sha backend_bytes frontend_sha file_count
+  local staging tmp_jar backend_sha backend_bytes frontend_sha file_count postgres_digest
   ensure_clean_source
   if [ -d "$ARTIFACT_DIR" ]; then verify_artifacts; info "reusing immutable preview artefacts $PREVIEW_VERSION ($SOURCE_SHA)"; return 0; fi
   info "building immutable preview artefacts $PREVIEW_VERSION from $SOURCE_SHA (build logs: $LOG_DIR)"
@@ -124,7 +155,8 @@ ensure_artifacts() {
   cp -R "$CASINO_DIR/frontend/dist/." "$staging/frontend-dist/"
   backend_sha="$(sha256_file "$staging/backend.jar")"; backend_bytes="$(wc -c < "$staging/backend.jar" | tr -d ' ')"
   frontend_sha="$(frontend_tree_digest "$staging/frontend-dist")"; file_count="$(find "$staging/frontend-dist" -type f | wc -l | tr -d ' ')"
-  write_manifest "$staging/manifest.json" "$backend_sha" "$backend_bytes" "$frontend_sha" "$file_count"
+  postgres_digest="$(resolve_postgres_image_digest)"
+  write_manifest "$staging/manifest.json" "$backend_sha" "$backend_bytes" "$frontend_sha" "$file_count" "$postgres_digest"
   if [ -e "$ARTIFACT_DIR" ]; then rm -rf "$staging"; die "artefact directory $ARTIFACT_DIR appeared concurrently; refusing overwrite" 4; fi
   mv "$staging" "$ARTIFACT_DIR"
   verify_artifacts
@@ -132,18 +164,22 @@ ensure_artifacts() {
 }
 
 load_state_env() {
-  local env_file="$STATE_DIR/preview.env"
-  mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR" 2>/dev/null || true
+  local env_file="$STATE_DIR/preview.env" mode
+  mkdir -p "$STATE_DIR" || die "failed to create preview state directory $STATE_DIR" 5
+  chmod 700 "$STATE_DIR" || die "failed to set mode 700 on preview state directory $STATE_DIR" 5
+  mode="$(file_mode "$STATE_DIR")"
+  [ "$mode" = "700" ] || die "preview state directory $STATE_DIR has mode ${mode:-unknown}, expected 700; refusing to continue" 5
   if [ ! -f "$env_file" ]; then
     require_cmd openssl
-    ( umask 077; printf 'PREVIEW_DB_PASSWORD=%s\nIDENTITY_HASH_PEPPER=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >"$env_file" )
+    ( umask 077; printf 'PREVIEW_DB_PASSWORD=%s\nIDENTITY_HASH_PEPPER=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >"$env_file" ) || die "failed to write preview secret file $env_file" 5
     info "generated local preview secrets in $env_file (gitignored, mode 600)"
   fi
-  chmod 600 "$env_file" 2>/dev/null || true
+  chmod 600 "$env_file" || die "failed to set mode 600 on preview secret file $env_file" 5
+  mode="$(file_mode "$env_file")"
+  [ "$mode" = "600" ] || die "preview secret file $env_file has mode ${mode:-unknown}, expected 600; refusing to continue (chmod 600 it; delete it and run 'recover' to rotate)" 5
   PREVIEW_DB_PASSWORD="$(sed -n 's/^PREVIEW_DB_PASSWORD=//p' "$env_file" | head -n 1)"
   IDENTITY_HASH_PEPPER="$(sed -n 's/^IDENTITY_HASH_PEPPER=//p' "$env_file" | head -n 1)"
   if [ -z "$PREVIEW_DB_PASSWORD" ] || [ -z "$IDENTITY_HASH_PEPPER" ]; then die "preview secret file $env_file is incomplete; fix it or run 'recover'" 4; fi
-  export PREVIEW_DB_PASSWORD IDENTITY_HASH_PEPPER
 }
 
 dataset_version() {
@@ -168,7 +204,15 @@ running_pid_file() {
 }
 
 http_ok() { curl -fsS --max-time 2 -o /dev/null "$1" 2>/dev/null; }
-container_is_preview() { [ "$(docker inspect --format '{{index .Config.Labels "casino.preview"}}' "$DB_CONTAINER" 2>/dev/null || true)" = "true" ]; }
+container_is_preview() { [ "$(docker inspect --format '{{index .Config.Labels "casino.preview"}}' -- "$DB_CONTAINER" 2>/dev/null || true)" = "true" ]; }
+volume_is_preview() { [ "$(docker volume inspect --format '{{index .Labels "casino.preview"}}' -- "$DB_VOLUME" 2>/dev/null || true)" = "true" ]; }
+
+ensure_postgres_image() {
+  if ! docker image inspect "$DB_IMAGE" >/dev/null 2>&1; then
+    info "pulling $DB_IMAGE"
+    docker pull "$DB_IMAGE" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to pull $DB_IMAGE; see $LOG_DIR/docker.log" 1
+  fi
+}
 
 wait_postgres_healthy() {
   local i=0 status=""
@@ -184,24 +228,27 @@ wait_postgres_healthy() {
 
 start_postgres() {
   load_state_env
-  if ! docker image inspect "$DB_IMAGE" >/dev/null 2>&1; then
-    info "pulling $DB_IMAGE"
-    docker pull "$DB_IMAGE" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to pull $DB_IMAGE; see $LOG_DIR/docker.log" 1
-  fi
-  if docker inspect "$DB_CONTAINER" >/dev/null 2>&1; then
+  ensure_postgres_image
+  if docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
     container_is_preview || die "container '$DB_CONTAINER' exists but is not preview-managed (missing label casino.preview=true); refusing to touch it" 1
-    if [ "$(docker inspect --format '{{.State.Running}}' "$DB_CONTAINER" 2>/dev/null || true)" != "true" ]; then
+    if [ "$(docker inspect --format '{{.State.Running}}' -- "$DB_CONTAINER" 2>/dev/null || true)" != "true" ]; then
       info "starting existing preview PostgreSQL container $DB_CONTAINER"
-      docker start "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to start preview PostgreSQL container; see $LOG_DIR/docker.log" 1
+      docker start -- "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to start preview PostgreSQL container; see $LOG_DIR/docker.log" 1
     else
       info "postgres: container $DB_CONTAINER already running; checking health"
     fi
   else
+    if docker volume inspect -- "$DB_VOLUME" >/dev/null 2>&1; then
+      volume_is_preview || die "volume '$DB_VOLUME' exists but is not preview-managed (missing label casino.preview=true); refusing to use it" 1
+    else
+      info "creating labeled preview PostgreSQL volume $DB_VOLUME"
+      docker volume create --label casino.preview=true -- "$DB_VOLUME" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to create preview PostgreSQL volume; see $LOG_DIR/docker.log" 1
+      volume_is_preview || die "volume '$DB_VOLUME' is missing casino.preview=true after creation; refusing to continue" 1
+    fi
     info "creating preview PostgreSQL container $DB_CONTAINER (image $DB_IMAGE, loopback 127.0.0.1:$DB_PORT)"
-    export PREVIEW_DB_PASSWORD
     POSTGRES_PASSWORD="$PREVIEW_DB_PASSWORD" docker run -d --name "$DB_CONTAINER" --label casino.preview=true \
       -e POSTGRES_DB=casino -e POSTGRES_USER=casino -e POSTGRES_PASSWORD \
-      -p "127.0.0.1:$DB_PORT:5432" -v "$DB_VOLUME:/var/lib/postgresql/data" \
+      -p "127.0.0.1:$DB_PORT:5432" --mount "type=volume,source=$DB_VOLUME,target=/var/lib/postgresql/data" \
       --health-cmd "pg_isready -U casino -d casino" --health-interval 2s --health-timeout 3s --health-retries 30 \
       "$DB_IMAGE" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to create preview PostgreSQL container; see $LOG_DIR/docker.log" 1
   fi
@@ -267,7 +314,7 @@ launch_preview() {
     stop_process "frontend" "$RUN_DIR/frontend.pid" "vite/bin/vite.js preview" >/dev/null
     stop_process "backend" "$RUN_DIR/backend.pid" "backend.jar" >/dev/null
   fi
-  ensure_artifacts; start_postgres
+  ensure_postgres_image; ensure_artifacts; start_postgres
   : >"$LOG_DIR/backend.log"; : >"$LOG_DIR/frontend.log"
   start_backend; start_frontend
   local tmp_state="$RUN_DIR/state.env.tmp"
@@ -303,11 +350,11 @@ stop_preview() {
   if [ -f "$RUN_DIR/frontend.pid" ] || [ -f "$RUN_DIR/backend.pid" ]; then touched=1; fi
   stop_process "frontend" "$RUN_DIR/frontend.pid" "vite/bin/vite.js preview"
   stop_process "backend" "$RUN_DIR/backend.pid" "backend.jar"
-  if command -v docker >/dev/null 2>&1 && docker inspect "$DB_CONTAINER" >/dev/null 2>&1; then
+  if command -v docker >/dev/null 2>&1 && docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
     if container_is_preview; then
-      if [ "$(docker inspect --format '{{.State.Running}}' "$DB_CONTAINER" 2>/dev/null || true)" = "true" ]; then
+      if [ "$(docker inspect --format '{{.State.Running}}' -- "$DB_CONTAINER" 2>/dev/null || true)" = "true" ]; then
         touched=1
-        docker stop "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to stop preview PostgreSQL container; see $LOG_DIR/docker.log" 1
+        docker stop -- "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to stop preview PostgreSQL container; see $LOG_DIR/docker.log" 1
         info "postgres: stopped container $DB_CONTAINER"
       else
         info "postgres: container $DB_CONTAINER already stopped"
@@ -328,7 +375,7 @@ status_preview() {
   if [ -n "$bpid" ] && http_ok "$API_URL/actuator/health" && http_ok "$API_URL/actuator/health/liveness" && http_ok "$API_URL/actuator/health/readiness"; then backend_ok=1; fi
   if [ -n "$fpid" ] && http_ok "$WEB_URL/"; then frontend_ok=1; fi
   if command -v docker >/dev/null 2>&1; then
-    db_state="$(docker inspect --format '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$DB_CONTAINER" 2>/dev/null || true)"
+    db_state="$(docker inspect --format '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' -- "$DB_CONTAINER" 2>/dev/null || true)"
     [ -n "$db_state" ] || db_state="absent"
     if [ "$db_state" = "running/healthy" ]; then db_ok=1; fi
   fi
@@ -349,12 +396,13 @@ status_preview() {
 recover_preview() {
   ensure_dirs; require_launch_prereqs; stop_preview
   info "recovering preview to clean known-good state (preview-only container/volume only)"
-  if docker inspect "$DB_CONTAINER" >/dev/null 2>&1; then
-    container_is_preview || die "container $DB_CONTAINER is not preview-managed; refusing recovery" 1
-    docker rm -f "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL container; see $LOG_DIR/docker.log" 1
+  if docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
+    container_is_preview || die "container $DB_CONTAINER is not preview-managed (missing label casino.preview=true); refusing recovery" 1
+    docker rm -f -- "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL container; see $LOG_DIR/docker.log" 1
   fi
-  if docker volume inspect "$DB_VOLUME" >/dev/null 2>&1; then
-    docker volume rm "$DB_VOLUME" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL volume; see $LOG_DIR/docker.log" 1
+  if docker volume inspect -- "$DB_VOLUME" >/dev/null 2>&1; then
+    volume_is_preview || die "volume $DB_VOLUME is not preview-managed (missing label casino.preview=true); refusing recovery" 1
+    docker volume rm -- "$DB_VOLUME" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL volume; see $LOG_DIR/docker.log" 1
   fi
   rm -f "$STATE_DIR/dataset.json" "$RUN_DIR/state.env"
   launch_preview
@@ -416,9 +464,11 @@ Commands:
   logs [target [lines]]  Tail backend|frontend|launch|docker|build-backend|build-frontend logs
   help     Show this help
 Local URLs: frontend $WEB_URL  backend $API_URL  (loopback 127.0.0.1 only)
-State/artefacts/logs: $PREVIEW_DIR (gitignored; secrets in state/preview.env mode 600)
+State/artefacts/logs: $PREVIEW_DIR (gitignored; secrets in state/preview.env mode 600; delete it and run recover to rotate)
 EOF
 }
+
+validate_preview_resource_names
 
 case "${1:-help}" in
   build) build_preview ;;
