@@ -1,6 +1,7 @@
 package com.gnovoab.virtualsports.football.sportsbook.walletclient.resilience;
 
 import com.gnovoab.virtualsports.football.sportsbook.config.WalletProperties;
+import com.gnovoab.virtualsports.football.sportsbook.shared.RetryAfter;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
@@ -84,12 +85,9 @@ public class WalletResilienceRegistry {
   static Duration retryDelay(
       WalletProperties properties, int completedAttempts, @Nullable Integer retryAfterSeconds) {
     Duration base = properties.retry().delayForAttempt(Math.max(0, completedAttempts - 1));
-    if (retryAfterSeconds != null && retryAfterSeconds > 0) {
-      Duration requested = Duration.ofSeconds(retryAfterSeconds);
-      Duration selected = requested.compareTo(base) > 0 ? requested : base;
-      return selected.compareTo(properties.retry().maxBackoff()) > 0
-          ? properties.retry().maxBackoff()
-          : selected;
+    Duration honored = RetryAfter.clamp(retryAfterSeconds, properties.retry().maxBackoff());
+    if (honored != null) {
+      return honored.compareTo(base) > 0 ? honored : base;
     }
     long baseMillis = base.toMillis();
     if (baseMillis <= 1) {

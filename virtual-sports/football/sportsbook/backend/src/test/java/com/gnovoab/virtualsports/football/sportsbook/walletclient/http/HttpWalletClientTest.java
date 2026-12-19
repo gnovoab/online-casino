@@ -962,6 +962,22 @@ class HttpWalletClientTest {
   }
 
   @Test
+  void duplicateAndDeeplyNestedWalletJsonIsRejectedByStrictMapper() {
+    HttpWalletClient payoutClient = build(properties(server.baseUrl(), 100));
+    String receipt = receipt("PAYOUT", "1.00", betId, "virtual-football", UUID.randomUUID());
+    String duplicateKeys =
+        receipt.replace("{\"transactionId\":", "{\"type\":\"PAYOUT\",\"transactionId\":");
+    String deepNesting =
+        "{\"transactionId\":{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{\"h\":{\"i\":1}}}}}}}}}}";
+    server.enqueue(StubResponse.of(200, duplicateKeys));
+    server.enqueue(StubResponse.of(200, deepNesting));
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("INVALID_RESPONSE", null));
+    assertThat(payoutClient.payout(playerId, betId, BigDecimal.ONE, WalletCallContext.empty()))
+        .isEqualTo(new WalletCreditOutcome.Retryable("INVALID_RESPONSE", null));
+  }
+
+  @Test
   void productionCreateClientDoesNotFollowRedirects() {
     WalletProperties props = properties(server.baseUrl(), 100);
     ServiceJwtMinter minter =

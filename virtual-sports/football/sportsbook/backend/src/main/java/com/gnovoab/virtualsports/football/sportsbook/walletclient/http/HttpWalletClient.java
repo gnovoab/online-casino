@@ -3,7 +3,9 @@ package com.gnovoab.virtualsports.football.sportsbook.walletclient.http;
 import com.gnovoab.virtualsports.football.sportsbook.config.WalletProperties;
 import com.gnovoab.virtualsports.football.sportsbook.shared.BoundedHttpBody;
 import com.gnovoab.virtualsports.football.sportsbook.shared.OutboundHttpSecurity;
+import com.gnovoab.virtualsports.football.sportsbook.shared.RetryAfter;
 import com.gnovoab.virtualsports.football.sportsbook.shared.SportsbookErrorCode;
+import com.gnovoab.virtualsports.football.sportsbook.shared.StrictJson;
 import com.gnovoab.virtualsports.football.sportsbook.shared.TraceHeaderValidator;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.LookupEntry;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.LookupOutcome;
@@ -36,7 +38,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -56,7 +57,6 @@ import tools.jackson.databind.json.JsonMapper;
 public class HttpWalletClient
     implements WalletWagerPort, WalletPayoutPort, WalletRefundPort, WalletLookupPort {
 
-  private static final Pattern CORRELATION_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
   private static final int MAX_WALLET_RESPONSE_BYTES = 65536;
 
   private final WalletProperties properties;
@@ -64,6 +64,8 @@ public class HttpWalletClient
   private final WalletPacerRegistry pacers;
   private final WalletResilienceRegistry resilience;
   private final JsonMapper jsonMapper;
+  private final JsonMapper responseMapper =
+      StrictJson.mapper(8, 4096, 256, MAX_WALLET_RESPONSE_BYTES);
   private final RestClient wagerClient;
   private final RestClient payoutClient;
   private final RestClient refundClient;
@@ -571,11 +573,8 @@ public class HttpWalletClient
   }
 
   private static String resolveCorrelation(WalletCallContext context) {
-    String correlation = context.correlationId();
-    if (correlation != null && CORRELATION_PATTERN.matcher(correlation).matches()) {
-      return correlation;
-    }
-    return UUID.randomUUID().toString();
+    String correlation = TraceHeaderValidator.validCorrelationId(context.correlationId());
+    return correlation != null ? correlation : UUID.randomUUID().toString();
   }
 
   private static void applyTraceHeaders(HttpHeaders headers, WalletCallContext context) {
@@ -650,7 +649,7 @@ public class HttpWalletClient
       return null;
     }
     try {
-      JsonNode node = jsonMapper.readTree(body);
+      JsonNode node = responseMapper.readTree(body);
       return node != null && node.isObject() ? node : null;
     } catch (JacksonException ex) {
       return null;
@@ -669,16 +668,7 @@ public class HttpWalletClient
 
   @Nullable
   private Integer retryAfterSeconds(HttpResult result) {
-    String header = result.headers().getFirst("Retry-After");
-    if (header == null) {
-      return null;
-    }
-    try {
-      int seconds = Integer.parseInt(header.trim());
-      return seconds >= 0 ? seconds : null;
-    } catch (NumberFormatException ex) {
-      return null;
-    }
+    return RetryAfter.parseSeconds(result.headers().getFirst("Retry-After"));
   }
 
   private record WagerAttempt(
