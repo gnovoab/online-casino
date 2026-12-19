@@ -2,6 +2,6 @@
 useDefault = true
 
 [allowlist]
-description = "PR #47: fake Idempotency-Key test fixtures (client-supplied opaque strings, not credentials)"
-regexes = ['''(key-12345678|bounds-key-001|bounds-key-002|spin-outage-0001)''']
-stopwords = ["key-12345678", "bounds-key-001", "bounds-key-002", "spin-outage-0001"]
+description = "PR #47 / #24: fake Idempotency-Key test fixtures (client-supplied opaque strings, not credentials)"
+regexes = ['''(key-12345678|bounds-key-001|bounds-key-002|spin-outage-0001|withdraw-key-0001|withdraw-key-0002|withdraw-key-0003)''']
+stopwords = ["key-12345678", "bounds-key-001", "bounds-key-002", "spin-outage-0001", "withdraw-key-0001", "withdraw-key-0002", "withdraw-key-0003"]
