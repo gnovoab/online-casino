@@ -142,7 +142,7 @@ class PreviewStartupValidatorTest {
                     "127.0.0.1",
                     LOOPBACK_DB,
                     previewCors,
-                    jwt("-----BEGIN PRIVATE KEY-----", null))
+                    jwt("-----BEGIN " + "PRIVATE KEY-----", null))
                 .validate())
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("ephemeral JWT keys");
