@@ -58,4 +58,70 @@ class CorrelationIdFilterTest {
     assertThat(CorrelationIdFilter.resolve("a".repeat(129))).isNotEqualTo("a".repeat(129));
     assertThat(CorrelationIdFilter.resolve(NullValues.nullString())).isNotBlank();
   }
+
+  @Test
+  @DisplayName(
+      "valid trace headers populate request attributes and MDC and are cleared after chain")
+  void validTraceHeadersArePropagatedIntoMdc() throws Exception {
+    String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/matches/active");
+    request.addHeader("traceparent", traceparent);
+    request.addHeader("tracestate", "gnovoab=engine");
+    request.addHeader("X-Correlation-Id", "corr-1");
+    AtomicReference<String> traceId = new AtomicReference<>();
+    AtomicReference<String> spanId = new AtomicReference<>();
+    FilterChain chain =
+        (req, res) -> {
+          traceId.set(MDC.get("traceId"));
+          spanId.set(MDC.get("spanId"));
+        };
+    new CorrelationIdFilter().doFilter(request, new MockHttpServletResponse(), chain);
+    assertThat(request.getAttribute(CorrelationIdFilter.TRACEPARENT_ATTRIBUTE))
+        .isEqualTo(traceparent);
+    assertThat(request.getAttribute(CorrelationIdFilter.TRACESTATE_ATTRIBUTE))
+        .isEqualTo("gnovoab=engine");
+    assertThat(traceId.get()).isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
+    assertThat(spanId.get()).isEqualTo("00f067aa0ba902b7");
+    assertThat(MDC.get("traceId")).isNull();
+    assertThat(MDC.get("spanId")).isNull();
+    assertThat(MDC.get(CorrelationIdFilter.MDC_KEY)).isNull();
+  }
+
+  @Test
+  @DisplayName(
+      "malformed trace headers are dropped and malformed paths are contained without throwing")
+  void malformedHeadersAndPathsAreDropped() throws Exception {
+    for (String badTrace :
+        new String[] {
+          "not-a-traceparent",
+          "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+          "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+          "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"
+        }) {
+      MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/matches/active");
+      request.addHeader("traceparent", badTrace);
+      request.addHeader("tracestate", "Bad=x");
+      AtomicReference<String> traceId = new AtomicReference<>("set");
+      new CorrelationIdFilter()
+          .doFilter(
+              request,
+              new MockHttpServletResponse(),
+              (req, res) -> traceId.set(MDC.get("traceId")));
+      assertThat(traceId.get()).isNull();
+      assertThat(request.getAttribute(CorrelationIdFilter.TRACEPARENT_ATTRIBUTE)).isNull();
+      assertThat(request.getAttribute(CorrelationIdFilter.TRACESTATE_ATTRIBUTE)).isNull();
+    }
+    MockHttpServletRequest malformed =
+        new MockHttpServletRequest("GET", "/v1/matches/active") {
+          @Override
+          public String getRequestURI() {
+            throw new IllegalArgumentException("malformed encoded path");
+          }
+        };
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    new CorrelationIdFilter().doFilter(malformed, response, (req, res) -> {});
+    assertThat(response.getHeader("X-Correlation-Id")).isNotBlank();
+    assertThat(response.getHeader("Cache-Control")).isNull();
+    assertThat(MDC.get(CorrelationIdFilter.MDC_KEY)).isNull();
+  }
 }
