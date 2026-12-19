@@ -146,6 +146,33 @@ class FiltersTest {
   }
 
   @Test
+  @DisplayName("percent-encoded and hostile paths are decoded safely or contained as 400")
+  void hostileEncodedPathsAreContained() throws Exception {
+    CorrelationIdFilter filter = new CorrelationIdFilter(jsonMapper, BASE_URI);
+    MockHttpServletRequest encoded = new MockHttpServletRequest("GET", "/v1/bets/%2e%2e/closed");
+    MockHttpServletResponse encodedResponse = new MockHttpServletResponse();
+    MockFilterChain encodedChain = new MockFilterChain();
+    filter.doFilter(encoded, encodedResponse, encodedChain);
+    assertThat(encodedResponse.getHeader("Cache-Control")).isEqualTo("no-store");
+    assertThat(encodedResponse.getHeader("X-Correlation-Id")).isNotBlank();
+    assertThat(encodedChain.getRequest()).isNotNull();
+
+    MockHttpServletRequest hostile =
+        new MockHttpServletRequest("GET", "/v1/bets") {
+          @Override
+          public String getRequestURI() {
+            throw new IllegalArgumentException("malformed percent encoding");
+          }
+        };
+    MockHttpServletResponse hostileResponse = new MockHttpServletResponse();
+    MockFilterChain hostileChain = new MockFilterChain();
+    filter.doFilter(hostile, hostileResponse, hostileChain);
+    assertThat(hostileResponse.getStatus()).isEqualTo(400);
+    assertThat(hostileResponse.getContentAsString()).contains("VALIDATION_ERROR");
+    assertThat(hostileChain.getRequest()).isNull();
+  }
+
+  @Test
   @DisplayName("request body limit rejects oversized Content-Length and chunked bodies")
   void requestBodyLimitEnforcesCap() throws Exception {
     RequestBodyLimitFilter filter = new RequestBodyLimitFilter(jsonMapper, BASE_URI);

@@ -3,6 +3,7 @@ package com.gnovoab.virtualsports.football.sportsbook.config;
 import com.gnovoab.virtualsports.football.sportsbook.auth.PlayerJwtAuthenticationFilter;
 import com.gnovoab.virtualsports.football.sportsbook.auth.PlayerJwtVerifier;
 import com.gnovoab.virtualsports.football.sportsbook.shared.ProblemWriter;
+import com.gnovoab.virtualsports.football.sportsbook.shared.RequestPaths;
 import com.gnovoab.virtualsports.football.sportsbook.shared.SportsbookErrorCode;
 import com.gnovoab.virtualsports.football.sportsbook.web.CorrelationIdFilter;
 import com.gnovoab.virtualsports.football.sportsbook.web.PlayerRateLimitFilter;
@@ -16,13 +17,11 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.server.PathContainer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
-import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
 import tools.jackson.databind.json.JsonMapper;
@@ -121,12 +120,6 @@ public class SecurityConfig {
    * API-doc paths cannot be classified inconsistently with the security matchers.
    */
   private static boolean isApiDocsPath(HttpServletRequest request) {
-    PathContainer path;
-    try {
-      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
-    } catch (IllegalArgumentException ex) {
-      return false;
-    }
-    return API_DOCS_PATTERNS.stream().anyMatch(pattern -> pattern.matches(path));
+    return RequestPaths.matchesAny(request, API_DOCS_PATTERNS);
   }
 }
