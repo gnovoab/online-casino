@@ -77,18 +77,22 @@ function jsonResponse(status: number, body: unknown) {
   });
 }
 
-function stubLobbyFetch(handler: (url: string) => Response | Promise<Response>) {
+function stubLobbyFetch(
+  handler: (url: string) => Response | Promise<Response>,
+  refresh: () => Response | Promise<Response> = () =>
+    jsonResponse(401, { errorCode: "INVALID_REFRESH_TOKEN" }),
+) {
   const calls: { url: string; init?: RequestInit }[] = [];
   const fn = vi.fn((input: string | URL | Request, init?: RequestInit) => {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     calls.push({ url, init });
     // LobbyPage reads the auth session for its CTA, so tests render inside
-    // AuthProvider; its bootstrap refresh always fails as a guest here
+    // AuthProvider; its bootstrap refresh defaults to failing as a guest here
     // (a pre-set in-memory session survives a 401 bootstrap — see
     // AuthProvider). Catalog requests go to the per-test handler.
     if (url === "/v1/auth/refresh") {
-      return Promise.resolve(jsonResponse(401, { errorCode: "INVALID_REFRESH_TOKEN" }));
+      return Promise.resolve(refresh());
     }
     return Promise.resolve(handler(url));
   });
@@ -555,5 +559,79 @@ describe("LobbyPage", () => {
       screen.queryByRole("heading", { level: 1, name: "Virtual Football destination" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Casino Lobby" })).toBeInTheDocument();
+  });
+
+  it("gates AVAILABLE Play while the bootstrap session refresh is pending (#102)", async () => {
+    let resolveRefresh: (response: Response) => void = () => undefined;
+    const refreshPending = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    stubLobbyFetch(
+      () =>
+        jsonResponse(200, {
+          games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+        }),
+      () => refreshPending,
+    );
+    renderLobby();
+
+    expect(await screen.findByText("Available")).toBeInTheDocument();
+    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    expect(play).toBeDisabled();
+    fireEvent.click(play);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    resolveRefresh(
+      jsonResponse(200, {
+        accessToken: "jwt-restored",
+        tokenType: "Bearer",
+        expiresInSeconds: 900,
+        lastLoginAt: null,
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).toBeEnabled(),
+    );
+    const activePlay = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    expect(activePlay).toBeEnabled();
+    fireEvent.click(activePlay);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps guest Play opening the auth modal once a deferred refresh resolves as guest", async () => {
+    let resolveRefresh: (response: Response) => void = () => undefined;
+    const refreshPending = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    stubLobbyFetch(
+      () =>
+        jsonResponse(200, {
+          games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+        }),
+      () => refreshPending,
+    );
+    renderLobby();
+
+    expect(await screen.findByText("Available")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).toBeDisabled();
+
+    resolveRefresh(jsonResponse(401, { errorCode: "INVALID_REFRESH_TOKEN" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).toBeEnabled(),
+    );
+    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+
+    play.focus();
+    fireEvent.click(play);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Log In" })).toHaveAttribute(
+      "href",
+      "/login?returnTo=%2F",
+    );
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(play).toHaveFocus();
   });
 });
