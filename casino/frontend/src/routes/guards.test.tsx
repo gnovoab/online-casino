@@ -235,6 +235,14 @@ describe("route guards", () => {
               ),
             );
           }
+          if (path.startsWith("/v1/wallets/me/transactions")) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ items: [], page: 0, pageSize: 20, totalItems: 0, totalPages: 0 }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          }
           return Promise.resolve(
             new Response(JSON.stringify({ errorCode }), {
               status: 403,
