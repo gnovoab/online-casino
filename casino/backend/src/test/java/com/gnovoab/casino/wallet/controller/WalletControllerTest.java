@@ -131,6 +131,57 @@ class WalletControllerTest {
   }
 
   @Test
+  @DisplayName("AC-WAL-3: withdraw returns 200 and forwards principal id, key, and amount")
+  void withdrawReturns200AndForwardsArguments() {
+    UUID playerId = UUID.randomUUID();
+    AuthenticatedPlayer principal = new AuthenticatedPlayer(playerId, "jane_doe");
+    WalletTransactionResponse expected =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            TransactionType.WITHDRAWAL,
+            new BigDecimal("60.00"),
+            new BigDecimal("40.00"),
+            null,
+            null,
+            Instant.parse("2026-12-11T10:20:00Z"));
+    when(walletService.withdraw(playerId, "key-12345678", new BigDecimal("60.00")))
+        .thenReturn(expected);
+
+    ResponseEntity<WalletTransactionResponse> response =
+        controller.withdraw(
+            principal, "key-12345678", new WalletMutationRequest(new BigDecimal("60.00")));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(response.getBody()).isEqualTo(expected);
+    verify(walletService).withdraw(playerId, "key-12345678", new BigDecimal("60.00"));
+  }
+
+  @Test
+  @DisplayName("Withdrawal with null principal delegates null id so the service fails 401")
+  void withdrawWithNullPrincipalDelegatesNullPlayerId() {
+    when(walletService.withdraw(null, "key-12345678", new BigDecimal("60.00")))
+        .thenThrow(
+            new CasinoException(
+                HttpStatus.UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "Unauthorized",
+                "Missing, invalid, or expired authentication credentials."));
+
+    assertThatThrownBy(() ->
+            controller.withdraw(
+                null, "key-12345678", new WalletMutationRequest(new BigDecimal("60.00"))))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("UNAUTHORIZED");
+        });
+
+    verify(walletService).withdraw(null, "key-12345678", new BigDecimal("60.00"));
+  }
+
+  @Test
   @DisplayName("AC-WG-10: listMyTransactions forwards filters/pagination and returns page")
   void listMyTransactionsDelegates() {
     UUID playerId = UUID.randomUUID();
