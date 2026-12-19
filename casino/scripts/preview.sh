@@ -3,7 +3,6 @@
 # Loopback-only, generated local secrets, immutable artefacts, structured ECS backend logs.
 set -euo pipefail
 umask 077
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CASINO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PROJECT_ROOT="$(cd "$CASINO_DIR/.." && pwd)"
@@ -23,20 +22,19 @@ READY_TIMEOUT_SECONDS="${PREVIEW_READY_TIMEOUT_SECONDS:-120}"
 DB_CONTAINER="${PREVIEW_DB_CONTAINER:-casino-preview-postgres}"
 DB_VOLUME="${PREVIEW_DB_VOLUME:-casino-preview-pgdata}"
 DB_IMAGE="postgres:16-alpine"
+INSTANCE_ID="$(printf '%s' "$PREVIEW_DIR" | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print substr($1,1,16)}')"
+LOCK_DIR="$PREVIEW_DIR/.lock"
+LOCK_ACQUIRED=0
 
 info() { printf '[preview] %s\n' "$*"; }
 die() { printf '[preview] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
-
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 require_cmd() { command -v "$1" >/dev/null 2>&1 || die "required command '$1' not found; see casino/preview/README.md" 3; }
-
 file_mode() {
-  local path="$1"
-  if stat -f '%Lp' "$path" >/dev/null 2>&1; then stat -f '%Lp' "$path"; else stat -c '%a' "$path" 2>/dev/null || true; fi
+  if stat -f '%Lp' "$1" >/dev/null 2>&1; then stat -f '%Lp' "$1"; else stat -c '%a' "$1" 2>/dev/null || true; fi
 }
-
 validate_preview_resource_names() {
   local name
   for name in "$DB_CONTAINER" "$DB_VOLUME"; do
@@ -45,7 +43,6 @@ validate_preview_resource_names() {
     fi
   done
 }
-
 require_build_prereqs() {
   local c java_major node_major
   for c in git node npm java; do require_cmd "$c"; done
@@ -54,57 +51,60 @@ require_build_prereqs() {
   node_major="$(node -p 'process.versions.node.split(".")[0]')"
   if [ -z "$node_major" ] || [ "$node_major" -lt 22 ] 2>/dev/null; then die "Node 22+ required (found $(node -v)); see casino/preview/README.md" 3; fi
 }
-
 require_launch_prereqs() {
   require_build_prereqs
-  require_cmd docker
-  require_cmd curl
-  require_cmd openssl
+  local c
+  for c in docker curl openssl lsof; do require_cmd "$c"; done
   docker info >/dev/null 2>&1 || die "Docker daemon not reachable (on macOS with Colima run 'colima start' and retry)" 3
 }
-
 ensure_dirs() {
-  mkdir -p "$ARTIFACTS_DIR" "$STATE_DIR" "$RUN_DIR" "$LOG_DIR"
+  mkdir -p "$ARTIFACTS_DIR" "$STATE_DIR" "$RUN_DIR" "$LOG_DIR" || die "failed to create preview directories under $PREVIEW_DIR" 5
   local d mode
   for d in "$PREVIEW_DIR" "$STATE_DIR" "$RUN_DIR" "$LOG_DIR"; do
-    chmod 700 "$d" || die "failed to set mode 700 on preview directory $d" 5
     mode="$(file_mode "$d")"
-    [ "$mode" = "700" ] || die "preview directory $d has mode ${mode:-unknown}, expected 700; refusing to continue" 5
+    [ "$mode" = "700" ] || die "preview directory $d has mode ${mode:-unknown}, expected 700; refusing to continue (chmod 700 it)" 5
   done
 }
-
+release_lock() { if [ "$LOCK_ACQUIRED" = "1" ]; then rm -rf "$LOCK_DIR"; LOCK_ACQUIRED=0; fi; }
+acquire_lock() {
+  mkdir -p "$PREVIEW_DIR" || die "failed to create preview directory $PREVIEW_DIR" 5
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    local owner; owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ -n "$owner" ] && kill -0 -- "$owner" 2>/dev/null; then die "another preview command is running (pid $owner); retry after it finishes" 1; fi
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR" 2>/dev/null || die "failed to acquire preview lock $LOCK_DIR" 1
+  fi
+  printf '%s\n' "$$" >"$LOCK_DIR/pid"
+  LOCK_ACQUIRED=1
+  trap release_lock EXIT
+  trap 'exit 130' INT TERM
+}
+run_locked() { acquire_lock; "$@"; }
 ensure_clean_source() {
   SOURCE_SHA="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
-  if [ -n "$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=no)" ]; then
-    die "tracked working tree changes detected; commit or use a clean checkout for immutable preview metadata" 4
+  if [ -n "$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=all)" ]; then
+    die "tracked or untracked working tree changes detected; commit or use a clean checkout for immutable preview metadata" 4
   fi
   PREVIEW_VERSION="${PREVIEW_VERSION:-0.1.0-preview.${SOURCE_SHA:0:12}}"
-  case "$PREVIEW_VERSION" in ""|*[!A-Za-z0-9._-]*) die "PREVIEW_VERSION must match [A-Za-z0-9._-]+" 2 ;; esac
+  if ! [[ "$PREVIEW_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$PREVIEW_VERSION" == *..* ]]; then die "PREVIEW_VERSION must match [A-Za-z0-9][A-Za-z0-9._-]* and must not contain '..'" 2; fi
   ARTIFACT_DIR="$ARTIFACTS_DIR/$PREVIEW_VERSION"
   MANIFEST_FILE="$ARTIFACT_DIR/manifest.json"
 }
-
 frontend_tree_digest() {
   ( cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s  %s\n' "$(sha256_file "$f")" "${f#./}"; done ) | \
     { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print $1}'
 }
-
 manifest_artifact_sha() {
   node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const a=(m.artifacts||[]).find(x=>x.name===process.argv[2]);process.stdout.write(a&&typeof a.sha256==="string"?a.sha256:"");' "$1" "$2"
 }
-
 resolve_postgres_image_digest() {
   local digest=""
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker image inspect "$DB_IMAGE" >/dev/null 2>&1; then
     digest="$(docker image inspect --format '{{.Id}}' "$DB_IMAGE" 2>/dev/null || true)"
   fi
-  case "$digest" in
-    sha256:????????????????*) ;;
-    *) digest="unresolved" ;;
-  esac
+  case "$digest" in sha256:????????????????*) ;; *) digest="unresolved" ;; esac
   printf '%s' "$digest"
 }
-
 write_manifest() {
   cat >"$1" <<EOF
 {
@@ -123,7 +123,6 @@ write_manifest() {
 }
 EOF
 }
-
 verify_artifacts() {
   local actual expected
   [ -f "$MANIFEST_FILE" ] || die "artefact directory $ARTIFACT_DIR exists without manifest.json; refusing mutable/partial artefact reuse" 4
@@ -136,7 +135,6 @@ verify_artifacts() {
   actual="$(frontend_tree_digest "$ARTIFACT_DIR/frontend-dist")"; expected="$(manifest_artifact_sha "$MANIFEST_FILE" "frontend-dist")"
   [ "$actual" = "$expected" ] || die "frontend-dist digest mismatch for immutable preview artefact $PREVIEW_VERSION" 4
 }
-
 ensure_artifacts() {
   local staging tmp_jar backend_sha backend_bytes frontend_sha file_count postgres_digest
   ensure_clean_source
@@ -162,26 +160,22 @@ ensure_artifacts() {
   verify_artifacts
   info "published immutable preview artefacts: $MANIFEST_FILE"
 }
-
 load_state_env() {
-  local env_file="$STATE_DIR/preview.env" mode
-  mkdir -p "$STATE_DIR" || die "failed to create preview state directory $STATE_DIR" 5
-  chmod 700 "$STATE_DIR" || die "failed to set mode 700 on preview state directory $STATE_DIR" 5
-  mode="$(file_mode "$STATE_DIR")"
-  [ "$mode" = "700" ] || die "preview state directory $STATE_DIR has mode ${mode:-unknown}, expected 700; refusing to continue" 5
+  local env_file="$STATE_DIR/preview.env" mode tmp
+  ensure_dirs
   if [ ! -f "$env_file" ]; then
     require_cmd openssl
-    ( umask 077; printf 'PREVIEW_DB_PASSWORD=%s\nIDENTITY_HASH_PEPPER=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >"$env_file" ) || die "failed to write preview secret file $env_file" 5
+    tmp="$(umask 077; mktemp "$STATE_DIR/.preview.env.XXXXXX")" || die "failed to create temp preview secret file" 5
+    { printf 'PREVIEW_DB_PASSWORD=%s\nIDENTITY_HASH_PEPPER=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >"$tmp"; chmod 600 "$tmp"; [ "$(file_mode "$tmp")" = "600" ]; } || { rm -f "$tmp"; die "failed to write preview secret file $env_file" 5; }
+    mv "$tmp" "$env_file" || { rm -f "$tmp"; die "failed to publish preview secret file $env_file" 5; }
     info "generated local preview secrets in $env_file (gitignored, mode 600)"
   fi
-  chmod 600 "$env_file" || die "failed to set mode 600 on preview secret file $env_file" 5
   mode="$(file_mode "$env_file")"
   [ "$mode" = "600" ] || die "preview secret file $env_file has mode ${mode:-unknown}, expected 600; refusing to continue (chmod 600 it; delete it and run 'recover' to rotate)" 5
   PREVIEW_DB_PASSWORD="$(sed -n 's/^PREVIEW_DB_PASSWORD=//p' "$env_file" | head -n 1)"
   IDENTITY_HASH_PEPPER="$(sed -n 's/^IDENTITY_HASH_PEPPER=//p' "$env_file" | head -n 1)"
   if [ -z "$PREVIEW_DB_PASSWORD" ] || [ -z "$IDENTITY_HASH_PEPPER" ]; then die "preview secret file $env_file is incomplete; fix it or run 'recover'" 4; fi
 }
-
 dataset_version() {
   local file="$STATE_DIR/dataset.json" value="unseeded"
   if [ -f "$file" ]; then
@@ -190,34 +184,41 @@ dataset_version() {
   fi
   printf '%s' "$value"
 }
-
 state_get() { [ -f "$RUN_DIR/state.env" ] && sed -n "s/^${1}=//p" "$RUN_DIR/state.env" | head -n 1 || true; }
-
+is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+process_owned() {
+  local pid="$1" marker="$2" cmd
+  is_uint "$pid" || return 1
+  cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  case "$cmd" in *"$marker"*) ;; *) return 1 ;; esac
+  [ "$(ps -p "$pid" -o uid= 2>/dev/null | tr -d ' ')" = "$(id -u)" ]
+}
 running_pid_file() {
-  local pidfile="$1" marker="$2" pid cmd
+  local pidfile="$1" marker="$2" pid
   [ -f "$pidfile" ] || return 0
   pid="$(tr -d '[:space:]' < "$pidfile")"
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
-  cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-  case "$cmd" in *"$marker"*) printf '%s' "$pid" ;; esac
+  if is_uint "$pid" && kill -0 -- "$pid" 2>/dev/null && process_owned "$pid" "$marker"; then printf '%s' "$pid"; fi
   return 0
 }
-
 http_ok() { curl -fsS --max-time 2 -o /dev/null "$1" 2>/dev/null; }
-container_is_preview() { [ "$(docker inspect --format '{{index .Config.Labels "casino.preview"}}' -- "$DB_CONTAINER" 2>/dev/null || true)" = "true" ]; }
-volume_is_preview() { [ "$(docker volume inspect --format '{{index .Labels "casino.preview"}}' -- "$DB_VOLUME" 2>/dev/null || true)" = "true" ]; }
-
+container_is_preview() {
+  [ "$(docker inspect --format '{{index .Config.Labels "casino.preview"}}' -- "$DB_CONTAINER" 2>/dev/null || true)" = "true" ] && \
+    [ "$(docker inspect --format '{{index .Config.Labels "casino.preview.instance"}}' -- "$DB_CONTAINER" 2>/dev/null || true)" = "$INSTANCE_ID" ]
+}
+volume_is_preview() {
+  [ "$(docker volume inspect --format '{{index .Labels "casino.preview"}}' -- "$DB_VOLUME" 2>/dev/null || true)" = "true" ] && \
+    [ "$(docker volume inspect --format '{{index .Labels "casino.preview.instance"}}' -- "$DB_VOLUME" 2>/dev/null || true)" = "$INSTANCE_ID" ]
+}
 ensure_postgres_image() {
   if ! docker image inspect "$DB_IMAGE" >/dev/null 2>&1; then
     info "pulling $DB_IMAGE"
     docker pull "$DB_IMAGE" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to pull $DB_IMAGE; see $LOG_DIR/docker.log" 1
   fi
 }
-
 wait_postgres_healthy() {
   local i=0 status=""
   while [ "$i" -lt 60 ]; do
-    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$DB_CONTAINER" 2>/dev/null || true)"
+    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' -- "$DB_CONTAINER" 2>/dev/null || true)"
     if [ "$status" = "healthy" ]; then info "postgres: healthy"; return 0; fi
     if [ "$status" = "unhealthy" ]; then break; fi
     i=$((i + 1)); sleep 1
@@ -225,12 +226,14 @@ wait_postgres_healthy() {
   tail -n 20 "$LOG_DIR/docker.log" >&2 2>/dev/null || true
   die "preview PostgreSQL did not become healthy (status: ${status:-unknown}); see $LOG_DIR/docker.log (run '$0 recover' to reset preview data)" 1
 }
-
 start_postgres() {
+  if [ ! -f "$STATE_DIR/preview.env" ] && { docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1 || docker volume inspect -- "$DB_VOLUME" >/dev/null 2>&1; }; then
+    die "preview secret file is missing while preview container/volume exists; run '$0 recover' to reset/rotate cleanly" 4
+  fi
   load_state_env
   ensure_postgres_image
   if docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
-    container_is_preview || die "container '$DB_CONTAINER' exists but is not preview-managed (missing label casino.preview=true); refusing to touch it" 1
+    container_is_preview || die "container '$DB_CONTAINER' exists but is not preview-managed for this preview instance; refusing to touch it" 1
     if [ "$(docker inspect --format '{{.State.Running}}' -- "$DB_CONTAINER" 2>/dev/null || true)" != "true" ]; then
       info "starting existing preview PostgreSQL container $DB_CONTAINER"
       docker start -- "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to start preview PostgreSQL container; see $LOG_DIR/docker.log" 1
@@ -239,14 +242,14 @@ start_postgres() {
     fi
   else
     if docker volume inspect -- "$DB_VOLUME" >/dev/null 2>&1; then
-      volume_is_preview || die "volume '$DB_VOLUME' exists but is not preview-managed (missing label casino.preview=true); refusing to use it" 1
+      volume_is_preview || die "volume '$DB_VOLUME' exists but is not preview-managed for this preview instance; refusing to use it" 1
     else
       info "creating labeled preview PostgreSQL volume $DB_VOLUME"
-      docker volume create --label casino.preview=true -- "$DB_VOLUME" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to create preview PostgreSQL volume; see $LOG_DIR/docker.log" 1
-      volume_is_preview || die "volume '$DB_VOLUME' is missing casino.preview=true after creation; refusing to continue" 1
+      docker volume create --label casino.preview=true --label "casino.preview.instance=$INSTANCE_ID" -- "$DB_VOLUME" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to create preview PostgreSQL volume; see $LOG_DIR/docker.log" 1
+      volume_is_preview || die "volume '$DB_VOLUME' is missing preview ownership labels after creation; refusing to continue" 1
     fi
     info "creating preview PostgreSQL container $DB_CONTAINER (image $DB_IMAGE, loopback 127.0.0.1:$DB_PORT)"
-    POSTGRES_PASSWORD="$PREVIEW_DB_PASSWORD" docker run -d --name "$DB_CONTAINER" --label casino.preview=true \
+    POSTGRES_PASSWORD="$PREVIEW_DB_PASSWORD" docker run -d --name "$DB_CONTAINER" --label casino.preview=true --label "casino.preview.instance=$INSTANCE_ID" \
       -e POSTGRES_DB=casino -e POSTGRES_USER=casino -e POSTGRES_PASSWORD \
       -p "127.0.0.1:$DB_PORT:5432" --mount "type=volume,source=$DB_VOLUME,target=/var/lib/postgresql/data" \
       --health-cmd "pg_isready -U casino -d casino" --health-interval 2s --health-timeout 3s --health-retries 30 \
@@ -254,40 +257,45 @@ start_postgres() {
   fi
   wait_postgres_healthy
 }
-
+port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+ensure_ports_free() {
+  local port
+  for port in "$API_PORT" "$WEB_PORT" "$DB_PORT"; do
+    if port_busy "$port"; then die "loopback port $port is already in use; stop the existing listener or preview ('$0 stop') before launch" 1; fi
+  done
+}
+pid_owns_port() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | grep -Fxq -- "$2"; }
 wait_http_up() {
-  local name="$1" url="$2" pidfile="$3" logfile="$4" i=0 pid
+  local name="$1" url="$2" pidfile="$3" logfile="$4" port="$5" i=0 pid
   while [ "$i" -lt "$READY_TIMEOUT_SECONDS" ]; do
-    if [ -f "$pidfile" ]; then
-      pid="$(tr -d '[:space:]' < "$pidfile")"
-      if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-        printf '\n' >&2; tail -n 20 "$logfile" >&2 2>/dev/null || true
-        die "$name exited before becoming ready; see $logfile" 1
-      fi
+    pid="$(tr -d '[:space:]' < "$pidfile" 2>/dev/null || true)"
+    if ! is_uint "$pid" || ! kill -0 -- "$pid" 2>/dev/null; then
+      printf '\n' >&2; tail -n 20 "$logfile" >&2 2>/dev/null || true
+      die "$name exited before becoming ready; see $logfile" 1
     fi
-    if http_ok "$url"; then return 0; fi
+    if http_ok "$url"; then
+      if pid_owns_port "$port" "$pid"; then return 0; fi
+      die "$name responded at $url but pid $pid does not own loopback port $port (port conflict/external listener); see $logfile" 1
+    fi
     i=$((i + 1)); sleep 1
   done
   tail -n 20 "$logfile" >&2 2>/dev/null || true
   die "$name did not become ready at $url within ${READY_TIMEOUT_SECONDS}s; see $logfile" 1
 }
-
 start_backend() {
-  local dataset; dataset="$(dataset_version)"
   (
     cd "$CASINO_DIR/backend"
-    export SPRING_PROFILES_ACTIVE="$PROFILE" CASINO_PREVIEW_ENABLED="true" CASINO_ALLOWED_ORIGIN="$WEB_URL" \
+    unset JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM
+    export SPRING_PROFILES_ACTIVE="$PROFILE" CASINO_PREVIEW_ENABLED="true" CASINO_PREVIEW_LOCAL_ONLY="true" CASINO_ALLOWED_ORIGIN="$WEB_URL" \
       SERVER_ADDRESS="127.0.0.1" SERVER_PORT="$API_PORT" DB_URL="jdbc:postgresql://127.0.0.1:$DB_PORT/casino" \
-      DB_USER="casino" DB_PASSWORD="$PREVIEW_DB_PASSWORD" IDENTITY_HASH_PEPPER="$IDENTITY_HASH_PEPPER" \
-      PREVIEW_BUILD_VERSION="$PREVIEW_VERSION" PREVIEW_DATASET_VERSION="$dataset"
+      DB_USER="casino" DB_PASSWORD="$PREVIEW_DB_PASSWORD" IDENTITY_HASH_PEPPER="$IDENTITY_HASH_PEPPER"
     exec java -jar "$ARTIFACT_DIR/backend.jar" >>"$LOG_DIR/backend.log" 2>&1 </dev/null
   ) &
   local pid=$!
   echo "$pid" >"$RUN_DIR/backend.pid"; disown "$pid" 2>/dev/null || true
   info "backend: starting pid $pid (profile $PROFILE, loopback 127.0.0.1:$API_PORT)"
-  wait_http_up "backend" "$API_URL/actuator/health/readiness" "$RUN_DIR/backend.pid" "$LOG_DIR/backend.log"
+  wait_http_up "backend" "$API_URL/actuator/health/readiness" "$RUN_DIR/backend.pid" "$LOG_DIR/backend.log" "$API_PORT"
 }
-
 start_frontend() {
   if [ ! -x "$CASINO_DIR/frontend/node_modules/.bin/vite" ]; then
     info "installing frontend dependencies for preview server"
@@ -301,12 +309,17 @@ start_frontend() {
   local pid=$!
   echo "$pid" >"$RUN_DIR/frontend.pid"; disown "$pid" 2>/dev/null || true
   info "frontend: starting pid $pid (loopback 127.0.0.1:$WEB_PORT, immutable dist $PREVIEW_VERSION)"
-  wait_http_up "frontend" "$WEB_URL/" "$RUN_DIR/frontend.pid" "$LOG_DIR/frontend.log"
+  wait_http_up "frontend" "$WEB_URL/" "$RUN_DIR/frontend.pid" "$LOG_DIR/frontend.log" "$WEB_PORT"
 }
-
 launch_preview() {
   ensure_dirs; require_launch_prereqs; ensure_clean_source
+  local running_version running_sha running_manifest
   if [ -n "$(running_pid_file "$RUN_DIR/backend.pid" "backend.jar")" ] && [ -n "$(running_pid_file "$RUN_DIR/frontend.pid" "vite/bin/vite.js preview")" ]; then
+    running_version="$(state_get PREVIEW_VERSION)"; running_sha="$(state_get SOURCE_SHA)"; running_manifest="$(state_get MANIFEST_FILE)"
+    if [ "$running_version" != "$PREVIEW_VERSION" ] || [ "$running_sha" != "$SOURCE_SHA" ] || [ "$running_manifest" != "$MANIFEST_FILE" ]; then
+      die "preview already running version '${running_version:-unknown}' (source ${running_sha:-unknown}) but current checkout expects '$PREVIEW_VERSION' (source $SOURCE_SHA); run '$0 stop' then '$0 launch' or '$0 recover'" 1
+    fi
+    verify_artifacts
     info "preview already running; reporting status"; status_preview; return $?
   fi
   if [ -f "$RUN_DIR/backend.pid" ] || [ -f "$RUN_DIR/frontend.pid" ]; then
@@ -314,40 +327,39 @@ launch_preview() {
     stop_process "frontend" "$RUN_DIR/frontend.pid" "vite/bin/vite.js preview" >/dev/null
     stop_process "backend" "$RUN_DIR/backend.pid" "backend.jar" >/dev/null
   fi
+  ensure_ports_free
+  if docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
+    container_is_preview || die "container '$DB_CONTAINER' exists but is not preview-managed for this preview instance; refusing to touch it" 1
+  fi
+  if docker volume inspect -- "$DB_VOLUME" >/dev/null 2>&1; then
+    volume_is_preview || die "volume '$DB_VOLUME' exists but is not preview-managed for this preview instance; refusing to use it" 1
+  fi
   ensure_postgres_image; ensure_artifacts; start_postgres
   : >"$LOG_DIR/backend.log"; : >"$LOG_DIR/frontend.log"
   start_backend; start_frontend
   local tmp_state="$RUN_DIR/state.env.tmp"
-  {
-    printf 'STARTED_AT=%s\nPREVIEW_VERSION=%s\nSOURCE_SHA=%s\nMANIFEST_FILE=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PREVIEW_VERSION" "$SOURCE_SHA" "$MANIFEST_FILE"
-  } >"$tmp_state"
+  printf 'STARTED_AT=%s\nPREVIEW_VERSION=%s\nSOURCE_SHA=%s\nMANIFEST_FILE=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PREVIEW_VERSION" "$SOURCE_SHA" "$MANIFEST_FILE" >"$tmp_state"
   mv "$tmp_state" "$RUN_DIR/state.env"
   printf '%s launch version=%s sourceSha=%s manifest=%s\n' "$(state_get STARTED_AT)" "$PREVIEW_VERSION" "$SOURCE_SHA" "$MANIFEST_FILE" >>"$LOG_DIR/launch.log"
   info "preview ready: frontend=$WEB_URL backend=$API_URL"
   info "version=$PREVIEW_VERSION sourceSha=$SOURCE_SHA dataset=$(dataset_version)"
   info "manifest=$MANIFEST_FILE"; info "logs=$LOG_DIR (use '$0 status', '$0 stop', '$0 recover')"
 }
-
 stop_process() {
   local name="$1" pidfile="$2" marker="$3" pid cmd i=0
   if [ ! -f "$pidfile" ]; then info "$name: not running (no pid file)"; return 0; fi
   pid="$(tr -d '[:space:]' < "$pidfile")"
-  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then rm -f "$pidfile"; info "$name: not running (stale pid file removed)"; return 0; fi
-  cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-  case "$cmd" in
-    *"$marker"*) ;;
-    *) rm -f "$pidfile"; info "$name: pid $pid does not match expected preview process; left untouched and removed stale pid file"; return 0 ;;
-  esac
-  kill -TERM "$pid" 2>/dev/null || true
-  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
-  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; info "$name: forced stop pid $pid"; else info "$name: stopped pid $pid"; fi
+  if ! is_uint "$pid" || ! kill -0 -- "$pid" 2>/dev/null; then rm -f "$pidfile"; info "$name: not running (stale pid file removed)"; return 0; fi
+  if ! process_owned "$pid" "$marker"; then rm -f "$pidfile"; info "$name: pid $pid does not match expected preview process; left untouched and removed stale pid file"; return 0; fi
+  kill -TERM -- "$pid" 2>/dev/null || true
+  while kill -0 -- "$pid" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
+  if kill -0 -- "$pid" 2>/dev/null; then kill -KILL -- "$pid" 2>/dev/null || true; info "$name: forced stop pid $pid"; else info "$name: stopped pid $pid"; fi
   rm -f "$pidfile"
 }
-
 stop_preview() {
   ensure_dirs
   local touched=0
-  if [ -f "$RUN_DIR/frontend.pid" ] || [ -f "$RUN_DIR/backend.pid" ]; then touched=1; fi
+  if [ -n "$(running_pid_file "$RUN_DIR/frontend.pid" "vite/bin/vite.js preview")" ] || [ -n "$(running_pid_file "$RUN_DIR/backend.pid" "backend.jar")" ]; then touched=1; fi
   stop_process "frontend" "$RUN_DIR/frontend.pid" "vite/bin/vite.js preview"
   stop_process "backend" "$RUN_DIR/backend.pid" "backend.jar"
   if command -v docker >/dev/null 2>&1 && docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
@@ -360,13 +372,12 @@ stop_preview() {
         info "postgres: container $DB_CONTAINER already stopped"
       fi
     else
-      info "postgres: container $DB_CONTAINER is not preview-managed; leaving it untouched"
+      info "postgres: container $DB_CONTAINER is not preview-managed for this preview instance; leaving it untouched"
     fi
   fi
   rm -f "$RUN_DIR/state.env"
   if [ "$touched" = "0" ]; then info "preview already stopped"; else info "preview stopped; artefacts, logs and preview data volume preserved (use 'recover' for a clean state)"; fi
 }
-
 status_preview() {
   ensure_dirs
   local version sha manifest dataset bpid fpid backend_ok=0 frontend_ok=0 db_ok=0 db_state="absent" backend_health="unhealthy" frontend_health="unhealthy"
@@ -377,7 +388,7 @@ status_preview() {
   if command -v docker >/dev/null 2>&1; then
     db_state="$(docker inspect --format '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' -- "$DB_CONTAINER" 2>/dev/null || true)"
     [ -n "$db_state" ] || db_state="absent"
-    if [ "$db_state" = "running/healthy" ]; then db_ok=1; fi
+    if [ "$db_state" = "running/healthy" ] && container_is_preview; then db_ok=1; fi
   fi
   if [ "$backend_ok" = 1 ]; then backend_health="healthy"; fi
   if [ "$frontend_ok" = 1 ]; then frontend_health="healthy"; fi
@@ -392,23 +403,34 @@ status_preview() {
   fi
   return 3
 }
-
 recover_preview() {
-  ensure_dirs; require_launch_prereqs; stop_preview
-  info "recovering preview to clean known-good state (preview-only container/volume only)"
+  ensure_dirs; ensure_clean_source; require_launch_prereqs
+  local container_id="" current_id="" volume_exists=0
   if docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
-    container_is_preview || die "container $DB_CONTAINER is not preview-managed (missing label casino.preview=true); refusing recovery" 1
-    docker rm -f -- "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL container; see $LOG_DIR/docker.log" 1
+    container_is_preview || die "container $DB_CONTAINER is not preview-managed for this preview instance; refusing recovery" 1
+    container_id="$(docker inspect --format '{{.Id}}' -- "$DB_CONTAINER" 2>/dev/null || true)"
+    [ -n "$container_id" ] || die "could not resolve container id for $DB_CONTAINER; refusing recovery" 1
   fi
   if docker volume inspect -- "$DB_VOLUME" >/dev/null 2>&1; then
-    volume_is_preview || die "volume $DB_VOLUME is not preview-managed (missing label casino.preview=true); refusing recovery" 1
+    volume_is_preview || die "volume $DB_VOLUME is not preview-managed for this preview instance; refusing recovery" 1
+    volume_exists=1
+  fi
+  stop_preview
+  info "recovering preview to clean known-good state (preview-only container/volume only)"
+  if [ -n "$container_id" ]; then
+    container_is_preview || die "container $DB_CONTAINER ownership changed before removal; refusing recovery" 1
+    current_id="$(docker inspect --format '{{.Id}}' -- "$DB_CONTAINER" 2>/dev/null || true)"
+    [ "$current_id" = "$container_id" ] || die "container $DB_CONTAINER changed before removal; refusing recovery" 1
+    docker rm -f -- "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL container; see $LOG_DIR/docker.log" 1
+  fi
+  if [ "$volume_exists" = 1 ]; then
+    volume_is_preview || die "volume $DB_VOLUME ownership changed before removal; refusing recovery" 1
     docker volume rm -- "$DB_VOLUME" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL volume; see $LOG_DIR/docker.log" 1
   fi
   rm -f "$STATE_DIR/dataset.json" "$RUN_DIR/state.env"
   launch_preview
   if [ -f "$SEED_HOOK" ]; then info "running preview seed hook after recovery"; run_seed_hook "seed"; else info "preview is clean and unseeded (seed hook not installed; board #200 adds $SEED_HOOK)"; fi
 }
-
 run_seed_hook() {
   local mode="$1" version sha manifest head_sha dataset_file="$STATE_DIR/dataset.json"
   ensure_dirs
@@ -421,7 +443,8 @@ run_seed_hook() {
   if [ -z "$version" ]; then version="0.1.0-preview.${sha:0:12}"; fi
   if [ -z "$manifest" ]; then manifest="$(find "$ARTIFACTS_DIR" -maxdepth 2 -type f -name manifest.json 2>/dev/null | sort | tail -n 1 || true)"; fi
   (
-    export CASINO_PREVIEW_ENABLED="true" SPRING_PROFILES_ACTIVE="$PROFILE" PREVIEW_DIR="$PREVIEW_DIR" \
+    unset JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM
+    export CASINO_PREVIEW_ENABLED="true" CASINO_PREVIEW_LOCAL_ONLY="true" SPRING_PROFILES_ACTIVE="$PROFILE" PREVIEW_DIR="$PREVIEW_DIR" \
       PREVIEW_VERSION="$version" PREVIEW_SOURCE_SHA="$sha" PREVIEW_METADATA_FILE="$manifest" \
       PREVIEW_DATASET_METADATA_FILE="$dataset_file" PREVIEW_API_URL="$API_URL" PREVIEW_WEB_URL="$WEB_URL" \
       DB_URL="jdbc:postgresql://127.0.0.1:$DB_PORT/casino" DB_USER="casino" DB_PASSWORD="$PREVIEW_DB_PASSWORD" \
@@ -430,24 +453,21 @@ run_seed_hook() {
   )
   info "dataset version: $(dataset_version)"
 }
-
 manifest_preview() {
   ensure_dirs; require_cmd git; require_cmd node; ensure_clean_source
   if [ ! -f "$MANIFEST_FILE" ]; then die "no immutable preview artefacts for $PREVIEW_VERSION ($SOURCE_SHA); run '$0 build' or '$0 launch'" 4; fi
   verify_artifacts
   printf '%s\n' "$MANIFEST_FILE"; cat "$MANIFEST_FILE"
 }
-
 build_preview() { ensure_dirs; require_build_prereqs; ensure_clean_source; ensure_artifacts; printf 'manifest=%s\n' "$MANIFEST_FILE"; }
-
 logs_preview() {
   local target="${1:-backend}" lines="${2:-60}" file
   case "$target" in backend|frontend|launch|docker|build-backend|build-frontend) ;; *) die "unknown log target '$target' (use backend, frontend, launch, docker, build-backend, build-frontend)" 2 ;; esac
+  case "$lines" in ''|*[!0-9]*) die "logs lines must be a non-negative integer (got '$lines')" 2 ;; esac
   ensure_dirs; file="$LOG_DIR/$target.log"
   [ -f "$file" ] || die "log file $file does not exist yet" 1
   tail -n "$lines" "$file"
 }
-
 usage() {
   cat <<EOF
 Local-only Online Casino Core Platform preview harness (board #199)
@@ -467,17 +487,15 @@ Local URLs: frontend $WEB_URL  backend $API_URL  (loopback 127.0.0.1 only)
 State/artefacts/logs: $PREVIEW_DIR (gitignored; secrets in state/preview.env mode 600; delete it and run recover to rotate)
 EOF
 }
-
 validate_preview_resource_names
-
 case "${1:-help}" in
-  build) build_preview ;;
-  launch) launch_preview ;;
+  build) run_locked build_preview ;;
+  launch) run_locked launch_preview ;;
   status) status_preview ;;
-  stop) stop_preview ;;
-  recover) recover_preview ;;
-  seed) run_seed_hook seed ;;
-  reset) run_seed_hook reset ;;
+  stop) run_locked stop_preview ;;
+  recover) run_locked recover_preview ;;
+  seed) run_locked run_seed_hook seed ;;
+  reset) run_locked run_seed_hook reset ;;
   manifest) manifest_preview ;;
   logs) shift || true; logs_preview "$@" ;;
   help|-h|--help) usage ;;

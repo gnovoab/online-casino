@@ -28,14 +28,19 @@ sha256_file() {
 file_mode() {
   if stat -f '%Lp' "$1" >/dev/null 2>&1; then stat -f '%Lp' "$1"; else stat -c '%a' "$1"; fi
 }
+instance_id_for() {
+  printf '%s' "$1" | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print substr($1,1,16)}'
+}
 
 TMP="$(mktemp -d)"
 TEST_PREVIEW_DIR="$TMP/preview"
+UNTRACKED_FILE=""
 export PREVIEW_DIR="$TEST_PREVIEW_DIR"
 export PREVIEW_SEED_HOOK="$TMP/missing-seed-hook.sh"
 export PREVIEW_DB_CONTAINER="casino-preview-postgres-test-$$"
 export PREVIEW_DB_VOLUME="casino-preview-pgdata-test-$$"
 cleanup() {
+  if [ -n "$UNTRACKED_FILE" ]; then rm -f "$UNTRACKED_FILE" 2>/dev/null || true; fi
   if [ "$RUN_INTEGRATION" = "1" ]; then
     "$HARNESS" stop >/dev/null 2>&1 || true
     docker rm -f -- "$PREVIEW_DB_CONTAINER" >/dev/null 2>&1 || true
@@ -103,8 +108,20 @@ contains "$missing_manifest_out" "no immutable preview artefacts" "manifest miss
 set +e
 "$HARNESS" logs nope >/dev/null 2>&1
 logs_code=$?
+logs_bad_lines_out="$("$HARNESS" logs backend not-a-number 2>&1)"
+logs_bad_lines_code=$?
 set -e
 [ "$logs_code" = "2" ] || fail "unknown log target must exit 2"
+[ "$logs_bad_lines_code" = "2" ] || fail "non-numeric logs lines must exit 2 (got $logs_bad_lines_code)"
+contains "$logs_bad_lines_out" "non-negative integer" "logs lines validation"
+# Stale PID files must be removed without claiming a stop happened.
+mkdir -p "$TEST_PREVIEW_DIR/run"; chmod 700 "$TEST_PREVIEW_DIR/run"
+printf '999999\n' >"$TEST_PREVIEW_DIR/run/backend.pid"
+printf '999999\n' >"$TEST_PREVIEW_DIR/run/frontend.pid"
+stale_stop_out="$("$HARNESS" stop 2>&1)" || fail "stop with stale pid failed: $stale_stop_out"
+contains "$stale_stop_out" "stale pid file removed" "stale pid removal message"
+contains "$stale_stop_out" "preview already stopped" "stale pid first stop idempotency nuance"
+[ ! -f "$TEST_PREVIEW_DIR/run/backend.pid" ] && [ ! -f "$TEST_PREVIEW_DIR/run/frontend.pid" ] || fail "stale pid files must be removed"
 pass "stopped status, stop idempotency, and failure paths"
 
 # 4. Seed/reset hook contract: env passed, mode forwarded, dataset metadata surfaced, no secret leak.
@@ -115,6 +132,7 @@ set -euo pipefail
 printf '%s\n' "$1" > "$PREVIEW_DIR/seed-mode.txt"
 {
   printf 'CASINO_PREVIEW_ENABLED=%s\n' "$CASINO_PREVIEW_ENABLED"
+  printf 'CASINO_PREVIEW_LOCAL_ONLY=%s\n' "$CASINO_PREVIEW_LOCAL_ONLY"
   printf 'SPRING_PROFILES_ACTIVE=%s\n' "$SPRING_PROFILES_ACTIVE"
   printf 'PREVIEW_VERSION=%s\n' "$PREVIEW_VERSION"
   printf 'PREVIEW_METADATA_FILE=%s\n' "$PREVIEW_METADATA_FILE"
@@ -126,8 +144,10 @@ chmod +x "$FAKE_HOOK"
 seed_out="$(PREVIEW_SEED_HOOK="$FAKE_HOOK" "$HARNESS" seed 2>&1)"
 [ "$(cat "$TEST_PREVIEW_DIR/seed-mode.txt")" = "seed" ] || fail "seed hook receives mode seed"
 contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "CASINO_PREVIEW_ENABLED=true" "hook preview flag"
+contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "CASINO_PREVIEW_LOCAL_ONLY=true" "hook local-only flag"
 contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "SPRING_PROFILES_ACTIVE=preview" "hook preview profile"
 contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "DB_URL=jdbc:postgresql://127.0.0.1:55432/casino" "hook local DB URL"
+[ ! -d "$TEST_PREVIEW_DIR/.lock" ] || fail "mutating command must release lock on exit"
 reset_out="$(PREVIEW_SEED_HOOK="$FAKE_HOOK" "$HARNESS" reset 2>&1)"
 [ "$(cat "$TEST_PREVIEW_DIR/seed-mode.txt")" = "reset" ] || fail "seed hook receives mode reset"
 set +e
@@ -151,6 +171,18 @@ for secret in "$db_secret" "$identity_pepper"; do
     if printf '%s' "$text" | grep -Fq -- "$secret"; then fail "$label output must not contain a preview secret"; fi
   done
 done
+# Loose secret file modes are rejected fail-closed rather than silently repaired.
+LOOSE_DIR="$TMP/loose-preview"
+( umask 077; mkdir -p "$LOOSE_DIR/state" )
+chmod 700 "$LOOSE_DIR" "$LOOSE_DIR/state"
+printf 'PREVIEW_DB_PASSWORD=local-test\nIDENTITY_HASH_PEPPER=local-test\n' >"$LOOSE_DIR/state/preview.env"
+chmod 644 "$LOOSE_DIR/state/preview.env"
+set +e
+loose_out="$(PREVIEW_SEED_HOOK="$FAKE_HOOK" PREVIEW_DIR="$LOOSE_DIR" "$HARNESS" seed 2>&1)"
+loose_code=$?
+set -e
+[ "$loose_code" = "5" ] || fail "loose preview.env mode must exit 5 (got $loose_code): $loose_out"
+contains "$loose_out" "expected 600; refusing to continue" "loose secret mode refusal"
 rm -f "$TEST_PREVIEW_DIR/seed-mode.txt" "$TEST_PREVIEW_DIR/seed-env.txt" "$TEST_PREVIEW_DIR/state/dataset.json"
 pass "seed/reset hook contract, dataset metadata, secret file modes and non-leak"
 
@@ -181,36 +213,59 @@ cat >"$FAKE_BIN_DIR/node" <<'FAKENODE'
 #!/usr/bin/env bash
 if [ "${1:-}" = "-p" ]; then printf '22\n'; elif [ "${1:-}" = "-v" ]; then printf 'v22.0.0\n'; else exit 1; fi
 FAKENODE
+cat >"$FAKE_BIN_DIR/lsof" <<'FAKELSOF'
+#!/usr/bin/env bash
+if [ "${FAKE_LSOF_BUSY:-0}" = "1" ]; then exit 0; fi
+exit 1
+FAKELSOF
 cat >"$FAKE_BIN_DIR/docker" <<'FAKEDOCKER'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ -n "${FAKE_DOCKER_LOG:-}" ]; then printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"; fi
 mode="${FAKE_DOCKER_MODE:-unlabelled-container}"
+inst="${FAKE_INSTANCE_ID:-expected-instance}"
+label_value() {
+  local tpl="$1" kind="$2"
+  case "$mode" in
+    unlabelled-container|unlabelled-volume) printf '' ;;
+    cross-instance-container)
+      if [ "$kind" = "container" ]; then
+        case "$tpl" in *instance*) printf 'other-instance' ;; *) printf 'true' ;; esac
+      else printf ''; fi ;;
+    owned-container-unlabelled-volume)
+      if [ "$kind" = "container" ]; then
+        case "$tpl" in *instance*) printf '%s' "$inst" ;; *) printf 'true' ;; esac
+      else printf ''; fi ;;
+    *) printf '' ;;
+  esac
+}
 case "${1:-}" in
   info) exit 0 ;;
   inspect)
     if [ "${2:-}" = "--format" ]; then
-      case "${3:-}" in
-        *casino.preview*) printf '' ;;
-        *State.Running*) printf 'false' ;;
-        *) printf '' ;;
+      tpl="${3:-}"
+      case "$tpl" in
+        *State.Running*) printf 'true' ;;
+        *.Id*) printf 'sha256:fake' ;;
+        *) label_value "$tpl" container ;;
       esac
       exit 0
     fi
-    if [ "$mode" = "unlabelled-container" ]; then exit 0; else exit 1; fi
+    case "$mode" in unlabelled-container|cross-instance-container|owned-container-unlabelled-volume) exit 0 ;; *) exit 1 ;; esac
     ;;
   volume)
     if [ "${2:-}" = "inspect" ]; then
-      if [ "${3:-}" = "--format" ]; then printf ''; exit 0; fi
-      if [ "$mode" = "unlabelled-volume" ]; then exit 0; else exit 1; fi
+      if [ "${3:-}" = "--format" ]; then label_value "${4:-}" volume; exit 0; fi
+      case "$mode" in unlabelled-volume|owned-container-unlabelled-volume) exit 0 ;; *) exit 1 ;; esac
     fi
     exit 1
     ;;
 esac
 exit 1
 FAKEDOCKER
-chmod +x "$FAKE_BIN_DIR/java" "$FAKE_BIN_DIR/node" "$FAKE_BIN_DIR/docker"
+chmod +x "$FAKE_BIN_DIR/java" "$FAKE_BIN_DIR/node" "$FAKE_BIN_DIR/lsof" "$FAKE_BIN_DIR/docker"
 FAKE_PATH="$FAKE_BIN_DIR:$PATH"
-for mode in unlabelled-container unlabelled-volume; do
+for mode in unlabelled-container unlabelled-volume cross-instance-container; do
   set +e
   refusal_out="$(PATH="$FAKE_PATH" FAKE_DOCKER_MODE="$mode" PREVIEW_DIR="$TMP/m3-$mode" "$HARNESS" recover 2>&1)"
   refusal_code=$?
@@ -219,7 +274,87 @@ for mode in unlabelled-container unlabelled-volume; do
   contains "$refusal_out" "not preview-managed" "$mode refusal message"
   contains "$refusal_out" "refusing recovery" "$mode refuses recovery"
 done
-pass "preview resource-name allowlist and unlabelled container/volume refusal"
+# Recover preflights container AND volume ownership before any stop/remove mutation.
+ORDER_DIR="$TMP/m3-owned-unlabelled-volume"
+ORDER_LOG="$TMP/m3-ordering-docker.log"
+set +e
+order_out="$(PATH="$FAKE_PATH" FAKE_DOCKER_MODE=owned-container-unlabelled-volume \
+  FAKE_INSTANCE_ID="$(instance_id_for "$ORDER_DIR")" FAKE_DOCKER_LOG="$ORDER_LOG" \
+  PREVIEW_DIR="$ORDER_DIR" "$HARNESS" recover 2>&1)"
+order_code=$?
+set -e
+[ "$order_code" = "1" ] || fail "owned container + unlabelled volume recover must exit 1 (got $order_code): $order_out"
+contains "$order_out" "volume $PREVIEW_DB_VOLUME is not preview-managed" "preflight checks volume label"
+contains "$order_out" "refusing recovery" "ordering refusal message"
+if grep -Eq '(^| )(stop|rm)( |$)' "$ORDER_LOG"; then fail "recover must not stop/remove before preflight checks complete: $(cat "$ORDER_LOG")"; fi
+
+# Exclusive lock: concurrent mutating command refused; stale lock recovered.
+LOCK_PREVIEW="$TMP/lock-preview"
+( umask 077; mkdir -p "$LOCK_PREVIEW/.lock" )
+chmod 700 "$LOCK_PREVIEW" "$LOCK_PREVIEW/.lock"
+printf '%s\n' "$$" >"$LOCK_PREVIEW/.lock/pid"
+set +e
+lock_out="$(PREVIEW_DIR="$LOCK_PREVIEW" "$HARNESS" stop 2>&1)"
+lock_code=$?
+set -e
+[ "$lock_code" = "1" ] || fail "concurrent mutating command must exit 1 (got $lock_code): $lock_out"
+contains "$lock_out" "another preview command is running" "lock contention message"
+printf '999999\n' >"$LOCK_PREVIEW/.lock/pid"
+stale_lock_out="$(PREVIEW_DIR="$LOCK_PREVIEW" "$HARNESS" stop 2>&1)" || fail "stale lock should be recovered: $stale_lock_out"
+contains "$stale_lock_out" "preview already stopped" "stale lock recovered stop"
+[ ! -d "$LOCK_PREVIEW/.lock" ] || fail "lock directory must be removed after command"
+
+# Port-conflict preflight fails before build/docker mutation.
+set +e
+port_out="$(PATH="$FAKE_PATH" FAKE_LSOF_BUSY=1 FAKE_DOCKER_MODE=unlabelled-container \
+  PREVIEW_DIR="$TMP/port-conflict" "$HARNESS" launch 2>&1)"
+port_code=$?
+set -e
+[ "$port_code" = "1" ] || fail "port conflict launch must exit 1 (got $port_code): $port_out"
+contains "$port_out" "loopback port" "port conflict message"
+contains "$port_out" "already in use" "port conflict refusal"
+
+# Untracked non-ignored source is refused fail-closed.
+UNTRACKED_FILE="$PROJECT_ROOT/casino/untracked-preview-test-$$.tmp"
+printf 'untracked test source\n' >"$UNTRACKED_FILE"
+set +e
+untracked_out="$("$HARNESS" manifest 2>&1)"
+untracked_code=$?
+set -e
+rm -f "$UNTRACKED_FILE"; UNTRACKED_FILE=""
+[ "$untracked_code" = "4" ] || fail "untracked source manifest must exit 4 (got $untracked_code): $untracked_out"
+contains "$untracked_out" "untracked working tree changes" "untracked source refusal"
+
+# PREVIEW_VERSION rejects dot/segment traversal values.
+for bad_version in "." ".." ".hidden" "a..b" "-bad" "a/b"; do
+  set +e
+  version_out="$(PREVIEW_VERSION="$bad_version" PREVIEW_DIR="$TMP/version-$RANDOM" "$HARNESS" manifest 2>&1)"
+  version_code=$?
+  set -e
+  [ "$version_code" = "2" ] || fail "invalid PREVIEW_VERSION '$bad_version' must exit 2 (got $version_code): $version_out"
+  contains "$version_out" "PREVIEW_VERSION must match" "invalid PREVIEW_VERSION refusal"
+done
+
+# Launch refuses a running older version with explicit stop/recover instruction.
+VERSION_PREVIEW="$TMP/version-launch-preview"
+( umask 077; mkdir -p "$VERSION_PREVIEW/run" "$VERSION_PREVIEW/state" )
+chmod 700 "$VERSION_PREVIEW" "$VERSION_PREVIEW/run" "$VERSION_PREVIEW/state"
+python3 -c 'import time; time.sleep(30)' backend.jar & dummy_backend=$!
+python3 -c 'import time; time.sleep(30)' vite/bin/vite.js preview & dummy_frontend=$!
+printf '%s\n' "$dummy_backend" >"$VERSION_PREVIEW/run/backend.pid"
+printf '%s\n' "$dummy_frontend" >"$VERSION_PREVIEW/run/frontend.pid"
+printf 'PREVIEW_VERSION=old-version\nSOURCE_SHA=old-sha\nMANIFEST_FILE=/tmp/old-manifest.json\n' >"$VERSION_PREVIEW/run/state.env"
+set +e
+old_version_out="$(PATH="$FAKE_PATH" FAKE_DOCKER_MODE=unlabelled-container \
+  PREVIEW_DIR="$VERSION_PREVIEW" "$HARNESS" launch 2>&1)"
+old_version_code=$?
+set -e
+kill "$dummy_backend" "$dummy_frontend" 2>/dev/null || true
+wait "$dummy_backend" "$dummy_frontend" 2>/dev/null || true
+[ "$old_version_code" = "1" ] || fail "older running version launch must exit 1 (got $old_version_code): $old_version_out"
+contains "$old_version_out" "preview already running version 'old-version'" "older running version message"
+contains "$old_version_out" "run '$HARNESS stop' then '$HARNESS launch' or '$HARNESS recover'" "older running version guidance"
+pass "preview allowlist, ownership/lock/port guards, untracked/version launch refusals"
 
 # 6. Immutable artefact manifest generation, digest verification, and tamper refusal.
 if [ "$RUN_BUILD" = "1" ]; then
@@ -309,6 +444,16 @@ if [ "$RUN_INTEGRATION" = "1" ]; then
   done
   second_launch="$("$HARNESS" launch 2>&1)" || fail "second launch failed: $second_launch"
   contains "$second_launch" "preview already running" "launch idempotency"
+  # Cross-instance recover (different PREVIEW_DIR) must refuse to touch this instance's resources.
+  OTHER_PREVIEW_DIR="$TMP/integration-other-instance"
+  set +e
+  other_instance_out="$(PREVIEW_DIR="$OTHER_PREVIEW_DIR" "$HARNESS" recover 2>&1)"
+  other_instance_code=$?
+  set -e
+  [ "$other_instance_code" = "1" ] || fail "cross-instance recover must exit 1 (got $other_instance_code): $other_instance_out"
+  contains "$other_instance_out" "not preview-managed for this preview instance" "cross-instance recover refusal"
+  contains "$other_instance_out" "refusing recovery" "cross-instance recover guidance"
+  "$HARNESS" status >/dev/null || fail "original preview must remain healthy after cross-instance refuse"
   "$HARNESS" stop >/dev/null || fail "stop failed"
   second_stop="$("$HARNESS" stop 2>&1)" || fail "second stop failed"
   contains "$second_stop" "preview already stopped" "stop idempotency"

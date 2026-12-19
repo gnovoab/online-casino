@@ -24,15 +24,16 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-// dev,preview proves preview profile overrides dev defaults (docs/metrics permitAll, CORS default,
-// springdoc, actuator exposure, datasource fallbacks) with the generated preview pepper supplied.
+// Preview-only profile proves security posture without any dev defaults; combining dev+preview in
+// either order is rejected fail-closed (see PreviewStartupValidatorTest).
 @SpringBootTest(
     properties = {
       "casino.preview.enabled=true",
-      "casino.security.identity-hash.pepper=test-preview-identity-pepper"
+      "casino.security.identity-hash.pepper=test-preview-identity-pepper",
+      "DB_URL=jdbc:postgresql://localhost:5432/casino"
     })
 @AutoConfigureMockMvc
-@ActiveProfiles({"dev", "preview"})
+@ActiveProfiles("preview")
 @Testcontainers
 @DisplayName("Preview Security Posture — Isolated From Dev Defaults (board #199, M1/M4)")
 class PreviewSecurityPostureIntegrationTest {

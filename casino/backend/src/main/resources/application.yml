@@ -62,8 +62,6 @@ casino:
   preview:
     enabled: ${CASINO_PREVIEW_ENABLED:false}
     local-only: false
-    build-version: ${PREVIEW_BUILD_VERSION:unknown}
-    dataset-version: ${PREVIEW_DATASET_VERSION:unseeded}
   security:
     cors:
       allowed-origins:

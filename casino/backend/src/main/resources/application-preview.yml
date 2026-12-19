@@ -1,9 +1,6 @@
-# Local-only controlled preview profile (board #199), activated alone by casino/scripts/preview.sh
-# with SPRING_PROFILES_ACTIVE=preview and CASINO_PREVIEW_ENABLED=true. Never use in deployed
+# Dedicated local-only preview profile (board #199), activated alone by preview.sh
+# (SPRING_PROFILES_ACTIVE=preview); startup validator rejects preview+dev. Never use in deployed
 # environments. No secrets here: the harness injects generated local DB password/identity pepper.
-# Every dev-only default that could weaken posture (datasource fallbacks, CORS dev default,
-# docs/metrics exposure, springdoc, internal services) is explicitly overridden here so preview
-# stays isolated even if dev is also activated.
 spring:
   datasource:
     url: ${DB_URL}
