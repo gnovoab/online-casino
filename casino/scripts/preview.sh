@@ -23,7 +23,7 @@ DB_CONTAINER="${PREVIEW_DB_CONTAINER:-casino-preview-postgres}"
 DB_VOLUME="${PREVIEW_DB_VOLUME:-casino-preview-pgdata}"
 DB_IMAGE="postgres:16-alpine"
 INSTANCE_ID="$(printf '%s' "$PREVIEW_DIR" | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print substr($1,1,16)}')"
-LOCK_DIR="$PREVIEW_DIR/.lock"
+LOCK_FILE="$PREVIEW_DIR/.lock"
 LOCK_ACQUIRED=0
 
 info() { printf '[preview] %s\n' "$*"; }
@@ -65,19 +65,33 @@ ensure_dirs() {
     [ "$mode" = "700" ] || die "preview directory $d has mode ${mode:-unknown}, expected 700; refusing to continue (chmod 700 it)" 5
   done
 }
-release_lock() { if [ "$LOCK_ACQUIRED" = "1" ]; then rm -rf "$LOCK_DIR"; LOCK_ACQUIRED=0; fi; }
+release_lock() { if [ "$LOCK_ACQUIRED" = "1" ]; then if [ "$(tr -d '[:space:]' < "$LOCK_FILE" 2>/dev/null || true)" = "$$:$(id -u)" ]; then rm -f "$LOCK_FILE"; fi; LOCK_ACQUIRED=0; fi; }
+lock_read_owner() {
+  local c owner uid
+  c="$(tr -d '[:space:]' < "$LOCK_FILE" 2>/dev/null || true)"
+  owner="${c%%:*}"; uid="${c##*:}"; LOCK_OWNER=""
+  case "$c" in *:*) is_uint "$owner" && is_uint "$uid" || return 1 ;; *) return 1 ;; esac
+  [ "$uid" = "$(id -u)" ] || return 2
+  LOCK_OWNER="$owner"
+}
 acquire_lock() {
   mkdir -p "$PREVIEW_DIR" || die "failed to create preview directory $PREVIEW_DIR" 5
-  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    local owner; owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-    if [ -n "$owner" ] && kill -0 -- "$owner" 2>/dev/null; then die "another preview command is running (pid $owner); retry after it finishes" 1; fi
-    rm -rf "$LOCK_DIR"
-    mkdir "$LOCK_DIR" 2>/dev/null || die "failed to acquire preview lock $LOCK_DIR" 1
-  fi
-  printf '%s\n' "$$" >"$LOCK_DIR/pid"
-  LOCK_ACQUIRED=1
-  trap release_lock EXIT
-  trap 'exit 130' INT TERM
+  local tmp="$PREVIEW_DIR/.lock.tmp.$$" guard="$LOCK_FILE.reclaim" rc attempt=0
+  printf '%s:%s\n' "$$" "$(id -u)" >"$tmp" || die "failed to write preview lock temp file" 1
+  chmod 600 "$tmp" || die "failed to set preview lock temp mode" 1
+  while [ "$attempt" -lt 3 ]; do
+    if ln "$tmp" "$LOCK_FILE" 2>/dev/null; then rm -f "$tmp"; LOCK_ACQUIRED=1; trap release_lock EXIT; trap 'exit 130' INT TERM; return 0; fi
+    rc=0; lock_read_owner || rc=$?
+    if [ "$rc" = "1" ]; then rm -f "$tmp"; die "preview lock $LOCK_FILE has unknown or unreadable owner; verify no preview command is running, then remove it manually" 1; fi
+    if [ "$rc" = "2" ]; then rm -f "$tmp"; die "preview lock $LOCK_FILE is owned by another user; refusing to continue" 1; fi
+    if kill -0 -- "$LOCK_OWNER" 2>/dev/null; then rm -f "$tmp"; die "another preview command is running (pid $LOCK_OWNER); retry after it finishes" 1; fi
+    if ! ln "$tmp" "$guard" 2>/dev/null; then rm -f "$tmp"; die "preview lock $LOCK_FILE is stale and another contender is reclaiming it; retry shortly (or verify no preview command is running and remove $LOCK_FILE and $guard)" 1; fi
+    if lock_read_owner && ! kill -0 -- "$LOCK_OWNER" 2>/dev/null; then rm -f "$LOCK_FILE"; fi
+    rm -f "$guard"
+    attempt=$((attempt + 1))
+  done
+  rm -f "$tmp"
+  die "could not acquire preview lock $LOCK_FILE after bounded retries; retry shortly" 1
 }
 run_locked() { acquire_lock; "$@"; }
 ensure_clean_source() {
@@ -258,12 +272,8 @@ start_postgres() {
   wait_postgres_healthy
 }
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
-ensure_ports_free() {
-  local port
-  for port in "$API_PORT" "$WEB_PORT" "$DB_PORT"; do
-    if port_busy "$port"; then die "loopback port $port is already in use; stop the existing listener or preview ('$0 stop') before launch" 1; fi
-  done
-}
+ensure_port_free() { if port_busy "$1"; then die "loopback port $1 is already in use; stop the existing listener or preview ('$0 stop') before launch" 1; fi; }
+ensure_ports_free() { local db_owned="${1:-0}" port; for port in "$API_PORT" "$WEB_PORT"; do ensure_port_free "$port"; done; if [ "$db_owned" != "1" ]; then ensure_port_free "$DB_PORT"; fi; }
 pid_owns_port() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | grep -Fxq -- "$2"; }
 wait_http_up() {
   local name="$1" url="$2" pidfile="$3" logfile="$4" port="$5" i=0 pid
@@ -327,13 +337,15 @@ launch_preview() {
     stop_process "frontend" "$RUN_DIR/frontend.pid" "vite/bin/vite.js preview" >/dev/null
     stop_process "backend" "$RUN_DIR/backend.pid" "backend.jar" >/dev/null
   fi
-  ensure_ports_free
+  local db_running=0
   if docker inspect -- "$DB_CONTAINER" >/dev/null 2>&1; then
     container_is_preview || die "container '$DB_CONTAINER' exists but is not preview-managed for this preview instance; refusing to touch it" 1
+    if [ "$(docker inspect --format '{{.State.Running}}' -- "$DB_CONTAINER" 2>/dev/null || true)" = "true" ]; then db_running=1; fi
   fi
   if docker volume inspect -- "$DB_VOLUME" >/dev/null 2>&1; then
     volume_is_preview || die "volume '$DB_VOLUME' exists but is not preview-managed for this preview instance; refusing to use it" 1
   fi
+  ensure_ports_free "$db_running"
   ensure_postgres_image; ensure_artifacts; start_postgres
   : >"$LOG_DIR/backend.log"; : >"$LOG_DIR/frontend.log"
   start_backend; start_frontend
@@ -372,7 +384,7 @@ stop_preview() {
         info "postgres: container $DB_CONTAINER already stopped"
       fi
     else
-      info "postgres: container $DB_CONTAINER is not preview-managed for this preview instance; leaving it untouched"
+      die "container $DB_CONTAINER is not preview-managed for this preview instance; refusing to stop it" 1
     fi
   fi
   rm -f "$RUN_DIR/state.env"
@@ -415,13 +427,14 @@ recover_preview() {
     volume_is_preview || die "volume $DB_VOLUME is not preview-managed for this preview instance; refusing recovery" 1
     volume_exists=1
   fi
+  if [ -f "$STATE_DIR/preview.env" ] && [ "$(file_mode "$STATE_DIR/preview.env")" != "600" ]; then die "preview secret file $STATE_DIR/preview.env must be mode 600; refusing recovery (chmod 600 it or delete it to rotate)" 5; fi
   stop_preview
   info "recovering preview to clean known-good state (preview-only container/volume only)"
   if [ -n "$container_id" ]; then
     container_is_preview || die "container $DB_CONTAINER ownership changed before removal; refusing recovery" 1
     current_id="$(docker inspect --format '{{.Id}}' -- "$DB_CONTAINER" 2>/dev/null || true)"
     [ "$current_id" = "$container_id" ] || die "container $DB_CONTAINER changed before removal; refusing recovery" 1
-    docker rm -f -- "$DB_CONTAINER" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL container; see $LOG_DIR/docker.log" 1
+    docker rm -f -- "$container_id" >>"$LOG_DIR/docker.log" 2>&1 || die "failed to remove preview PostgreSQL container; see $LOG_DIR/docker.log" 1
   fi
   if [ "$volume_exists" = 1 ]; then
     volume_is_preview || die "volume $DB_VOLUME ownership changed before removal; refusing recovery" 1

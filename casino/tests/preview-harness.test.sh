@@ -147,7 +147,7 @@ contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "CASINO_PREVIEW_ENABLED=true"
 contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "CASINO_PREVIEW_LOCAL_ONLY=true" "hook local-only flag"
 contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "SPRING_PROFILES_ACTIVE=preview" "hook preview profile"
 contains "$(cat "$TEST_PREVIEW_DIR/seed-env.txt")" "DB_URL=jdbc:postgresql://127.0.0.1:55432/casino" "hook local DB URL"
-[ ! -d "$TEST_PREVIEW_DIR/.lock" ] || fail "mutating command must release lock on exit"
+[ ! -e "$TEST_PREVIEW_DIR/.lock" ] || fail "mutating command must release lock on exit"
 reset_out="$(PREVIEW_SEED_HOOK="$FAKE_HOOK" "$HARNESS" reset 2>&1)"
 [ "$(cat "$TEST_PREVIEW_DIR/seed-mode.txt")" = "reset" ] || fail "seed hook receives mode reset"
 set +e
@@ -236,6 +236,8 @@ label_value() {
       if [ "$kind" = "container" ]; then
         case "$tpl" in *instance*) printf '%s' "$inst" ;; *) printf 'true' ;; esac
       else printf ''; fi ;;
+    owned-resources)
+      case "$tpl" in *instance*) printf '%s' "$inst" ;; *) printf 'true' ;; esac ;;
     *) printf '' ;;
   esac
 }
@@ -251,12 +253,12 @@ case "${1:-}" in
       esac
       exit 0
     fi
-    case "$mode" in unlabelled-container|cross-instance-container|owned-container-unlabelled-volume) exit 0 ;; *) exit 1 ;; esac
+    case "$mode" in unlabelled-container|cross-instance-container|owned-container-unlabelled-volume|owned-resources) exit 0 ;; *) exit 1 ;; esac
     ;;
   volume)
     if [ "${2:-}" = "inspect" ]; then
       if [ "${3:-}" = "--format" ]; then label_value "${4:-}" volume; exit 0; fi
-      case "$mode" in unlabelled-volume|owned-container-unlabelled-volume) exit 0 ;; *) exit 1 ;; esac
+      case "$mode" in unlabelled-volume|owned-container-unlabelled-volume|owned-resources) exit 0 ;; *) exit 1 ;; esac
     fi
     exit 1
     ;;
@@ -288,25 +290,99 @@ contains "$order_out" "volume $PREVIEW_DB_VOLUME is not preview-managed" "prefli
 contains "$order_out" "refusing recovery" "ordering refusal message"
 if grep -Eq '(^| )(stop|rm)( |$)' "$ORDER_LOG"; then fail "recover must not stop/remove before preflight checks complete: $(cat "$ORDER_LOG")"; fi
 
-# Exclusive lock: concurrent mutating command refused; stale lock recovered.
+# Recover preflights secret file mode before any stop/remove mutation.
+SECRET_ORDER_DIR="$TMP/recover-secret-mode-preview"
+( umask 077; mkdir -p "$SECRET_ORDER_DIR/state" )
+chmod 700 "$SECRET_ORDER_DIR" "$SECRET_ORDER_DIR/state"
+printf 'PREVIEW_DB_PASSWORD=local-test\nIDENTITY_HASH_PEPPER=local-test\n' >"$SECRET_ORDER_DIR/state/preview.env"
+chmod 644 "$SECRET_ORDER_DIR/state/preview.env"
+SECRET_ORDER_LOG="$TMP/recover-secret-order.log"
+set +e
+secret_order_out="$(PATH="$FAKE_PATH" FAKE_DOCKER_MODE=owned-resources \
+  FAKE_INSTANCE_ID="$(instance_id_for "$SECRET_ORDER_DIR")" FAKE_DOCKER_LOG="$SECRET_ORDER_LOG" \
+  PREVIEW_DIR="$SECRET_ORDER_DIR" "$HARNESS" recover 2>&1)"
+secret_order_code=$?
+set -e
+[ "$secret_order_code" = "5" ] || fail "recover loose secret mode must exit 5 (got $secret_order_code): $secret_order_out"
+contains "$secret_order_out" "must be mode 600; refusing recovery" "recover preflights secret mode"
+if grep -Eq '(^| )(stop|rm)( |$)' "$SECRET_ORDER_LOG"; then fail "recover must not stop/remove before secret-mode preflight: $(cat "$SECRET_ORDER_LOG")"; fi
+
+# Exclusive lock: live/unknown/other-user owners refuse; stale lock recovers; release is ownership-safe.
 LOCK_PREVIEW="$TMP/lock-preview"
-( umask 077; mkdir -p "$LOCK_PREVIEW/.lock" )
-chmod 700 "$LOCK_PREVIEW" "$LOCK_PREVIEW/.lock"
-printf '%s\n' "$$" >"$LOCK_PREVIEW/.lock/pid"
+( umask 077; mkdir -p "$LOCK_PREVIEW" )
+chmod 700 "$LOCK_PREVIEW"
+printf '%s:%s\n' "$$" "$(id -u)" >"$LOCK_PREVIEW/.lock"
+chmod 600 "$LOCK_PREVIEW/.lock"
 set +e
 lock_out="$(PREVIEW_DIR="$LOCK_PREVIEW" "$HARNESS" stop 2>&1)"
 lock_code=$?
 set -e
 [ "$lock_code" = "1" ] || fail "concurrent mutating command must exit 1 (got $lock_code): $lock_out"
 contains "$lock_out" "another preview command is running" "lock contention message"
-printf '999999\n' >"$LOCK_PREVIEW/.lock/pid"
+[ -f "$LOCK_PREVIEW/.lock" ] || fail "live lock must be preserved on contention"
+for content in "" "abc" "not-a-lock" "1:999999"; do
+  UNKNOWN_DIR="$TMP/lock-unknown-$RANDOM"
+  ( umask 077; mkdir -p "$UNKNOWN_DIR" )
+  chmod 700 "$UNKNOWN_DIR"
+  printf '%s' "$content" >"$UNKNOWN_DIR/.lock"
+  chmod 600 "$UNKNOWN_DIR/.lock"
+  set +e
+  unknown_out="$(PREVIEW_DIR="$UNKNOWN_DIR" "$HARNESS" stop 2>&1)"
+  unknown_code=$?
+  set -e
+  [ "$unknown_code" = "1" ] || fail "unknown/foreign lock '$content' must exit 1 (got $unknown_code): $unknown_out"
+  if [ "$content" = "1:999999" ]; then
+    contains "$unknown_out" "owned by another user" "foreign-owner lock refusal"
+  else
+    contains "$unknown_out" "unknown or unreadable owner" "owner-less lock refusal"
+  fi
+  [ -f "$UNKNOWN_DIR/.lock" ] || fail "unknown lock '$content' must not be auto-removed"
+  rm -rf "$UNKNOWN_DIR"
+done
+printf '999999:%s\n' "$(id -u)" >"$LOCK_PREVIEW/.lock"
 stale_lock_out="$(PREVIEW_DIR="$LOCK_PREVIEW" "$HARNESS" stop 2>&1)" || fail "stale lock should be recovered: $stale_lock_out"
 contains "$stale_lock_out" "preview already stopped" "stale lock recovered stop"
-[ ! -d "$LOCK_PREVIEW/.lock" ] || fail "lock directory must be removed after command"
+[ ! -e "$LOCK_PREVIEW/.lock" ] || fail "lock file must be removed after command"
+
+# Two contenders racing on a pre-created stale lock: exactly one proceeds, hook runs once.
+RACE_DIR="$TMP/lock-race-preview"
+( umask 077; mkdir -p "$RACE_DIR" )
+chmod 700 "$RACE_DIR"
+printf '999999:%s\n' "$(id -u)" >"$RACE_DIR/.lock"
+chmod 600 "$RACE_DIR/.lock"
+RACE_HOOK="$TMP/race-seed-hook.sh"
+cat >"$RACE_HOOK" <<'HOOK'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'ran\n' >> "$PREVIEW_DIR/race-hook.log"
+for _ in $(seq 1 30); do
+  [ ! -f "$PREVIEW_DIR/race-release" ] || exit 0
+  sleep 1
+done
+exit 1
+HOOK
+chmod +x "$RACE_HOOK"
+( PREVIEW_SEED_HOOK="$RACE_HOOK" PREVIEW_DIR="$RACE_DIR" "$HARNESS" seed >"$TMP/race1.out" 2>&1; echo $? >"$TMP/race1.code" ) &
+RACE_PID1=$!
+( PREVIEW_SEED_HOOK="$RACE_HOOK" PREVIEW_DIR="$RACE_DIR" "$HARNESS" seed >"$TMP/race2.out" 2>&1; echo $? >"$TMP/race2.code" ) &
+RACE_PID2=$!
+for _ in $(seq 1 20); do [ -f "$RACE_DIR/race-hook.log" ] && break; sleep 1; done
+[ -f "$RACE_DIR/race-hook.log" ] || fail "stale lock race winner did not enter hook"
+sleep 1
+touch "$RACE_DIR/race-release"
+wait "$RACE_PID1" "$RACE_PID2" || true
+race_code1="$(cat "$TMP/race1.code" 2>/dev/null || echo missing)"
+race_code2="$(cat "$TMP/race2.code" 2>/dev/null || echo missing)"
+if [ "$race_code1" = "0" ] && [ "$race_code2" = "0" ]; then fail "two contenders both acquired stale lock"; fi
+if [ "$race_code1" != "0" ] && [ "$race_code2" != "0" ]; then fail "neither stale-lock contender proceeded ($race_code1/$race_code2)"; fi
+[ "$(wc -l < "$RACE_DIR/race-hook.log" | tr -d ' ')" = "1" ] || fail "stale lock race ran hook more than once"
+if [ "$race_code1" = "0" ]; then race_loser_out="$(cat "$TMP/race2.out")"; else race_loser_out="$(cat "$TMP/race1.out")"; fi
+contains "$race_loser_out" "preview" "stale-lock race loser gets actionable lock refusal"
+[ ! -e "$RACE_DIR/.lock" ] || fail "lock file must be absent after race winner exits"
 
 # Port-conflict preflight fails before build/docker mutation.
 set +e
-port_out="$(PATH="$FAKE_PATH" FAKE_LSOF_BUSY=1 FAKE_DOCKER_MODE=unlabelled-container \
+port_out="$(PATH="$FAKE_PATH" FAKE_LSOF_BUSY=1 FAKE_DOCKER_MODE=no-resources \
   PREVIEW_DIR="$TMP/port-conflict" "$HARNESS" launch 2>&1)"
 port_code=$?
 set -e
@@ -444,6 +520,17 @@ if [ "$RUN_INTEGRATION" = "1" ]; then
   done
   second_launch="$("$HARNESS" launch 2>&1)" || fail "second launch failed: $second_launch"
   contains "$second_launch" "preview already running" "launch idempotency"
+  # Partial-stack relaunch: backend dies while preview Postgres/frontend remain; launch must reuse own DB.
+  backend_pid="$(tr -d '[:space:]' < "$PREVIEW_DIR/run/backend.pid")"
+  old_frontend_pid="$(tr -d '[:space:]' < "$PREVIEW_DIR/run/frontend.pid")"
+  kill -TERM "$backend_pid" 2>/dev/null || true
+  for _ in $(seq 1 20); do kill -0 "$backend_pid" 2>/dev/null || break; sleep 1; done
+  if kill -0 "$backend_pid" 2>/dev/null; then kill -KILL "$backend_pid" 2>/dev/null || true; fi
+  partial_launch_out="$("$HARNESS" launch 2>&1)" || fail "partial-stack relaunch failed: $partial_launch_out"
+  contains "$partial_launch_out" "preview ready" "partial-stack relaunch ready"
+  "$HARNESS" status >/dev/null || fail "status must be healthy after partial-stack relaunch"
+  new_frontend_pid="$(tr -d '[:space:]' < "$PREVIEW_DIR/run/frontend.pid")"
+  [ "$new_frontend_pid" != "$old_frontend_pid" ] || fail "partial-stack relaunch must restart surviving frontend"
   # Cross-instance recover (different PREVIEW_DIR) must refuse to touch this instance's resources.
   OTHER_PREVIEW_DIR="$TMP/integration-other-instance"
   set +e
