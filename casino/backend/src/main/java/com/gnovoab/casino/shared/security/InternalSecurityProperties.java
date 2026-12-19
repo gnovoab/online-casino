@@ -95,6 +95,12 @@ public record InternalSecurityProperties(
       throw new IllegalStateException(
           "casino.security.internal-services.clients must be non-empty when enabled=true and require-configured-clients=true");
     }
+    if (!enabled) {
+      // Disabled internal services deny every /v1/internal/** request (denyAll). Client key
+      // material is never used, so profiles that intentionally disable the internal API (for
+      // example the local-only preview profile) do not need service key configuration.
+      return;
+    }
 
     Map<String, String> gameIdOwners = new HashMap<>();
     if (clients == null) {

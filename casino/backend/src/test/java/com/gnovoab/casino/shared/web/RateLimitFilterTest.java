@@ -37,7 +37,7 @@ class RateLimitFilterTest {
 
   private static final Instant WINDOW_1 = Instant.parse("2026-12-11T12:00:00Z");
   private static final CorsProperties DEV_CORS =
-      new CorsProperties(List.of("http://localhost:5173"), true);
+      new CorsProperties(List.of("http://localhost:5173"), true, false);
 
   @Test
   @DisplayName(

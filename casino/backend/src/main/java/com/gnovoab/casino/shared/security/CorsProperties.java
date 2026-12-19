@@ -7,7 +7,8 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "casino.security.cors")
-public record CorsProperties(@Nullable List<String> allowedOrigins, boolean allowDevDefault) {
+public record CorsProperties(
+    @Nullable List<String> allowedOrigins, boolean allowDevDefault, boolean allowLoopbackHttp) {
 
   public static final String DEFAULT_ALLOWED_ORIGIN = "http://localhost:5173";
 
@@ -27,12 +28,13 @@ public record CorsProperties(@Nullable List<String> allowedOrigins, boolean allo
           "CASINO_ALLOWED_ORIGIN is required outside the dev profile (ADR-005)");
     }
     for (String origin : sanitized) {
-      validateOrigin(origin, allowDevDefault);
+      validateOrigin(origin, allowDevDefault, allowLoopbackHttp);
     }
     return sanitized;
   }
 
-  private static void validateOrigin(String origin, boolean allowHttp) {
+  private static void validateOrigin(
+      String origin, boolean allowDevDefault, boolean allowLoopbackHttp) {
     if ("*".equals(origin) || "null".equalsIgnoreCase(origin) || origin.contains("*")) {
       throw new IllegalStateException(
           "Wildcard or null allowed origin is forbidden by ADR-005: " + origin);
@@ -47,13 +49,16 @@ public record CorsProperties(@Nullable List<String> allowedOrigins, boolean allo
     if (scheme == null) {
       throw new IllegalStateException("Allowed origin must include a scheme: " + origin);
     }
-    String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
-    if (!"https".equals(normalizedScheme) && !(allowHttp && "http".equals(normalizedScheme))) {
-      throw new IllegalStateException(
-          "Allowed origin must use https outside the dev profile (ADR-005): " + origin);
-    }
     if (uri.getHost() == null || uri.getHost().isBlank()) {
       throw new IllegalStateException("Allowed origin must include a valid host: " + origin);
+    }
+    String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
+    boolean httpAllowed = allowDevDefault || (allowLoopbackHttp && isLoopbackHost(uri.getHost()));
+    if (!"https".equals(normalizedScheme) && !(httpAllowed && "http".equals(normalizedScheme))) {
+      throw new IllegalStateException(
+          "Allowed origin must use https outside the dev profile or explicit loopback http in local"
+              + " preview (ADR-005): "
+              + origin);
     }
     if (uri.getRawUserInfo() != null) {
       throw new IllegalStateException("Allowed origin must not contain userInfo: " + origin);
@@ -66,5 +71,13 @@ public record CorsProperties(@Nullable List<String> allowedOrigins, boolean allo
       throw new IllegalStateException(
           "Allowed origin must not contain query or fragment: " + origin);
     }
+  }
+
+  private static boolean isLoopbackHost(String host) {
+    String normalized = host.toLowerCase(Locale.ROOT);
+    return "127.0.0.1".equals(normalized)
+        || "localhost".equals(normalized)
+        || "::1".equals(normalized)
+        || "[::1]".equals(normalized);
   }
 }

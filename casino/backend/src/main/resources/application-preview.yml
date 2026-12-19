@@ -1,0 +1,49 @@
+# Local-only controlled preview profile (board #199), activated alone by casino/scripts/preview.sh
+# with SPRING_PROFILES_ACTIVE=preview and CASINO_PREVIEW_ENABLED=true. Never use in deployed
+# environments. No secrets here: the harness injects generated local DB password/identity pepper.
+# Every dev-only default that could weaken posture (datasource fallbacks, CORS dev default,
+# docs/metrics exposure, springdoc, internal services) is explicitly overridden here so preview
+# stays isolated even if dev is also activated.
+spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+server:
+  address: 127.0.0.1
+  port: ${SERVER_PORT:18080}
+casino:
+  preview:
+    local-only: true
+  security:
+    cors:
+      allow-dev-default: false
+      allow-loopback-http: true
+      allowed-origins:
+        - ${CASINO_ALLOWED_ORIGIN:http://127.0.0.1:14173}
+    jwt:
+      allow-ephemeral-keys: true
+    identity-hash:
+      allow-dev-default: false
+    internal-services:
+      enabled: false
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    root: INFO
+    com.gnovoab.casino: INFO
