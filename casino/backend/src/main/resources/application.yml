@@ -101,6 +101,8 @@ casino:
     register-per-minute: 5
     refresh-per-minute: 20
     logout-per-minute: 20
+    wallet-mutation-per-player-per-minute: 30
+    self-exclusion-per-player-per-minute: 5
     window-seconds: 60
 
   wallet:

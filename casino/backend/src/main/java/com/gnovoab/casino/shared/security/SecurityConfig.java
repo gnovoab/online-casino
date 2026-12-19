@@ -1,5 +1,6 @@
 package com.gnovoab.casino.shared.security;
 
+import com.gnovoab.casino.shared.web.RateLimitProperties;
 import com.gnovoab.casino.wallet.config.WalletProperties;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
@@ -211,12 +212,16 @@ public class SecurityConfig {
       PlayerAccessStatusPort playerAccessStatusPort,
       RefreshCookieSupport refreshCookieSupport,
       CorsProperties corsProperties,
-      CorsConfigurationSource corsConfigurationSource)
+      CorsConfigurationSource corsConfigurationSource,
+      RateLimitProperties rateLimitProperties,
+      Clock clock)
       throws Exception {
     boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
     CookieAuthCsrfFilter cookieAuthCsrfFilter = new CookieAuthCsrfFilter(corsProperties);
     JwtAuthenticationFilter jwtAuthenticationFilter =
         new JwtAuthenticationFilter(jwtService, playerAccessStatusPort, refreshCookieSupport);
+    PlayerRateLimitFilter playerRateLimitFilter =
+        new PlayerRateLimitFilter(rateLimitProperties, corsProperties, clock);
 
     return http.cors(cors -> cors.configurationSource(corsConfigurationSource))
         .csrf(AbstractHttpConfigurer::disable)
@@ -291,6 +296,7 @@ public class SecurityConfig {
         })
         .addFilterBefore(cookieAuthCsrfFilter, CorsFilter.class)
         .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+        .addFilterAfter(playerRateLimitFilter, JwtAuthenticationFilter.class)
         .build();
   }
 

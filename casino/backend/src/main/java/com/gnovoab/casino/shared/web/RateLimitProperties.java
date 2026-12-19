@@ -10,7 +10,9 @@ public record RateLimitProperties(
     int refreshPerMinute,
     int logoutPerMinute,
     int windowSeconds,
-    int loginPerAccountPerMinute) {
+    int loginPerAccountPerMinute,
+    int walletMutationPerPlayerPerMinute,
+    int selfExclusionPerPlayerPerMinute) {
 
   public RateLimitProperties {
     if (loginPerMinute <= 0) {
@@ -30,6 +32,12 @@ public record RateLimitProperties(
     }
     if (loginPerAccountPerMinute <= 0) {
       loginPerAccountPerMinute = 5;
+    }
+    if (walletMutationPerPlayerPerMinute <= 0) {
+      walletMutationPerPlayerPerMinute = 30;
+    }
+    if (selfExclusionPerPlayerPerMinute <= 0) {
+      selfExclusionPerPlayerPerMinute = 5;
     }
   }
 }
