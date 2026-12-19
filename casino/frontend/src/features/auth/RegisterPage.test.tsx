@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setStoredSession } from "../../auth/sessionStore";
@@ -148,6 +150,17 @@ describe("RegisterPage", () => {
     fillAndSubmit();
     expect(await screen.findByRole("alert")).toHaveTextContent("wait 45 seconds");
     expect(screen.getByRole("button", { name: "Create Account" })).toBeDisabled();
+  });
+
+  it("constrains fieldsets and native selects for 320px reflow (#89)", () => {
+    const appCss = readFileSync(join(process.cwd(), "src/styles/app.css"), "utf8");
+    // Fieldsets default to min-inline-size: min-content; without this reset the
+    // Account credentials fieldset keeps its intrinsic input width and overflows
+    // a 320px viewport. Native selects likewise need max-width: 100% to clamp
+    // long option labels inside narrow cards. jsdom has no layout engine, so
+    // these declarations are the regression guard for the CSS fix.
+    expect(appCss).toMatch(/fieldset\s*\{[^}]*min-inline-size:\s*0;/);
+    expect(appCss).toMatch(/\.field select[^{]*\{[^}]*max-width:\s*100%;/);
   });
 
   it("fails closed on GAMSTOP outage and on network errors", async () => {
