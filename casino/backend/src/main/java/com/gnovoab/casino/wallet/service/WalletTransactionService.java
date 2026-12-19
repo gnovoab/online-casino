@@ -62,7 +62,7 @@ import org.springframework.transaction.annotation.Transactional;
  * Transactional wallet write/read paths (ADR-002, ADR-006):
  *
  * <ul>
- *   <li>DEPOSIT: player-initiated, 24h idempotency replay
+ *   <li>DEPOSIT/WITHDRAWAL: player-initiated, 24h idempotency replay
  *   <li>WAGER/PAYOUT: game-service-initiated, two-tier idempotency (24h idempotency_records +
  *       permanent ledger dedup), tiered bounds, and bounded self-exclusion settlement window
  *   <li>LOOKUP: read-only reconciliation lookup with zero {@code FOR UPDATE} locks
@@ -160,6 +160,59 @@ public class WalletTransactionService {
             UUID.randomUUID(),
             wallet.getId(),
             TransactionType.DEPOSIT,
+            normalizedAmount,
+            wallet.getBalance(),
+            idempotencyKey,
+            now);
+    ledgerEntryRepository.save(entry);
+    WalletTransactionResponse response = WalletTransactionResponse.fromLedgerEntry(entry);
+    String responseBody = serializeResponse(response);
+    saveOrRenewIdempotency(
+        existing, wallet.getId(), idempotencyKey, requestHash, responseBody, now);
+    return response;
+  }
+
+  /**
+   * Simulated player withdrawal (WITHDRAWAL). Locks {@code players} then {@code wallets} in the
+   * global ADR-002 order, re-checks ACTIVE status under the player lock (AC-SE-8, AC-WAL-8),
+   * replays non-expired idempotency markers within 24h (BR-WAL-3), and debits only when the balance
+   * covers the amount (AC-WAL-3, AC-WAL-4).
+   */
+  @Transactional
+  public WalletTransactionResponse withdraw(
+      UUID playerId, String idempotencyKey, BigDecimal amount) {
+    Player player =
+        playerRepository
+            .findByIdForUpdate(playerId)
+            .orElseThrow(WalletTransactionService::unauthorized);
+    if (player.getStatus() != PlayerStatus.ACTIVE) {
+      throw selfExcluded();
+    }
+    Wallet wallet =
+        walletRepository
+            .findByPlayerIdForUpdate(playerId)
+            .orElseThrow(() -> invariantViolation(playerId));
+    Instant now = clock.instant();
+    BigDecimal normalizedAmount = amount.setScale(2, RoundingMode.UNNECESSARY);
+    String requestHash = requestHash(TransactionType.WITHDRAWAL, normalizedAmount);
+    IdempotencyRecord.Id recordId = new IdempotencyRecord.Id(wallet.getId(), idempotencyKey);
+    Optional<IdempotencyRecord> existing = idempotencyRecordRepository.findById(recordId);
+    if (existing.isPresent() && existing.get().getExpiresAt().isAfter(now)) {
+      if (!existing.get().getRequestHash().equals(requestHash)) {
+        throw idempotencyConflict();
+      }
+      return deserializeResponse(existing.get().getResponseBody());
+    }
+    if (wallet.getBalance().compareTo(normalizedAmount) < 0) {
+      throw insufficientFundsForWithdrawal();
+    }
+    wallet.applyDebit(normalizedAmount, now);
+    walletRepository.save(wallet);
+    LedgerEntry entry =
+        new LedgerEntry(
+            UUID.randomUUID(),
+            wallet.getId(),
+            TransactionType.WITHDRAWAL,
             normalizedAmount,
             wallet.getBalance(),
             idempotencyKey,
@@ -1159,6 +1212,14 @@ public class WalletTransactionService {
         "INSUFFICIENT_FUNDS",
         "Insufficient Funds",
         "Requested wager exceeds available play-money balance.");
+  }
+
+  private static CasinoException insufficientFundsForWithdrawal() {
+    return new CasinoException(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        "INSUFFICIENT_FUNDS",
+        "Insufficient Funds",
+        "Requested withdrawal exceeds available play-money balance.");
   }
 
   private static CasinoException wagerNotFound() {
