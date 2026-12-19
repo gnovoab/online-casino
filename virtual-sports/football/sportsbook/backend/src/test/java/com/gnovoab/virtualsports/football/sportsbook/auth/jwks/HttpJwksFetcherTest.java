@@ -2,6 +2,9 @@ package com.gnovoab.virtualsports.football.sportsbook.auth.jwks;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gnovoab.virtualsports.football.sportsbook.config.AuthProperties;
+import com.gnovoab.virtualsports.football.sportsbook.support.HttpStubServer;
+import com.gnovoab.virtualsports.football.sportsbook.support.HttpStubServer.StubResponse;
 import com.gnovoab.virtualsports.football.sportsbook.support.TestKeys;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -138,5 +141,44 @@ class HttpJwksFetcherTest {
   void oversizedJwksBodyReturnsEmptyInsteadOfBufferingUnbounded() {
     body.set("{\"keys\":[],\"padding\":\"" + "a".repeat(70000) + "\"}");
     assertThat(fetcher().fetch(null)).isEmpty();
+  }
+
+  @Test
+  void duplicateKeysDeepNestingAndOversizedStringsAreRejectedByStrictMapper() {
+    body.set("{\"keys\":[],\"keys\":[]}");
+    assertThat(fetcher().fetch(null)).isEmpty();
+    body.set("{\"keys\":[],\"padding\":\"" + "a".repeat(3000) + "\"}");
+    assertThat(fetcher().fetch(null)).isEmpty();
+    body.set("{\"keys\":[{\"junk\":" + "{\"a\":".repeat(12) + "1" + "}".repeat(12) + "}]}");
+    assertThat(fetcher().fetch(null)).isEmpty();
+  }
+
+  @Test
+  void productionClientDoesNotFollowRedirects() throws Exception {
+    try (HttpStubServer server = new HttpStubServer()) {
+      var pair = TestKeys.rsa();
+      server.respondWith(
+          "/.well-known/jwks.json",
+          request -> new StubResponse(302, Map.of("Location", "/redirected"), ""));
+      server.respondWith(
+          "/redirected",
+          request -> StubResponse.of(200, TestKeys.jwksJson(TestKeys.jwk(pair, "kid-1"))));
+      AuthProperties properties =
+          new AuthProperties(
+              URI.create(server.baseUrl() + "/.well-known/jwks.json"),
+              "https://casino.gnovoab.com",
+              "casino-api",
+              Duration.ofSeconds(1),
+              Duration.ofSeconds(1),
+              Duration.ofSeconds(300),
+              Duration.ofSeconds(30),
+              4096,
+              Duration.ZERO);
+      HttpJwksFetcher client = HttpJwksFetcher.create(properties);
+      assertThat(client.fetch(null)).isEmpty();
+      assertThat(server.requests())
+          .extracting(HttpStubServer.RecordedRequest::path)
+          .containsExactly("/.well-known/jwks.json");
+    }
   }
 }
