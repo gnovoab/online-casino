@@ -18,7 +18,6 @@ class UatStartupWiringTest {
                 .web(WebApplicationType.NONE)
                 .profiles("uat", "dev")
                 .run())
-        .rootCause()
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("uat profile rejected (fail closed)")
         .hasMessageContaining("dev profile");
@@ -33,7 +32,6 @@ class UatStartupWiringTest {
                 .profiles("uat")
                 .properties("DB_URL=jdbc:postgresql://localhost/casino")
                 .run())
-        .rootCause()
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("uat profile rejected (fail closed)")
         .hasMessageContaining("datasource.url");

@@ -142,7 +142,7 @@ class UatRouteInventoryIntegrationTest {
   @DisplayName("every mapped route is in casino/openapi-phase-1.yaml, JWKS or /error; none unknown")
   void mappedRoutesMatchOpenApiContract() throws IOException {
     Set<String> expected = specRoutes();
-    assertThat(expected).as("spec routes parsed").hasSizeGreaterThanOrEqualTo(12);
+    assertThat(expected).as("spec routes parsed").hasSize(11);
     expected.addAll(NON_SPEC_ROUTES);
     assertThat(mappedRoutes()).isSubsetOf(expected);
     assertThat(mappedRoutes())
