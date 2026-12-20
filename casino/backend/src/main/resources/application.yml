@@ -58,6 +58,10 @@ springdoc:
     enabled: false
 
 casino:
+  # Fail-closed preview flags (board #199): disabled unless the local preview harness opts in.
+  preview:
+    enabled: ${CASINO_PREVIEW_ENABLED:false}
+    local-only: false
   security:
     cors:
       allowed-origins:

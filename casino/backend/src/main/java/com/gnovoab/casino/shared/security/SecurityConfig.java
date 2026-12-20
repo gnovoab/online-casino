@@ -213,7 +213,9 @@ public class SecurityConfig {
       CorsProperties corsProperties,
       CorsConfigurationSource corsConfigurationSource)
       throws Exception {
-    boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
+    // Preview is isolated from dev-only permitAll posture even if both profiles are activated.
+    boolean isDev =
+        env.acceptsProfiles(Profiles.of("dev")) && !env.acceptsProfiles(Profiles.of("preview"));
     CookieAuthCsrfFilter cookieAuthCsrfFilter = new CookieAuthCsrfFilter(corsProperties);
     JwtAuthenticationFilter jwtAuthenticationFilter =
         new JwtAuthenticationFilter(jwtService, playerAccessStatusPort, refreshCookieSupport);

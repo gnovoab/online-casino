@@ -121,6 +121,26 @@ class InternalSecurityPropertiesTest {
   }
 
   @Test
+  @DisplayName("Disabled internal services skip unused client key validation (preview denyAll)")
+  void disabledConfigurationSkipsClientKeyValidation() {
+    assertThatCode(() ->
+            properties(
+                    false,
+                    true,
+                    300,
+                    30,
+                    Map.of(
+                        "slot-engine",
+                        client(
+                            Map.of("slot-engine-2026-01", ""),
+                            Set.of("classic-3reel"),
+                            null,
+                            null)))
+                .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
   @DisplayName("When enabled and require-configured-clients=true, clients must be non-empty")
   void clientsRequiredWhenEnabled() {
     assertThatThrownBy(() ->
