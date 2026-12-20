@@ -46,7 +46,7 @@ class PlayerRateLimitFilterTest {
 
   private static final Instant WINDOW_1 = Instant.parse("2026-12-11T12:00:00Z");
   private static final CorsProperties DEV_CORS =
-      new CorsProperties(List.of("http://localhost:5173"), true);
+      new CorsProperties(List.of("http://localhost:5173"), true, false);
   private static final UUID PLAYER_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
   private static final UUID OTHER_PLAYER_ID =
       UUID.fromString("22222222-2222-2222-2222-222222222222");
