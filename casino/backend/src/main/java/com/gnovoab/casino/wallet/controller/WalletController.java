@@ -83,6 +83,9 @@ public class WalletController {
         responseCode = "409",
         description = "Idempotency-Key reused with different payload"),
     @ApiResponse(
+        responseCode = "429",
+        description = "Rate limit exceeded (30 req/min per player; RATE_LIMIT_EXCEEDED)"),
+    @ApiResponse(
         responseCode = "503",
         description =
             "Retryable lock failure (lock timeout/deadlock): nothing was applied; retry with"
@@ -127,6 +130,9 @@ public class WalletController {
     @ApiResponse(
         responseCode = "422",
         description = "INSUFFICIENT_FUNDS: requested withdrawal exceeds available balance"),
+    @ApiResponse(
+        responseCode = "429",
+        description = "Rate limit exceeded (30 req/min per player; RATE_LIMIT_EXCEEDED)"),
     @ApiResponse(
         responseCode = "503",
         description =
