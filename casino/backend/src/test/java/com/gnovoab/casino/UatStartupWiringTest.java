@@ -13,12 +13,11 @@ class UatStartupWiringTest {
   @Test
   @DisplayName("uat + dev aborts SpringApplication.run through the spring.factories listener")
   void uatWithDevAbortsStartup() {
-    assertThatThrownBy(
-            () ->
-                new SpringApplicationBuilder(CasinoApplication.class)
-                    .web(WebApplicationType.NONE)
-                    .profiles("uat", "dev")
-                    .run())
+    assertThatThrownBy(() ->
+            new SpringApplicationBuilder(CasinoApplication.class)
+                .web(WebApplicationType.NONE)
+                .profiles("uat", "dev")
+                .run())
         .rootCause()
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("uat profile rejected (fail closed)")
@@ -28,13 +27,12 @@ class UatStartupWiringTest {
   @Test
   @DisplayName("uat with no environment variables supplied aborts startup")
   void uatWithoutEnvironmentAbortsStartup() {
-    assertThatThrownBy(
-            () ->
-                new SpringApplicationBuilder(CasinoApplication.class)
-                    .web(WebApplicationType.NONE)
-                    .profiles("uat")
-                    .properties("DB_URL=jdbc:postgresql://localhost/casino")
-                    .run())
+    assertThatThrownBy(() ->
+            new SpringApplicationBuilder(CasinoApplication.class)
+                .web(WebApplicationType.NONE)
+                .profiles("uat")
+                .properties("DB_URL=jdbc:postgresql://localhost/casino")
+                .run())
         .rootCause()
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("uat profile rejected (fail closed)")
