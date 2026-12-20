@@ -1,0 +1,41 @@
+# Hosted UAT profile (board #241, S1): thin overlay on the hardened base application.yml.
+# Activated alone via SPRING_PROFILES_ACTIVE=uat; UatStartupValidator rejects uat+dev/preview and
+# every unsafe combination before the application context starts. No secrets or hostnames here:
+# every environment-specific value is supplied via environment variables (see casino/README.md).
+server:
+  port: ${PORT:8080}
+spring:
+  datasource:
+    hikari:
+      # Free-tier Neon cold start: wait up to 90 s for the first connection, 30 s per checkout.
+      initialization-fail-timeout: 90000
+      connection-timeout: 30000
+      maximum-pool-size: 5
+      minimum-idle: 0
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+casino:
+  security:
+    cors:
+      allow-dev-default: false
+      allow-loopback-http: false
+    jwt:
+      # UAT-only issuer/audience; no default so a missing value fails closed at startup.
+      issuer: ${CASINO_UAT_JWT_ISSUER:}
+      audience: ${CASINO_UAT_JWT_AUDIENCE:}
+      allow-ephemeral-keys: false
+    identity-hash:
+      allow-dev-default: false
+    internal-services:
+      enabled: false
