@@ -62,6 +62,25 @@ Configuration lives in `src/main/resources/application.yml` and `application-dev
 
 Dependency versions are pinned in `gradle/libs.versions.toml`. Lockfiles (`gradle.lockfile`, `settings-gradle.lockfile`) live in the backend directory and must be regenerated with `./gradlew dependencies --write-locks` after dependency changes.
 
+## Hosted UAT profile (`uat`)
+
+Hosted UAT runs the backend with `SPRING_PROFILES_ACTIVE=uat` only (board #241). The overlay is `backend/src/main/resources/application-uat.yml`. `UatStartupValidator` aborts startup, before any bean is created, if any of these hold: `dev` or `preview` is also active; JWT keys are missing or ephemeral; the identity-hash pepper is the dev default or decodes to fewer than 32 bytes; CORS origins are empty, wildcard, loopback or not `https://`; the database URL host is loopback or the URL lacks `sslmode=verify-full`; the JWT issuer or audience is blank or a shared default; internal services are enabled. Messages name properties, never values.
+
+Environment variable contract (names only; set them in the host's secret store, never in the repository):
+
+| Variable | Purpose |
+| --- | --- |
+| `SPRING_PROFILES_ACTIVE` | Must be exactly `uat`. |
+| `DB_URL` | `jdbc:postgresql://<direct-neon-host>/<db>?sslmode=verify-full`; one non-loopback host. |
+| `DB_USER`, `DB_PASSWORD` | Database credentials. |
+| `JWT_PRIVATE_KEY_PEM`, `JWT_PUBLIC_KEY_PEM` | UAT-only RS256 key pair (PKCS8 private, X.509 public). |
+| `CASINO_UAT_JWT_ISSUER`, `CASINO_UAT_JWT_AUDIENCE` | UAT-only values; must differ from every other environment. |
+| `IDENTITY_HASH_PEPPER` | Base64 of at least 32 random bytes, for example `openssl rand -base64 48`. |
+| `CASINO_ALLOWED_ORIGIN` | The public `https://` UAT origin (exact, no path). |
+| `PORT` | Listen port (default 8080). |
+
+Pool bounds for the free-tier Neon cold start: `initialization-fail-timeout` 90 s, `connection-timeout` 30 s, maximum pool 5, minimum idle 0. The trusted-proxy regex stays at the base default; making it a property is left to S2. Seed and reset code never ships in the artifact (`UatSurfaceGuardTest`); the route inventory test (`UatRouteInventoryIntegrationTest`) fails on any route outside `openapi-phase-1.yaml`, JWKS and health.
+
 ## Frontend
 
 All commands run from `casino/frontend/`.
