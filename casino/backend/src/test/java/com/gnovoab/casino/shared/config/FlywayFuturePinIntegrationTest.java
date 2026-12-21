@@ -47,7 +47,8 @@ class FlywayFuturePinIntegrationTest {
   @Test
   @DisplayName("built configuration pins ignoreMigrationPatterns to *:future only")
   void pinIsPresentOnBuiltConfiguration() {
-    var patterns = FlywayConfig.flywayConfiguration(dataSource("public")).getIgnoreMigrationPatterns();
+    var patterns =
+        FlywayConfig.flywayConfiguration(dataSource("public")).getIgnoreMigrationPatterns();
 
     assertThat(patterns).hasSize(1);
     assertThat(patterns[0]).isEqualTo(ValidatePattern.fromPattern("*:future"));
