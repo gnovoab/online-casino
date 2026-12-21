@@ -446,12 +446,14 @@ class EngineConfigurationBindingTest {
           .withPropertyValues(
               "engine.snapshot.readers.virtual-football-sportsbook.enabled=true",
               "engine.snapshot.readers.virtual-football-sportsbook.public-keys={\"kid\":\"pem\"}",
-              "engine.snapshot.readers.passive.enabled=false")
+              "engine.snapshot.readers.passive.enabled=false",
+              "engine.snapshot.readers.default-enabled.public-keys={\"kid\":\"pem-2\"}")
           .run(context -> {
             assertThat(context).hasNotFailed();
             Map<String, SnapshotProperties.Reader> readers =
                 context.getBean(SnapshotProperties.class).readers();
-            assertThat(readers).containsOnlyKeys("virtual-football-sportsbook", "passive");
+            assertThat(readers)
+                .containsOnlyKeys("virtual-football-sportsbook", "passive", "default-enabled");
             SnapshotProperties.Reader active =
                 Objects.requireNonNull(readers.get("virtual-football-sportsbook"));
             assertThat(active.enabled()).isTrue();
@@ -459,6 +461,10 @@ class EngineConfigurationBindingTest {
             SnapshotProperties.Reader passive = Objects.requireNonNull(readers.get("passive"));
             assertThat(passive.enabled()).isFalse();
             assertThat(passive.publicKeys()).isEmpty();
+            SnapshotProperties.Reader defaultEnabled =
+                Objects.requireNonNull(readers.get("default-enabled"));
+            assertThat(defaultEnabled.enabled()).isTrue();
+            assertThat(defaultEnabled.publicKeys()).isEqualTo("{\"kid\":\"pem-2\"}");
           });
     }
   }

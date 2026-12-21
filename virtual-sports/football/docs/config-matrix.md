@@ -11,15 +11,17 @@ constructed by hand:
 - Engine: `engine/backend/src/test/java/com/gnovoab/virtualsports/football/engine/config/EngineConfigurationBindingTest.java`
 - Sportsbook: `sportsbook/backend/src/test/java/com/gnovoab/virtualsports/football/sportsbook/config/SportsbookConfigurationBindingTest.java`
 
-Test references use `Class > NestedGroup > methodName`. Every rejection test asserts that invalid
-bound properties **fail application context startup** (context refresh failure whose cause chain
+Within each module section, test references use `NestedGroup > methodName`; top-level test methods
+are referenced as `methodName` (Engine rows map to `EngineConfigurationBindingTest`, Sportsbook
+rows map to `SportsbookConfigurationBindingTest`). Every rejection test asserts that invalid bound
+properties **fail application context startup** (context refresh failure whose cause chain
 contains the invariant's rejection).
 
 ## Non-vacuous mutation proof
 
 Each invariant check below was removed in a temporary local production-code mutation in the slice
 worktree, the mapped binding/startup test was run, the failing test was recorded, and the mutation
-was reverted before committing (no mutation is committed). Summary: 23/23 Engine mutations and
+was reverted before committing (no mutation is committed). Summary: 24/24 Engine mutations and
 58/58 Sportsbook mutations were killed by the mapped tests; the exact failing-test evidence is
 recorded in the slice PR body (linked to board `#142`).
 
@@ -33,7 +35,7 @@ Binding setup: `EngineConfigurationBindingTest.EngineBindings` enables
 
 | Property | Default | Invariant / bounds | Test |
 | --- | --- | --- | --- |
-| `engine.league.code` | `virtual-league-s1` | Regex `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | `EngineConfigurationBindingTest > LeagueConfig > leagueCodeRejectsInvalidPattern` |
+| `engine.league.code` | `virtual-league-s1` | Regex `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | `LeagueConfig > leagueCodeRejectsInvalidPattern` |
 | `engine.league.name` | `Virtual Soccer League — Slice 1` | Non-blank, length ≤ 128 | `LeagueConfig > leagueNameRejectsBlankOrOverlong` |
 | `engine.league.season` | `2026` | Non-blank, length ≤ 64 | `LeagueConfig > leagueSeasonRejectsBlankOrOverlong` |
 | all above | defaults | Valid identifiers bind and preserve values | `LeagueConfig > validLeagueBinds`, `Defaults > defaultsBindDocumentedValues` |
@@ -74,7 +76,7 @@ Binding setup: `EngineConfigurationBindingTest.EngineBindings` enables
 | `engine.snapshot.max-token-ttl-seconds` | `60` | 1..300 | `SnapshotConfig > maxTokenTtlBounds` |
 | `engine.snapshot.rate-limit-per-minute` | `120` | `>= 1` | `SnapshotConfig > rateLimitMustBeAtLeastOne` |
 | `engine.snapshot.clock-skew-seconds` | `0` | 0..30 | `SnapshotConfig > clockSkewBounds` |
-| `engine.snapshot.readers.<id>.enabled` | `true` | Optional map entry; binds `enabled` default `true` | `SnapshotConfig > readersBindFromProperties` |
+| `engine.snapshot.readers.<id>.enabled` | `true` | Optional map entry; implicit `@DefaultValue("true")` verified when only `public-keys` is configured | `SnapshotConfig > readersBindFromProperties` |
 | `engine.snapshot.readers.<id>.public-keys` | `""` | Optional map entry; binds JSON string, default empty | `SnapshotConfig > readersBindFromProperties` |
 
 Fail-fast startup invariants (`SnapshotSecurityConfig` → `SnapshotReaderVerifier` →
@@ -97,7 +99,7 @@ Fail-fast startup invariants (`SnapshotSecurityConfig` → `SnapshotReaderVerifi
 
 | Condition | Invariant | Test |
 | --- | --- | --- |
-| Invalid bound property (e.g. `engine.scheduler.poll-interval-ms=0`) | Context refresh aborts with root `IllegalArgumentException` and invariant message | `EngineConfigurationBindingTest > invalidBindingAbortsContextRefresh` |
+| Invalid bound property (e.g. `engine.scheduler.poll-interval-ms=0`) | Context refresh aborts with root `IllegalArgumentException` and invariant message | `invalidBindingAbortsContextRefresh` |
 
 ## Sportsbook (`sportsbook/backend`)
 
@@ -229,3 +231,18 @@ tests.
   `ConfigBeansTest`, `SnapshotReaderKeyLoaderTest`) remain for null/defensive and bean-wiring edge
   coverage; these binding tests intentionally use real Spring binding/startup instead of hand-built
   property objects.
+- **Engine `SnapshotReaderKeyLoader` rejection conditions** (existing `SnapshotReaderKeyLoaderTest`
+  coverage, not duplicated by the binding tests):
+  - Valid multi-`kid` PEM public key map loads → `SnapshotReaderKeyLoaderTest > loadsValidKeyMap`.
+  - `engine.snapshot.enabled=false` skips reader key requirements → `disabledSnapshotSkipsValidation`.
+  - Enabled snapshot with no readers, blank reader id, empty/malformed `public-keys` JSON, non-object
+    or empty JSON, non-string value, private-key PEM, non-PEM value, invalid base64/DER, or invalid
+    key material → `rejectsInvalidConfiguration`.
+  - RSA key shorter than 2048 bits rejected → `rejectsWeakRsaKey`.
+  - Disabled reader with invalid key material still fails fast → `disabledReaderWithKeysStillValidated`.
+- **Sportsbook outbound HTTPS policy** (existing `OutboundHttpSecurityTest` coverage, not duplicated
+  by the binding tests):
+  - The `dev`-profile bypass of `OutboundHttpSecurity.requireHttps` (plain `http` allowed under
+    active `dev` profile) and the `football.security.allow-insecure-http=true` opt-in branch →
+    `OutboundHttpSecurityTest > requiresHttpsOutsideDevUnlessExplicitlyAllowed` (also referenced in
+    `ConfigBeansTest`); redirect-free request factory → `requestFactoryNeverFollowsRedirects`.
