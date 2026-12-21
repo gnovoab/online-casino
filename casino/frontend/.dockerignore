@@ -3,3 +3,9 @@ dist
 coverage
 .vite
 *.log
+.env*
+.git
+Dockerfile
+.dockerignore
+test-results
+playwright-report

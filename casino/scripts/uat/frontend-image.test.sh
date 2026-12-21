@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the casino frontend image (ai-task-board#269/#270).
 #   frontend-image.test.sh static            config assertions on the repo files (no docker)
-#   frontend-image.test.sh guard             05-casino-guard.sh logic in a temp dir (no docker)
+#   frontend-image.test.sh guard             05-casino-guard.sh and 25-casino-verify.sh logic in a temp dir (no docker)
 #   frontend-image.test.sh container IMAGE   container-level tests (needs docker, openssl, curl)
 # NOT wired into CI yet (that is step S1b, a separate PR); until it is, run it by hand.
 set -euo pipefail
@@ -10,6 +10,11 @@ FE="$(cd "$HERE/../../frontend" && pwd)"
 TPL="$FE/nginx/casino.conf.template"
 SNIP="$FE/nginx/security-headers.conf"
 GUARD="$FE/nginx/05-casino-guard.sh"
+VERIFY="$FE/nginx/25-casino-verify.sh"
+# Owner decision pending: the Origin rule is built for ALL methods. If the owner narrows it to
+# unsafe methods, flip these two values (foreign Origin on GET/HEAD/OPTIONS then reaches the stub).
+FOREIGN_SAFE_STATUS=403
+FOREIGN_SAFE_REACHED=no
 FILTER='^(BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$'
 PASS=0
 FAILS=0
@@ -50,11 +55,21 @@ test_static() {
   check "Dockerfile: non-root user and port 8080" bash -c "grep -q '^USER 101' '$FE/Dockerfile' && grep -q '^EXPOSE 8080' '$FE/Dockerfile'"
   check "Dockerfile: OCI revision and source labels" bash -c "grep -q 'org.opencontainers.image.revision' '$FE/Dockerfile' && grep -q 'org.opencontainers.image.source' '$FE/Dockerfile'"
   check "guard has set -eu" has '^set -eu$' "$GUARD"
+  check "verify has set -eu" has '^set -eu$' "$VERIFY"
+  check "Dockerfile: verify COPY --chmod=0555 under 25-" has 'COPY --chmod=0555 nginx/25-casino-verify.sh /docker-entrypoint.d/25-casino-verify.sh' "$FE/Dockerfile"
+  refute "assets Cache-Control has no always (a 404 is never cached)" has 'immutable" always' "$TPL"
+  refute "access log never uses \$request_uri" has 'request_uri' "$FE/nginx/nginx.conf"
+  check "Dockerfile: dist copied with dotfiles" has 'cp -a dist/\. /out/web/' "$FE/Dockerfile"
+  local i
+  for i in '\.env\*' '\.git' 'Dockerfile' 'test-results' 'playwright-report'; do check ".dockerignore has $i" has "^$i\$" "$FE/.dockerignore"; done
+  refute ".dockerignore must not exclude nginx (COPY needs it)" has '^nginx' "$FE/.dockerignore"
+  for i in 'proxy_connect_timeout 5s;' 'proxy_read_timeout 120s;' 'proxy_next_upstream_tries 2;' 'proxy_next_upstream_timeout 130s;'; do check "template has: $i" has "$i" "$TPL"; done
+  for i in 'client_header_timeout 10s;' 'client_body_timeout 10s;' 'send_timeout 30s;'; do check "nginx.conf has: $i" has "$i" "$FE/nginx/nginx.conf"; done
 }
 
 guard_run() { # env assignments as args; returns the guard exit code
   local t="$1"; shift
-  env -i PATH="$PATH" CASINO_INDEX_SRC="$t/index.html" CASINO_RUNTIME_DIR="$t/web" NGINX_ENVSUBST_OUTPUT_DIR="$t/conf" CASINO_NGINX_TMP="$t/tmp" \
+  env -i PATH="$PATH" CASINO_GUARD_TEST=1 NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 CASINO_INDEX_SRC="$t/index.html" CASINO_RUNTIME_DIR="$t/web" NGINX_ENVSUBST_OUTPUT_DIR="$t/conf" CASINO_NGINX_TMP="$t/tmp" \
     NGINX_ENVSUBST_FILTER="$FILTER" BACKEND_HOST=api-uat.onrender.com CASINO_ALLOWED_ORIGIN=https://web-uat.onrender.com "$@" sh "$GUARD" >"$t/out" 2>&1
 }
 
@@ -66,7 +81,10 @@ test_guard() {
   check "guard: empty copy identical" cmp "$t/index.html" "$t/web/index.html"
   check "guard: uat passes" guard_run "$t" CASINO_ENVIRONMENT=uat
   check "guard: uat copy has marker once" test "$(grep -oF 'content="uat" />' "$t/web/index.html" | wc -l | tr -d ' ')" = 1
-  check "guard: uat copy differs only in the marker line" test "$(diff "$t/index.html" "$t/web/index.html" | grep -c '^>')" = 1
+  check "guard: uat copy differs only in the marker line" bash -c "sed 's|content=\"uat\" />|content=\"\" />|' '$t/web/index.html' | cmp -s - '$t/index.html'"
+  check "guard: no scratch files left behind" bash -c "! ls '$t/web' | grep -qE 'tmp|verify'"
+  chmod 0444 "$t/web/index.html"; : > "$t/web/index.html.tmp"; chmod 0444 "$t/web/index.html.tmp"
+  check "guard: a stale read-only index.html.tmp does not break a restart" guard_run "$t" CASINO_ENVIRONMENT=uat
   check "guard: logs only the marker value" bash -c "grep -q 'marker=uat' '$t/out' && ! grep -q 'onrender' '$t/out'"
   local v
   for v in "" evil.com -a.onrender.com a-.onrender.com a.onrender.com.evil.com A.onrender.com 'a.onrender.com;x' $'a.onrender.com\nb.onrender.com' a.b.onrender.com ' a.onrender.com'; do
@@ -74,16 +92,37 @@ test_guard() {
   done
   check "guard: accepts single-char label" guard_run "$t" BACKEND_HOST=a.onrender.com
   for v in prod UAT " uat" "uat " $'uat\nuat'; do refute "guard: rejects CASINO_ENVIRONMENT=$(printf %q "$v")" guard_run "$t" "CASINO_ENVIRONMENT=$v"; done
-  for v in "" http://x.onrender.com https://x.onrender.com/path 'https://x";y' https://x.onrender.com/; do
+  for v in "" http://x.onrender.com https://x.onrender.com/path 'https://x";y' https://x.onrender.com/ https://x.onrender.com:443 https://x.onrender.com:8443 'https://x.onrender.com:'; do
     refute "guard: rejects CASINO_ALLOWED_ORIGIN=$(printf %q "$v")" guard_run "$t" "CASINO_ALLOWED_ORIGIN=$v"
   done
   refute "guard: rejects a changed NGINX_ENVSUBST_FILTER" guard_run "$t" 'NGINX_ENVSUBST_FILTER=^.*$'
+  for v in 0 "" 10.0.0.1; do refute "guard: rejects NGINX_ENTRYPOINT_LOCAL_RESOLVERS=$v" guard_run "$t" "NGINX_ENTRYPOINT_LOCAL_RESOLVERS=$v"; done
+  # Without the test flag the production defaults are enforced: no path overrides at all.
+  refute "guard: path override without the test flag fails" env -i PATH="$PATH" NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 CASINO_INDEX_SRC="$t/index.html" NGINX_ENVSUBST_OUTPUT_DIR=/tmp/casino-nginx NGINX_ENVSUBST_FILTER="$FILTER" BACKEND_HOST=a.onrender.com CASINO_ALLOWED_ORIGIN=https://w.onrender.com sh "$GUARD"
+  refute "guard: changed conf dir without the test flag fails" env -i PATH="$PATH" NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 NGINX_ENVSUBST_OUTPUT_DIR="$t/c" NGINX_ENVSUBST_FILTER="$FILTER" BACKEND_HOST=a.onrender.com CASINO_ALLOWED_ORIGIN=https://w.onrender.com sh "$GUARD"
   printf '<html>\n</html>\n' > "$t/index.html"
   refute "guard: marker count 0 fails" guard_run "$t"
   printf '%s\n%s\n' "$m" "$m" > "$t/index.html"
   refute "guard: marker count 2 fails" guard_run "$t"
   printf '%s\n<meta name="casino-environment" content="x" />\n' "$m" > "$t/index.html"
   refute "guard: a second marker element fails" guard_run "$t"
+}
+
+test_verify() {
+  local t f v
+  t="$(mktemp -d "${TMPDIR:-/tmp}/casino-t.XXXXXX")"; trap 'rm -rf "$t"' RETURN; f="$t/casino.conf"
+  vrun() { env -i PATH="$PATH" CASINO_GUARD_TEST=1 CASINO_RENDERED_CONF="$f" sh "$VERIFY"; }
+  local tail='  set $backend_host "api-uat.onrender.com";'
+  printf '  resolver 127.0.0.11  valid=30s ipv6=off;\n%s\n' "$tail" > "$f"; check "verify: Docker resolver line accepted" vrun
+  printf '  resolver 10.0.0.2 [fd00::2] valid=30s ipv6=off;\n%s\n' "$tail" > "$f"; check "verify: IPv4 and IPv6 resolvers accepted" vrun
+  for v in 'resolver ${NGINX_LOCAL_RESOLVERS} valid=30s ipv6=off;' 'resolver  valid=30s ipv6=off;' 'resolver 1.1.1.1; evil valid=30s ipv6=off;' \
+    'resolver evil.example valid=30s ipv6=off;' 'resolver 1.1.1.1 valid=30s ipv6=off; resolver 2.2.2.2 valid=30s ipv6=off;'; do
+    printf '  %s\n%s\n' "$v" "$tail" > "$f"; refute "verify: rejects $v" vrun
+  done
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n  set $backend_host "${BACKEND_HOST}";\n' > "$f"; refute "verify: rejects a leftover \${}" vrun
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n  set $backend_host "evil.example";\n' > "$f"; refute "verify: rejects a non-onrender backend line" vrun
+  : > "$f"; refute "verify: rejects an empty config" vrun
+  rm -f "$f"; refute "verify: rejects a missing config" vrun
 }
 
 # ---- container tests -------------------------------------------------------------------------
@@ -99,7 +138,14 @@ fe_start() { # name, then env/docker args; sets PORT; waits for /healthz
   for i in $(seq 1 40); do curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && return 0; sleep 0.5; done
   docker logs "$name" >&2 || true; return 1
 }
-req() { curl -sS -i --max-time 20 "$@"; } # prints headers and body
+req() { curl -sS -i --max-time 20 "$@" || true; } # prints headers and body (curl errors are visible on stderr)
+tmo() { if command -v timeout >/dev/null 2>&1; then timeout 90 "$@"; else "$@"; fi; } # a wrongly accepted config must fail, not hang
+status_of() { head -1 <<<"$1" | cut -d' ' -f2; }
+expect() { # label, response, want status, want stub reached (yes or no)
+  local got seen=no; got="$(status_of "$2")"
+  grep -qi '^X-Stub-Seen:' <<<"$2" && seen=yes
+  if [ "$got" = "$3" ] && [ "$seen" = "$4" ]; then ok "$1 (status $3, stub reached: $4)"; else bad "$1: status $got stub reached $seen, wanted $3 and $4"; fi
+}
 hdr_count() { printf '%s' "$1" | tr -d '\r' | grep -ciE "^$2:" || true; }
 hdr_val() { printf '%s' "$1" | tr -d '\r' | grep -iE "^$2:" | head -1 | cut -d' ' -f2-; }
 
@@ -115,7 +161,7 @@ assert_headers() { # label, response
 test_container() {
   IMG="$1"; WORK="$(mktemp -d "${TMPDIR:-/tmp}/casino-t.XXXXXX")"; NET="casino-t-$$"; trap cleanup EXIT
   docker network create "$NET" >/dev/null
-  local me="https://web-uat.onrender.com" host="stub-uat.onrender.com" r
+  local me="https://web-uat.onrender.com" host="stub-uat.onrender.com" host2="stub-other.onrender.com" r
   # --- image facts
   check "image: non-root user 101" test "$(docker image inspect -f '{{.Config.User}}' "$IMG")" = 101
   check "image: exposes only 8080" test "$(docker image inspect -f '{{json .Config.ExposedPorts}}' "$IMG")" = '{"8080/tcp":{}}'
@@ -123,16 +169,17 @@ test_container() {
   check "image: CA bundle exists and is non-empty" docker run --rm --entrypoint sh "$IMG" -c 'test -s /etc/ssl/certs/ca-certificates.crt'
   check "image: no sourcemaps" docker run --rm --entrypoint sh "$IMG" -c 'test -z "$(find /usr/share/nginx/html -name "*.map")"'
   check "image: web root has no index.html" docker run --rm --entrypoint sh "$IMG" -c '! test -e /usr/share/nginx/html/index.html'
-  check "image: guard is executable and root-owned" docker run --rm --entrypoint sh "$IMG" -c 'test -x /docker-entrypoint.d/05-casino-guard.sh && test "$(stat -c %u /docker-entrypoint.d/05-casino-guard.sh)" = 0'
+  check "image: guard and verify are executable and root-owned" docker run --rm --entrypoint sh "$IMG" -c 'for f in 05-casino-guard 25-casino-verify; do test -x /docker-entrypoint.d/$f.sh && test "$(stat -c %u /docker-entrypoint.d/$f.sh)" = 0 || exit 1; done'
   check "image: no key material or tokens" docker run --rm --entrypoint sh "$IMG" -c '! grep -rIlE "BEGIN [A-Z ]*PRIVATE KEY|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}" /usr/share/nginx/html /etc/nginx /opt/casino /docker-entrypoint.d'
   check "image: build-info is git sha and run id only" bash -c "docker run --rm --entrypoint cat '$IMG' /usr/share/nginx/html/build-info.json | grep -qE '^\{\"gitSha\":\"[A-Za-z0-9._-]+\",\"releaseRunId\":\"[A-Za-z0-9._-]+\"\}\$'"
-  # --- fail closed: bad config exits non-zero and nginx never listens (N1)
-  local n=0 spec
+  # --- fail closed: bad config exits non-zero (never a timeout) and the entrypoint never reports ready (N1)
+  local n=0 spec words
   while IFS= read -r spec; do
     n=$((n + 1))
     local out rc=0
-    out="$(docker run --rm --name "casino-bad-$$-$n" --label "casino-test=$$" "${RUNFLAGS[@]}" -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me $spec "$IMG" 2>&1)" || rc=$?
-    if [ "$rc" != 0 ] && grep -q 'casino-guard: ERROR' <<<"$out" && ! grep -q 'start worker process' <<<"$out"; then ok "fail-closed: $spec"; else bad "fail-closed: $spec (rc=$rc)"; fi
+    read -r -a words <<<"$spec"
+    out="$(tmo docker run --rm --name "casino-bad-$$-$n" --label "casino-test=$$" "${RUNFLAGS[@]}" -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me "${words[@]}" "$IMG" 2>&1)" || rc=$?
+    if [ "$rc" != 0 ] && [ "$rc" != 124 ] && grep -q 'casino-guard: ERROR' <<<"$out" && ! grep -q 'ready for start up' <<<"$out"; then ok "fail-closed: $spec"; else bad "fail-closed: $spec (rc=$rc)"; fi
   done <<'SPECS'
 -e BACKEND_HOST=evil.com
 -e BACKEND_HOST=-a.onrender.com
@@ -142,8 +189,15 @@ test_container() {
 -e CASINO_ENVIRONMENT=prod
 -e CASINO_ENVIRONMENT=UAT
 -e CASINO_ALLOWED_ORIGIN=http://x.onrender.com
+-e CASINO_ALLOWED_ORIGIN=https://x.onrender.com:443
 -e NGINX_ENVSUBST_FILTER=^.*$
+-e NGINX_ENTRYPOINT_LOCAL_RESOLVERS=0
+-e NGINX_ENVSUBST_OUTPUT_DIR=/tmp/other
+-e CASINO_INDEX_SRC=/etc/passwd
 SPECS
+  local rc=0 out
+  out="$(tmo docker run --rm --name "casino-ovr-$$" --label "casino-test=$$" "${RUNFLAGS[@]}" -e BACKEND_HOST=evil.com -e CASINO_ALLOWED_ORIGIN=$me "$IMG" nginx -g 'daemon off;' 2>&1)" || rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 124 ] && grep -q 'casino-guard: ERROR' <<<"$out"; then ok "command override (nginx -g) still runs the guard and exits non-zero"; else bad "command override (rc=$rc)"; fi
   # --- stub backend: the pinned nginx itself, TLS cert for the allowlisted-looking host
   STUBBASE="$(sed -n 's/^FROM \(nginx[^ ]*\).*/\1/p' "$FE/Dockerfile" | head -1)"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=casino-test-ca" -keyout "$WORK/ca.key" -out "$WORK/ca.pem" >/dev/null 2>&1
@@ -156,16 +210,25 @@ server {
   ssl_certificate /certs/s.crt;
   ssl_certificate_key /certs/s.key;
   location / {
-    add_header X-Stub-Seen "xff=[$http_x_forwarded_for] xri=[$http_x_real_ip] host=[$host] origin=[$http_origin]" always;
+    add_header X-Stub-Seen "xff=[$http_x_forwarded_for] xri=[$http_x_real_ip] host=[$host] origin=[$http_origin] cookie=[$http_cookie] client=[$http_x_casino_client] method=[$request_method]" always;
     add_header Cache-Control "no-store" always;
-    add_header Content-Security-Policy "stub" always;
     add_header Server "stub" always;
+    add_header Set-Cookie "rt=abc; Path=/; HttpOnly; Secure; SameSite=Strict" always;
+    add_header Content-Security-Policy "stub-hdr-csp" always;
+    add_header Strict-Transport-Security "stub-hdr-hsts" always;
+    add_header X-Content-Type-Options "stub-hdr-xcto" always;
+    add_header Referrer-Policy "stub-hdr-referrer" always;
+    add_header Cross-Origin-Opener-Policy "stub-hdr-coop" always;
+    add_header Permissions-Policy "stub-hdr-permissions" always;
+    add_header X-Robots-Tag "stub-hdr-robots" always;
     return 200 "stub\n";
   }
 }
 CONF
   chmod 0644 "$WORK"/*; chmod 0755 "$WORK"
   docker run -d --name "casino-stub-$$" --label "casino-test=$$" --network "$NET" --network-alias "$host" \
+    -v "$WORK/stub.conf:/etc/nginx/conf.d/default.conf:ro" -v "$WORK:/certs:ro" "$STUBBASE" >/dev/null
+  docker run -d --name "casino-stub2-$$" --label "casino-test=$$" --network "$NET" --network-alias "$host2" \
     -v "$WORK/stub.conf:/etc/nginx/conf.d/default.conf:ro" -v "$WORK:/certs:ro" "$STUBBASE" >/dev/null
   sleep 2
   local ca=(-v "$WORK/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro")
@@ -177,10 +240,13 @@ CONF
     assert_headers "GET $p" "$r"
     hdr_val "$r" Cache-Control | grep -q '^no-cache$' && ok "GET $p: no-cache" || bad "GET $p cache-control"
   done
-  check "marker on: runtime copy differs only in the marker line" test "$(docker exec casino-on-$$ sh -c 'diff /opt/casino/index.html /tmp/casino-web/index.html | grep -c "^>"')" = 1
+  check "marker on: runtime copy differs only in the marker line (reverse rewrite, byte compare)" docker exec casino-on-$$ sh -c 'sed "s|content=\"uat\" />|content=\"\" />|" /tmp/casino-web/index.html | cmp -s - /opt/casino/index.html'
+  check "entrypoint reports ready only after guard and verify (log marker is real)" bash -c "docker logs casino-on-$$ 2>&1 | grep -q 'ready for start up'"
+  check "runtime uid: PID 1 and exec user are 101" bash -c "test \"\$(docker exec casino-on-$$ id -u)\" = 101 && test \"\$(docker exec casino-on-$$ stat -c %u /proc/1)\" = 101"
   check "no inline script in the served index.html" bash -c "! curl -fsS http://127.0.0.1:$PORT/ | grep -E '<script[^>]*>' | grep -vqE '<script [^>]*src='"
   r="$(req "http://127.0.0.1:$PORT/assets/nope.js")"
   grep -q ' 404 ' <<<"$(head -1 <<<"$r")" && ok "404 status" || bad "404 status"; assert_headers "404" "$r"
+  grep -qi '^Cache-Control:.*immutable' <<<"$r" && bad "/assets/ 404 carries an immutable Cache-Control" || ok "/assets/ 404 is not cached as immutable"
   local asset; asset="$(curl -fsS "http://127.0.0.1:$PORT/" | grep -oE '/assets/[^"]+\.js' | head -1)"
   r="$(req "http://127.0.0.1:$PORT$asset")"
   hdr_val "$r" Cache-Control | grep -q 'immutable' && ok "assets: immutable" || bad "assets cache-control"; assert_headers "asset" "$r"
@@ -190,11 +256,43 @@ CONF
   assert_headers "proxy /v1/" "$r"
   grep -q "xff=\[\] xri=\[\] host=\[$host\] origin=\[$me\]" <<<"$r" && ok "proxy: forged XFF and X-Real-IP dropped, Host is the backend host, exact Origin forwarded" || bad "proxy forwarding: $(hdr_val "$r" X-Stub-Seen)"
   hdr_val "$r" Cache-Control | grep -q '^no-store$' && ok "proxy: backend Cache-Control passes through" || bad "proxy cache-control stripped"
-  r="$(req "http://127.0.0.1:$PORT/v1/ping" -H 'Origin: https://evil.example')"
-  head -1 <<<"$r" | grep -q ' 403 ' && ! grep -q 'X-Stub-Seen' <<<"$r" && ok "foreign Origin refused at the edge" || bad "foreign Origin"
-  r="$(req "http://127.0.0.1:$PORT/healthz")"
-  grep -q 'X-Stub-Seen' <<<"$r" && bad "healthz reached the backend" || ok "healthz is local and never proxied"; assert_headers "healthz" "$r"
-  check "oversized /v1/ body is refused" bash -c "head -c 20000 /dev/zero | curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @- http://127.0.0.1:$PORT/v1/x | grep -q 413"
+  grep -qi 'stub-hdr' <<<"$(grep -vi '^X-Stub-Seen:' <<<"$r")" && bad "a backend security header reached the client" || ok "proxy: none of the seven backend security headers reaches the client"
+  grep -qi '^Set-Cookie: rt=abc; Path=/; HttpOnly; Secure; SameSite=Strict' <<<"$r" && ok "proxy: Set-Cookie returns unchanged" || bad "proxy Set-Cookie changed"
+  # --- Origin edge rule (built for ALL methods; the owner decision on safe methods is pending)
+  local u="http://127.0.0.1:$PORT" m o
+  expect "no Origin GET /v1/x" "$(req "$u/v1/x")" 200 yes
+  expect "no Origin POST /v1/x" "$(req -X POST -d '{}' "$u/v1/x")" 200 yes
+  expect "matching Origin GET /v1/x" "$(req -H "Origin: $me" "$u/v1/x")" 200 yes
+  expect "matching Origin POST /v1/x" "$(req -X POST -d '{}' -H "Origin: $me" "$u/v1/x")" 200 yes
+  r="$(req -X POST -d '{}' -H "Origin: $me" -H 'X-Casino-Client: web' -H 'Cookie: rt=abc123' "$u/v1/auth/refresh")"
+  expect "refresh flow reaches the stub" "$r" 200 yes
+  grep -q "origin=\[$me\] cookie=\[rt=abc123\] client=\[web\] method=\[POST\]" <<<"$r" && ok "refresh: Origin, Cookie and X-Casino-Client forwarded unchanged" || bad "refresh forwarding: $(hdr_val "$r" X-Stub-Seen)"
+  grep -qi '^Set-Cookie: rt=abc; ' <<<"$r" && ok "refresh: Set-Cookie returns to the client" || bad "refresh Set-Cookie"
+  for m in POST PUT PATCH DELETE; do
+    r="$(req -X "$m" -d '{}' -H 'Origin: https://evil.example' "$u/v1/x")"
+    expect "foreign Origin $m /v1/x" "$r" 403 no; assert_headers "403 $m" "$r"
+  done
+  for m in GET HEAD OPTIONS; do
+    if [ "$m" = HEAD ]; then r="$(req -I -H 'Origin: https://evil.example' "$u/v1/x")"; else r="$(req -X "$m" -H 'Origin: https://evil.example' "$u/v1/x")"; fi
+    expect "foreign Origin $m /v1/x (owner decision pending)" "$r" "$FOREIGN_SAFE_STATUS" "$FOREIGN_SAFE_REACHED"
+  done
+  for o in null "http://web-uat.onrender.com" "$me/" "$me.evil.example" "https://other.onrender.com" "HTTPS://WEB-UAT.ONRENDER.COM" "$me:443"; do
+    expect "near-miss Origin '$o' (exact, case-sensitive match)" "$(req -X POST -d '{}' -H "Origin: $o" "$u/v1/x")" 403 no
+  done
+  expect "duplicate Origin headers (foreign then matching)" "$(req -X POST -d '{}' -H 'Origin: https://evil.example' -H "Origin: $me" "$u/v1/x")" 403 no
+  expect "duplicate Origin headers (matching then foreign)" "$(req -X POST -d '{}' -H "Origin: $me" -H 'Origin: https://evil.example' "$u/v1/x")" 403 no
+  expect "foreign Origin //v1/x (merged slashes)" "$(req --path-as-is -X POST -d '{}' -H 'Origin: https://evil.example' "$u//v1/x")" 403 no
+  expect "foreign Origin /%76%31/x (percent-encoded)" "$(req --path-as-is -X POST -d '{}' -H 'Origin: https://evil.example' "$u/%76%31/x")" 403 no
+  for p in /healthz / /lobby/deep/link "$(curl -fsS "$u/" | grep -oE '/assets/[^"]+\.js' | head -1)"; do
+    expect "foreign Origin on $p is served locally" "$(req -H 'Origin: https://evil.example' "$u$p")" 200 no
+  done
+  r="$(req "$u/v1")"
+  { [ "$(status_of "$r")" = 301 ] || [ "$(status_of "$r")" = 200 ]; } && ! grep -qi '^X-Stub-Seen:' <<<"$r" && ok "/v1 without trailing slash never reaches the backend (nginx 301 to /v1/ or SPA fallback)" || bad "/v1 without slash: $(status_of "$r")"
+  r="$(head -c 20000 /dev/zero | req -X POST --data-binary @- -H 'Expect:' -H "Origin: $me" "$u/v1/x")"
+  expect "oversized /v1/ body is refused" "$r" 413 no; assert_headers "413" "$r"
+  req "$u/lobby?secret=zzqueryzz" >/dev/null
+  docker logs casino-on-$$ 2>&1 | grep -q 'zzqueryzz' && bad "query string appears in the access log" || ok "access log omits query strings"
+  docker logs casino-on-$$ 2>&1 | grep -q '/lobby' && ok "access log lists the path" || bad "access log has no path entry"
   local cfg; cfg="$(docker exec casino-on-$$ nginx -T 2>/dev/null)"
   grep -qE '^\s*resolver [0-9\[]' <<<"$cfg" && ok "resolver rendered with an address" || bad "resolver not rendered"
   grep -q '\${' <<<"$(docker exec casino-on-$$ cat /tmp/casino-nginx/casino.conf)" && bad "unreplaced \${} in rendered config" || ok "rendered config fully substituted"
@@ -206,17 +304,28 @@ CONF
     grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -q 'content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p"
   done
   check "marker off: runtime copy identical to the built one" docker exec casino-off-$$ cmp /opt/casino/index.html /tmp/casino-web/index.html
-  # --- 502 through the real error_page location (unresolvable host) and TLS verification (system CA bundle)
+  # --- verify on: the system CA bundle does not trust the test CA, so the TLS handshake fails and the
+  # error_page serves the 502 (there is no unresolvable host here: the stub resolves and answers).
   fe_start casino-502-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me || { bad "start system-CA container"; return; }
   r="$(req "http://127.0.0.1:$PORT/v1/ping")"
   head -1 <<<"$r" | grep -q ' 502 ' && grep -q 'Upstream unavailable' <<<"$r" && ok "502 via error_page when the certificate is not trusted (verify on)" || bad "verify-on / 502"
   assert_headers "502" "$r"
+  # --- hostname verification: trusted CA, valid chain, but the certificate names a different host
+  fe_start casino-san-$$ -e BACKEND_HOST=$host2 -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start SAN-mismatch container"; return; }
+  r="$(req "http://127.0.0.1:$PORT/v1/ping")"
+  expect "certificate for a different SAN is refused (hostname verification)" "$r" 502 no
+  # --- restart without tmpfs: stale read-only files from the first start must not break the second
+  docker run -d --name "casino-rst-$$" --label "casino-test=$$" --network "$NET" -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges \
+    -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me -e CASINO_ENVIRONMENT=uat "$IMG" >/dev/null
+  PORT="$(docker port "casino-rst-$$" 8080/tcp | head -1 | sed 's/.*://')"; sleep 3
+  docker restart "casino-rst-$$" >/dev/null; sleep 3
+  curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && grep -qF 'content="uat" />' <<<"$(curl -fsS "http://127.0.0.1:$PORT/")" && ok "docker restart without tmpfs comes back healthy with the marker" || bad "restart without tmpfs"
   printf '\n%s passed, %s failed\n' "$PASS" "$FAILS"
 }
 
 case "${1:-}" in
   static) test_static ;;
-  guard) test_guard ;;
+  guard) test_guard; test_verify ;;
   container) [ -n "${2:-}" ] || { echo "usage: $0 container IMAGE" >&2; exit 2; }; test_container "$2" ;;
   *) echo "usage: $0 static | guard | container IMAGE" >&2; exit 2 ;;
 esac

@@ -13,7 +13,7 @@ RUN npm run build \
  && [ -z "$(find dist -name '*.map')" ] \
  && mkdir -p /out/tpl /out/web \
  && mv dist/index.html /out/tpl/index.html \
- && mv dist/* /out/web/
+ && cp -a dist/. /out/web/
 
 FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 ARG GIT_SHA=unknown
@@ -32,6 +32,7 @@ COPY --chmod=0444 nginx/nginx.conf /etc/nginx/nginx.conf
 COPY --chmod=0444 nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY --chmod=0444 nginx/casino.conf.template /etc/nginx/templates/casino.conf.template
 COPY --chmod=0555 nginx/05-casino-guard.sh /docker-entrypoint.d/05-casino-guard.sh
+COPY --chmod=0555 nginx/25-casino-verify.sh /docker-entrypoint.d/25-casino-verify.sh
 RUN printf '{"gitSha":"%s","releaseRunId":"%s"}\n' "${GIT_SHA}" "${RELEASE_RUN_ID}" > /usr/share/nginx/html/build-info.json
 USER 101
 EXPOSE 8080
