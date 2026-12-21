@@ -362,8 +362,10 @@ CONF
   r="$(head -c 20000 /dev/zero | req -X POST --data-binary @- -H 'Expect:' -H "Origin: $me" "$u/v1/x")"
   expect "oversized /v1/ body is refused" "$r" 413 no; assert_headers "413" "$r"
   req "$u/lobby?secret=zzqueryzz" >/dev/null
-  docker logs casino-on-$$ 2>&1 | grep -q 'zzqueryzz' && bad "query string appears in the access log" || ok "access log omits query strings"
-  docker logs casino-on-$$ 2>&1 | grep -q '"GET /lobby"' && ok "access log lists the path" || bad "access log has no path entry"
+  # Capture first: grep -q on a pipe under pipefail can fail the pipeline via SIGPIPE on the writer.
+  local alog; alog="$(docker logs casino-on-$$ 2>&1 || true)"
+  grep -q 'zzqueryzz' <<<"$alog" && bad "query string appears in the access log" || ok "access log omits query strings"
+  grep -q '"GET /lobby"' <<<"$alog" && ok "access log lists the path" || bad "access log has no path entry; GET lines: $(grep -E '"(GET|POST) ' <<<"$alog" | tail -3 | tr '\n' '|')"
   local cfg; cfg="$(docker exec casino-on-$$ nginx -T 2>/dev/null)"
   grep -qE '^\s*resolver [0-9\[]' <<<"$cfg" && ok "resolver rendered with an address" || bad "resolver not rendered"
   grep -q '\${' <<<"$(docker exec casino-on-$$ cat /tmp/casino-nginx/casino.conf)" && bad "unreplaced \${} in rendered config" || ok "rendered config fully substituted"
@@ -372,7 +374,7 @@ CONF
   fe_start casino-off-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start marker-off container"; return; }
   for p in / /lobby; do
     r="$(req "http://127.0.0.1:$PORT$p")"
-    grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -q 'content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p"
+    grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -q 'content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p (status $(status_of "$r"), empty marker present: $(grep -cF '<meta name="casino-environment" content="" />' <<<"$r"), uat present: $(grep -c 'content="uat"' <<<"$r"), meta lines: $(grep -o '<meta name="casino-environment"[^>]*>' <<<"$r" | head -2 | tr '\n' '|'))"
   done
   check "marker off: runtime copy identical to the built one" docker exec casino-off-$$ cmp /opt/casino/index.html /tmp/casino-web/index.html
   # --- verify on: the system CA bundle does not trust the test CA, so the TLS handshake fails and the
