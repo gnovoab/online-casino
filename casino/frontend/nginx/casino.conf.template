@@ -1,0 +1,98 @@
+# Rendered at container start; ONLY the three NGINX_ENVSUBST_FILTER variables are substituted.
+# The edge Origin match is CASE-INSENSITIVE (nginx map string keys ignore case); the exact,
+# case-sensitive Origin check is the backend CORS filter's. The edge only drops clearly foreign Origins.
+# Same-origin /v1/ proxy to the Render backend (ADR-005 cookies stay host-only). No proxy_cache.
+map $http_origin $casino_origin_ok {
+  default 0;
+  "" 1;
+  "${CASINO_ALLOWED_ORIGIN}" 1;
+}
+
+server {
+  listen 8080;
+  server_name _;
+  root /usr/share/nginx/html;
+  resolver ${NGINX_LOCAL_RESOLVERS} valid=30s ipv6=off;
+  resolver_timeout 5s;
+  set $backend_host "${BACKEND_HOST}";
+  include /etc/nginx/snippets/security-headers.conf;
+  error_page 502 504 /_upstream_error;
+
+  location = /healthz {
+    access_log off;
+    include /etc/nginx/snippets/security-headers.conf;
+    add_header Cache-Control "no-store" always;
+    default_type text/plain;
+    return 200 "ok\n";
+  }
+
+  location = /_upstream_error {
+    internal;
+    include /etc/nginx/snippets/security-headers.conf;
+    add_header Cache-Control "no-store" always;
+    default_type application/problem+json;
+    return 502 '{"title":"Upstream unavailable","status":502}';
+  }
+
+  location = /build-info.json {
+    include /etc/nginx/snippets/security-headers.conf;
+    add_header Cache-Control "no-cache" always;
+  }
+
+  location /assets/ {
+    include /etc/nginx/snippets/security-headers.conf;
+    # No "always": an error (404) response must not be cached for a year.
+    add_header Cache-Control "public, max-age=31536000, immutable";
+    try_files $uri =404;
+  }
+
+  location /v1/ {
+    if ($casino_origin_ok = 0) { return 403; }
+    client_max_body_size 16k;
+    set $upstream https://$backend_host;
+    proxy_pass $upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $backend_host;
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header X-Real-IP "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Proto "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_set_header X-Forwarded-Ssl "";
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 120s;
+    proxy_next_upstream_tries 2;
+    proxy_next_upstream_timeout 130s;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $backend_host;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 3;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_ssl_protocols TLSv1.2 TLSv1.3;
+    proxy_hide_header Content-Security-Policy;
+    proxy_hide_header Strict-Transport-Security;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header Referrer-Policy;
+    proxy_hide_header Cross-Origin-Opener-Policy;
+    proxy_hide_header Permissions-Policy;
+    proxy_hide_header X-Robots-Tag;
+    include /etc/nginx/snippets/security-headers.conf;
+  }
+
+  # The runtime copy of index.html (marker rewritten once at start) is the only index served,
+  # directly and as the SPA fallback. The built index.html is not in the web root.
+  location = /index.html {
+    root /tmp/casino-web;
+    include /etc/nginx/snippets/security-headers.conf;
+    add_header Cache-Control "no-cache" always;
+  }
+
+  location / {
+    include /etc/nginx/snippets/security-headers.conf;
+    add_header Cache-Control "no-cache" always;
+    try_files $uri /index.html;
+  }
+}
