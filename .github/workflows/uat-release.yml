@@ -1,0 +1,226 @@
+# ai-task-board#240 step 2 (ADR-008 section 6): build both images once from an exact, CI-verified sha on main,
+# push to GHCR by digest, attest build provenance, write the release manifest. DEPLOYS NOTHING: no Render or Neon
+# call, no secret other than the built-in token. Step 3 (deploy, smoke, rollback, seed/reset) is a separate PR.
+name: UAT Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_sha:
+        description: "Exact 40-hex commit on main to release (its casino-ci push run must be green)"
+        required: true
+        type: string
+      dry_run:
+        description: "true: verify and build locally, push and attest nothing (default). false: publish"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uat-release
+  cancel-in-progress: false
+
+jobs:
+  # Fail closed before anything is built or an approval is requested. Read-only.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pre.outputs.sha }}
+      gates: ${{ steps.ci.outputs.gates }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preflight (ref, input shape, kill switch and expiry, on main, digest-pinned bases)
+        id: pre
+        env:
+          INPUT_SHA: ${{ inputs.git_sha }}
+          UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+          UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-release.sh
+          [ "$GITHUB_REF" = refs/heads/main ] || die "must be dispatched from refs/heads/main"
+          validate_sha "$INPUT_SHA"
+          TODAY="$(date -u +%F)" window
+          git cat-file -e "${INPUT_SHA}^{commit}" || die "sha is not a commit in this repository"
+          git merge-base --is-ancestor "$INPUT_SHA" origin/main || die "sha is not on main"
+          for pair in backend:2 frontend:2; do
+            git show "${INPUT_SHA}:casino/${pair%%:*}/Dockerfile" > "$RUNNER_TEMP/Dockerfile.${pair%%:*}"
+            check_pins "$RUNNER_TEMP/Dockerfile.${pair%%:*}" "${pair##*:}"
+          done
+          echo "sha=$INPUT_SHA" >> "$GITHUB_OUTPUT"
+      - name: Verify the required CI checks concluded success for that exact sha
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pre.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-release.sh
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$CI_WORKFLOW/runs?head_sha=$SHA&event=push&branch=main&status=completed&per_page=30" > "$RUNNER_TEMP/runs.json"
+          run_id="$(select_run "$RUNNER_TEMP/runs.json" "$SHA")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          backend_job="$(jq -r '[.jobs[] | select(.name == "backend")][0].id // empty' "$RUNNER_TEMP/jobs.json")"
+          : > "$RUNNER_TEMP/backend.log"
+          [[ "$backend_job" =~ ^[0-9]+$ ]] && gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$backend_job/logs" > "$RUNNER_TEMP/backend.log" 2> /dev/null || echo "backend log unavailable; recorded as not-recorded"
+          gates "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/jobs.json" "$SHA" "$RUNNER_TEMP/backend.log" > "$RUNNER_TEMP/gates.json"
+          echo "gates=$(jq -c . "$RUNNER_TEMP/gates.json")" >> "$GITHUB_OUTPUT"
+
+  # Default path: builds both images locally to prove the Dockerfiles build from that sha. Pushes and attests nothing.
+  dry-run:
+    needs: verify
+    if: ${{ inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DOCKER_BUILDKIT: "1"
+      SHA: ${{ needs.verify.outputs.sha }}
+      RUN_ID: ${{ github.run_id }}
+      REGISTRY_OWNER: ${{ github.repository_owner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          path: src
+          persist-credentials: false
+      - name: Build both images locally (no login, no push, no attestation)
+        run: |
+          set -euo pipefail
+          . tools/casino/scripts/uat/uat-release.sh
+          export OUT_DIR="$RUNNER_TEMP/out"; mkdir -p "$OUT_DIR"
+          check_pins src/casino/backend/Dockerfile 2
+          check_pins src/casino/frontend/Dockerfile 2
+          build backend src/casino/backend local
+          build frontend src/casino/frontend local
+      - name: Write the dry-run manifest
+        env:
+          GATES_JSON: ${{ needs.verify.outputs.gates }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          DRY_RUN: "true"
+        run: |
+          set -euo pipefail
+          . tools/casino/scripts/uat/uat-release.sh
+          NOW="$(date -u +%FT%TZ)" manifest > "$RUNNER_TEMP/manifest.json"
+          { echo '### UAT release manifest (dry run, nothing pushed)'; echo '```json'; cat "$RUNNER_TEMP/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: uat-release-manifest-dry-run
+          path: ${{ runner.temp }}/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publish path: the only job with write scopes. Environment is the ADR-008 section 11 item 2 OPEN decision.
+  publish:
+    needs: verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: uat
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      DOCKER_BUILDKIT: "1"
+      SHA: ${{ needs.verify.outputs.sha }}
+      RUN_ID: ${{ github.run_id }}
+      REGISTRY_OWNER: ${{ github.repository_owner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          path: src
+          persist-credentials: false
+      - name: Build and push both images by sha tag, capture the pushed digests
+        id: img
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          . tools/casino/scripts/uat/uat-release.sh
+          export OUT_DIR="$RUNNER_TEMP/out"; mkdir -p "$OUT_DIR"
+          check_pins src/casino/backend/Dockerfile 2
+          check_pins src/casino/frontend/Dockerfile 2
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          build backend src/casino/backend push
+          build frontend src/casino/frontend push
+          for n in backend frontend; do
+            echo "${n}_name=$(image_name "$n")" >> "$GITHUB_OUTPUT"
+            echo "${n}_digest=$(cat "$OUT_DIR/$n.digest")" >> "$GITHUB_OUTPUT"
+            echo "${n}_ref=$(image_name "$n")@$(cat "$OUT_DIR/$n.digest")" >> "$GITHUB_OUTPUT"
+          done
+          docker logout ghcr.io
+      - name: Trivy scan backend digest (Critical/High with a fix fail)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.img.outputs.backend_ref }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Trivy scan frontend digest (Critical/High with a fix fail)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.img.outputs.frontend_ref }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Attest build provenance (backend digest)
+        id: att_backend
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.img.outputs.backend_name }}
+          subject-digest: ${{ steps.img.outputs.backend_digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest build provenance (frontend digest)
+        id: att_frontend
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.img.outputs.frontend_name }}
+          subject-digest: ${{ steps.img.outputs.frontend_digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Write the release manifest
+        env:
+          GATES_JSON: ${{ needs.verify.outputs.gates }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          DRY_RUN: "false"
+          BACKEND_DIGEST: ${{ steps.img.outputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ steps.img.outputs.frontend_digest }}
+          BACKEND_ATTESTATION: ${{ steps.att_backend.outputs.attestation-id }}
+          FRONTEND_ATTESTATION: ${{ steps.att_frontend.outputs.attestation-id }}
+        run: |
+          set -euo pipefail
+          . tools/casino/scripts/uat/uat-release.sh
+          NOW="$(date -u +%FT%TZ)" manifest > "$RUNNER_TEMP/manifest.json"
+          { echo '### UAT release manifest'; echo '```json'; cat "$RUNNER_TEMP/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: uat-release-manifest
+          path: ${{ runner.temp }}/manifest.json
+          if-no-files-found: error
+          retention-days: 90
