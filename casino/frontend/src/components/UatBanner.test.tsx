@@ -37,7 +37,7 @@ describe("UatBanner (#243)", () => {
   );
 
   it("ships index.html with an empty marker and noindex meta, and robots.txt disallowing all", () => {
-    const root = join(process.cwd());
+    const root = process.cwd();
     const html = readFileSync(join(root, "index.html"), "utf8");
     // Literal, exactly once (the container guard and Dockerfile depend on this exact string).
     expect(html.split('<meta name="casino-environment" content="" />')).toHaveLength(2);
