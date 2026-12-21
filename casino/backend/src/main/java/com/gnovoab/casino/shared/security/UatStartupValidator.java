@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
 import org.springframework.boot.context.properties.bind.BindException;
+import org.springframework.boot.context.properties.bind.BindResult;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.ApplicationListener;
@@ -201,12 +202,12 @@ public class UatStartupValidator
         violations.add(key + " must not be set in uat (spring.datasource.url is the only source)");
       }
     }
-    if (Binder.get(env)
-        .bind(
-            "spring.datasource.hikari.data-source-properties",
-            Bindable.mapOf(String.class, String.class))
-        .map(props -> !props.isEmpty())
-        .orElse(false)) {
+    BindResult<Map<String, String>> dataSourceProps =
+        Binder.get(env)
+            .bind(
+                "spring.datasource.hikari.data-source-properties",
+                Bindable.mapOf(String.class, String.class));
+    if (dataSourceProps.isBound() && !dataSourceProps.get().isEmpty()) {
       violations.add("spring.datasource.hikari.data-source-properties.* must not be set in uat");
     }
     String url = get(env, "spring.datasource.url");
@@ -264,7 +265,8 @@ public class UatStartupValidator
   private static boolean flag(
       Environment env, String key, boolean missingValue, List<String> violations) {
     try {
-      return Binder.get(env).bind(key, Boolean.class).orElse(missingValue);
+      BindResult<Boolean> bound = Binder.get(env).bind(key, Boolean.class);
+      return bound.isBound() ? bound.get() : missingValue;
     } catch (BindException | IllegalArgumentException ex) {
       violations.add(key + " must be a boolean value");
       return missingValue;
@@ -278,7 +280,7 @@ public class UatStartupValidator
 
   private static @Nullable String get(Environment env, String key, @Nullable String fallback) {
     try {
-      return env.getProperty(key, fallback);
+      return fallback == null ? env.getProperty(key) : env.getProperty(key, fallback);
     } catch (IllegalArgumentException ex) {
       return null;
     }

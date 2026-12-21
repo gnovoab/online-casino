@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Base64;
+import java.util.Objects;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -384,12 +385,13 @@ class UatStartupValidatorTest {
         .hasMessageContaining("spring.datasource.url must be set")
         .hasMessageContaining("jwt.audience");
     MockEnvironment absent = valid();
-    ((MockPropertySource)
-            absent
-                .getPropertySources()
-                .get(MockPropertySource.MOCK_PROPERTIES_PROPERTY_SOURCE_NAME))
-        .getSource()
-        .remove("spring.datasource.url");
+    MockPropertySource source =
+        (MockPropertySource)
+            Objects.requireNonNull(
+                absent
+                    .getPropertySources()
+                    .get(MockPropertySource.MOCK_PROPERTIES_PROPERTY_SOURCE_NAME));
+    source.getSource().remove("spring.datasource.url");
     assertThatThrownBy(() -> UatStartupValidator.validate(absent))
         .hasMessageContaining("spring.datasource.url must be set");
   }
