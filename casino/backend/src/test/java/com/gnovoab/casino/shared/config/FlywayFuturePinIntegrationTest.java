@@ -66,7 +66,9 @@ class FlywayFuturePinIntegrationTest {
     older.migrate();
     older.validate();
 
+    // The schema-creation marker row has no version, so only look at versioned migrations.
     assertThat(older.info().all())
+        .filteredOn(m -> m.getVersion() != null)
         .anySatisfy(m -> {
           assertThat(m.getVersion().getVersion()).isEqualTo("999");
           assertThat(m.getState().isApplied()).isTrue();
