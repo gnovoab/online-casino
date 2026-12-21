@@ -1,7 +1,8 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { wipeSession } from "../../auth/sessionStore";
+import { getExcluded, getStoredSession, wipeSession } from "../../auth/sessionStore";
+import { FakeBroadcastChannel, stubBroadcastChannel } from "../../test/fakeBroadcastChannel";
 import { renderRouter } from "../../test/renderRouter";
 
 const ROUTE = "/games/slots/classic-3reel";
@@ -51,10 +52,15 @@ function serve(routes: Record<string, (Reply | "offline")[]>) {
 
 const paths = (fn: ReturnType<typeof serve>) => fn.mock.calls.map(([url]) => url);
 const heading = (name: string) => screen.findByRole("heading", { level: 1, name });
+/** Focus moves in an effect, which may run after the heading is first found. */
+const expectFocus = (element: HTMLElement) => waitFor(() => expect(element).toHaveFocus());
 const guest = [problem(401, "INVALID_REFRESH_TOKEN")];
 
 beforeEach(() => wipeSession(false));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  FakeBroadcastChannel.reset();
+  vi.unstubAllGlobals();
+});
 
 describe("slot game route", () => {
   it("sends a guest to login with the return path, then back after sign-in (AC-UI-2)", async () => {
@@ -119,7 +125,7 @@ describe("slot game route", () => {
     });
     const { router } = renderRouter("/games/slots/unknown-slot");
 
-    expect(await heading("Game Not Found")).toHaveFocus();
+    await expectFocus(await heading("Game Not Found"));
     expect(screen.getByRole("alert")).toHaveTextContent("Game not found.");
     expect(screen.queryByText(/Foo\.java/)).not.toBeInTheDocument();
 
@@ -136,10 +142,10 @@ describe("slot game route", () => {
     serve({ [CONFIG]: [failure, config] });
     renderRouter(ROUTE);
 
-    expect(await heading("Couldn’t load this game")).toHaveFocus();
+    await expectFocus(await heading("Couldn’t load this game"));
     expect(screen.getByRole("alert")).toHaveTextContent("We couldn’t load Classic 3-Reel");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await heading("Classic 3-Reel");
+    await expectFocus(await heading("Classic 3-Reel"));
   });
 
   it("holds Retry until Retry-After has elapsed on 429", async () => {
@@ -149,11 +155,24 @@ describe("slot game route", () => {
     renderRouter(ROUTE);
 
     await heading("Couldn’t load this game");
-    expect(screen.getByRole("alert")).toHaveTextContent("Please wait 1 seconds");
+    expect(screen.getByRole("alert")).toHaveTextContent("Please wait 1 second before");
     expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
     await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled(), {
       timeout: 3000,
     });
+  });
+
+  it("announces the wait once while the visible countdown ticks", async () => {
+    serve({ [CONFIG]: [problem(429, "RATE_LIMIT_EXCEEDED", { "Retry-After": "2" })] });
+    renderRouter(ROUTE);
+
+    await heading("Couldn’t load this game");
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Please wait 2 seconds");
+    const ticked = await screen.findByText(/Please wait 1 second before/, {}, { timeout: 3000 });
+    expect(ticked.closest("[role], [aria-live]")).toBeNull();
+    expect(screen.getByRole("alert")).toBe(alert);
+    expect(alert).toHaveTextContent("Please wait 2 seconds");
   });
 
   it.each<[string, Reply]>([
@@ -169,6 +188,7 @@ describe("slot game route", () => {
     expect(screen.getByText("— PLAY")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("100.00 PLAY", { selector: "dd" })).toBeInTheDocument();
+    await expectFocus(screen.getByRole("heading", { level: 1, name: "Classic 3-Reel" }));
   });
 
   it("shows the rate-limit wait for a throttled balance", async () => {
@@ -176,7 +196,7 @@ describe("slot game route", () => {
     serve({ [WALLET]: [throttled] });
     renderRouter(ROUTE);
 
-    expect(await screen.findByText(/Please wait 30 seconds/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Please wait 30 seconds");
     expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
   });
 
@@ -210,5 +230,47 @@ describe("slot game route", () => {
     const { router } = renderRouter(ROUTE);
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
+  });
+
+  it.each([
+    ["an encoded slash", "classic%2F3reel"],
+    ["an encoded traversal", "..%2F..%2Fwallets%2Fme"],
+    ["a dot segment", "%2E"],
+    ["a double dot segment", "%2E%2E"],
+    ["65 characters", "a".repeat(65)],
+  ])("renders Game Not Found without a request for %s", async (_name, gameId) => {
+    const fetchFn = serve({});
+    renderRouter(`/games/slots/${gameId}`);
+
+    await expectFocus(await heading("Game Not Found"));
+    expect(paths(fetchFn).filter((url) => url.includes("/slots"))).toEqual([]);
+    // Only the shell header reads the wallet.
+    expect(paths(fetchFn).filter((url) => url === WALLET)).toHaveLength(1);
+  });
+
+  it("clears the session and leaves on 403 SELF_EXCLUDED from the wallet", async () => {
+    serve({ [WALLET]: [problem(403, "SELF_EXCLUDED")] });
+    const { router } = renderRouter(ROUTE);
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
+    expect(getStoredSession()).toBeNull();
+    expect(getExcluded()).toBe(true);
+  });
+
+  it.each([
+    ["logged-out", "/login", false],
+    ["self-excluded", "/responsible-gambling", true],
+  ])("clears the session when a sibling tab broadcasts %s", async (type, path, excluded) => {
+    stubBroadcastChannel();
+    serve({});
+    const { router } = renderRouter(ROUTE);
+    await heading("Classic 3-Reel");
+    expect(getStoredSession()).not.toBeNull();
+
+    act(() => new FakeBroadcastChannel("casino-auth").postMessage({ type }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(path));
+    expect(getStoredSession()).toBeNull();
+    expect(getExcluded()).toBe(excluded);
   });
 });
