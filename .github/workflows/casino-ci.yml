@@ -320,11 +320,16 @@ jobs:
   frontend-image:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash # explicit bash adds -o pipefail, which the steps and the test script rely on
     env:
       DOCKER_BUILDKIT: "1"
       IMAGE_TAG: casino-frontend:ci-${{ github.run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Static and guard tests (no Docker)
         run: |
           bash casino/scripts/uat/frontend-image.test.sh static
