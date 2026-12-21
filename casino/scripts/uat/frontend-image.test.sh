@@ -94,6 +94,14 @@ test_static() {
   refute "tripwire exempts casino/scripts/uat" leak_scan "$lt"
   rm -rf "$lt"
   refute "CASINO_GUARD_TEST appears in no deploy configuration file or Dockerfile (tripwire)" leak_scan "$FE/../.."
+  # Every COPY destination directory must be created with an explicit mkdir -m 0755 or already exist in the base image.
+  local cd base_dirs=" /etc/nginx /usr/share/nginx/html /docker-entrypoint.d "
+  while IFS= read -r cd; do
+    case "$base_dirs" in *" $cd "*) ok "Dockerfile: COPY dir $cd exists in the base image" ;;
+      *) grep -qE "^RUN mkdir -p -m 0755( .*)? $cd( |\$)" "$FE/Dockerfile" && ok "Dockerfile: COPY dir $cd is created with mkdir -m 0755" || bad "Dockerfile: COPY dir $cd is neither in the base image nor created with mkdir -p -m 0755" ;;
+    esac
+  done < <(sed -n 's/^COPY .*[[:space:]]\(\/[^[:space:]]*\)$/\1/p' "$FE/Dockerfile" | awk '/\/$/ { sub(/\/$/, ""); print; next } { sub(/\/[^\/]*$/, ""); print }' | sort -u | grep -v '^$' || true)
+  [ "$(grep -c '^COPY --from=build /out/web/ /usr/share/nginx/html/' "$FE/Dockerfile")" = 1 ] && ok "Dockerfile: web root COPY target is the base-image directory" || bad "Dockerfile: web root COPY changed"
   check "Dockerfile: dist copied with dotfiles" has 'cp -a dist/\. /out/web/' "$FE/Dockerfile"
   local i
   for i in '\.env\*' '\.git' 'Dockerfile' 'test-results' 'playwright-report'; do check ".dockerignore has $i" has "^$i\$" "$FE/.dockerignore"; done
@@ -212,8 +220,10 @@ test_container() {
   local me="https://web-uat.onrender.com" host="stub-uat.onrender.com" host2="stub-other.onrender.com" r
   # --- image facts
   check "image: non-root user 101" test "$(docker image inspect -f '{{.Config.User}}' "$IMG")" = 101
-  check "image: exposes only 8080" test "$(docker image inspect -f '{{json .Config.ExposedPorts}}' "$IMG")" = '{"8080/tcp":{}}'
+  # nginx:alpine declares EXPOSE 80 and a Dockerfile cannot remove an inherited EXPOSE: 8080 must be present and nothing else but 80.
+  check "image: exposes 8080 and nothing beyond the inherited 80" bash -c "p=\$(docker image inspect -f '{{range \$k, \$v := .Config.ExposedPorts}}{{\$k}} {{end}}' '$IMG' | tr ' ' '\n' | grep -v '^\$' | sort | tr '\n' ' '); case \"\$p\" in '8080/tcp '|'80/tcp 8080/tcp ') exit 0 ;; *) echo \"exposed: \$p\" >&2; exit 1 ;; esac"
   check "image: OCI revision and source labels" bash -c "docker image inspect -f '{{index .Config.Labels \"org.opencontainers.image.revision\"}} {{index .Config.Labels \"org.opencontainers.image.source\"}}' '$IMG' | grep -qE '^[A-Za-z0-9._-]+ https://github.com/'"
+  check "image: uid 101 can read the template and snippet" docker run --rm --entrypoint sh "$IMG" -c 'test -r /etc/nginx/templates/casino.conf.template && test -r /etc/nginx/snippets/security-headers.conf && test -r /etc/nginx/nginx.conf && test -x /etc/nginx/templates && test -x /etc/nginx/snippets'
   check "image: CA bundle exists and is non-empty" docker run --rm --entrypoint sh "$IMG" -c 'test -s /etc/ssl/certs/ca-certificates.crt'
   check "image: no sourcemaps" docker run --rm --entrypoint sh "$IMG" -c 'test -z "$(find /usr/share/nginx/html -name "*.map")"'
   check "image: web root has no index.html" docker run --rm --entrypoint sh "$IMG" -c '! test -e /usr/share/nginx/html/index.html'
@@ -352,8 +362,10 @@ CONF
   r="$(head -c 20000 /dev/zero | req -X POST --data-binary @- -H 'Expect:' -H "Origin: $me" "$u/v1/x")"
   expect "oversized /v1/ body is refused" "$r" 413 no; assert_headers "413" "$r"
   req "$u/lobby?secret=zzqueryzz" >/dev/null
-  docker logs casino-on-$$ 2>&1 | grep -q 'zzqueryzz' && bad "query string appears in the access log" || ok "access log omits query strings"
-  docker logs casino-on-$$ 2>&1 | grep -q '"GET /lobby"' && ok "access log lists the path" || bad "access log has no path entry"
+  # Capture first: grep -q on a pipe under pipefail can fail the pipeline via SIGPIPE on the writer.
+  local alog; alog="$(docker logs casino-on-$$ 2>&1 || true)"
+  grep -q 'zzqueryzz' <<<"$alog" && bad "query string appears in the access log" || ok "access log omits query strings"
+  grep -q '"GET /lobby"' <<<"$alog" && ok "access log lists the path" || bad "access log has no path entry; GET lines: $(grep -E '"(GET|POST) ' <<<"$alog" | tail -3 | tr '\n' '|')"
   local cfg; cfg="$(docker exec casino-on-$$ nginx -T 2>/dev/null)"
   grep -qE '^\s*resolver [0-9\[]' <<<"$cfg" && ok "resolver rendered with an address" || bad "resolver not rendered"
   grep -q '\${' <<<"$(docker exec casino-on-$$ cat /tmp/casino-nginx/casino.conf)" && bad "unreplaced \${} in rendered config" || ok "rendered config fully substituted"
@@ -362,7 +374,7 @@ CONF
   fe_start casino-off-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start marker-off container"; return; }
   for p in / /lobby; do
     r="$(req "http://127.0.0.1:$PORT$p")"
-    grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -q 'content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p"
+    grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -qF '<meta name="casino-environment" content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p (status $(status_of "$r"), empty marker present: $(grep -cF '<meta name="casino-environment" content="" />' <<<"$r"), uat present: $(grep -c 'content="uat"' <<<"$r"), meta lines: $(grep -o '<meta name="casino-environment"[^>]*>' <<<"$r" | head -2 | tr '\n' '|'))"
   done
   check "marker off: runtime copy identical to the built one" docker exec casino-off-$$ cmp /opt/casino/index.html /tmp/casino-web/index.html
   # --- verify on: the system CA bundle does not trust the test CA, so the TLS handshake fails and the

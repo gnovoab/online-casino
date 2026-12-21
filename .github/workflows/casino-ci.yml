@@ -315,6 +315,47 @@ jobs:
           cd "$LEGACY_HEAD_DIR"
           bash "$RUNNER_TEMP/check-pr-size-legacy-trusted.sh"
 
+  # ai-task-board#283 (S1b): runs the frontend image tests (#269/#270) in CI. Builds locally, never pushes,
+  # no registry login, no secrets, no write permissions. Container tests use sleeps and docker restart, hence 15 min.
+  frontend-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DOCKER_BUILDKIT: "1"
+      IMAGE_TAG: casino-frontend:ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Static and guard tests (no Docker)
+        run: |
+          bash casino/scripts/uat/frontend-image.test.sh static
+          bash casino/scripts/uat/frontend-image.test.sh guard
+      - name: Verify the pinned base-image digests resolve
+        run: |
+          digests="$(grep -E '^FROM .*@sha256:[0-9a-f]{64}' casino/frontend/Dockerfile | awk '{print $2}')"
+          [ "$(printf '%s\n' "$digests" | wc -l)" = 2 ] || { echo "expected exactly two digest-pinned FROM lines" >&2; exit 1; }
+          for ref in $digests; do
+            echo "inspecting $ref"
+            docker buildx imagetools inspect "$ref" > /dev/null
+          done
+      - name: Build frontend image (local only, no push)
+        env:
+          GIT_SHA: ${{ github.sha }}
+          RELEASE_RUN_ID: ${{ github.run_id }}
+        run: |
+          [[ "$GIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "bad GIT_SHA shape" >&2; exit 1; }
+          [[ "$RELEASE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "bad RELEASE_RUN_ID shape" >&2; exit 1; }
+          docker build --progress=plain \
+            --build-arg "GIT_SHA=$GIT_SHA" --build-arg "RELEASE_RUN_ID=$RELEASE_RUN_ID" \
+            -t "$IMAGE_TAG" casino/frontend
+      - name: Run container tests
+        run: bash casino/scripts/uat/frontend-image.test.sh container "$IMAGE_TAG"
+      - name: Clean up test containers, networks and image
+        if: always()
+        run: |
+          docker ps -aq --filter "label=casino-test" | xargs -r docker rm -f > /dev/null 2>&1 || true
+          docker network ls -q --filter "name=casino-t-" | xargs -r docker network rm > /dev/null 2>&1 || true
+          docker image rm -f "$IMAGE_TAG" > /dev/null 2>&1 || true
+
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 15

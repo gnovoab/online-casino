@@ -26,6 +26,9 @@ ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
     NGINX_ENVSUBST_FILTER="^(BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)\$"
 RUN rm -rf /usr/share/nginx/html/* /etc/nginx/conf.d/default.conf \
  && case "${GIT_SHA}${RELEASE_RUN_ID}" in *[!A-Za-z0-9._-]*) echo "bad build arg" >&2; exit 1 ;; esac
+# COPY --chmod also applies to a destination directory it creates implicitly (a 0444 dir is not
+# traversable by uid 101), so every directory the base image lacks is created explicitly first.
+RUN mkdir -p -m 0755 /etc/nginx/snippets /etc/nginx/templates /opt/casino
 COPY --from=build /out/web/ /usr/share/nginx/html/
 COPY --from=build /out/tpl/index.html /opt/casino/index.html
 COPY --chmod=0444 nginx/nginx.conf /etc/nginx/nginx.conf
