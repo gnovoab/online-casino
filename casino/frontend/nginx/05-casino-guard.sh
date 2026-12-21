@@ -1,0 +1,61 @@
+#!/bin/sh
+# Fail-closed start-up guard (ai-task-board#269/#270). Runs FIRST from /docker-entrypoint.d (the
+# official entrypoint skips non-executable scripts, hence COPY --chmod=0555 and the 05- prefix).
+# Any failure exits non-zero, so the container stops before nginx is ever started.
+# Logs only the allowlisted marker value: never env dumps, hostnames or origins (public repo).
+set -eu
+LC_ALL=C
+export LC_ALL
+
+SRC="${CASINO_INDEX_SRC:-/opt/casino/index.html}"
+DIR="${CASINO_RUNTIME_DIR:-/tmp/casino-web}"
+CONF_DIR="${NGINX_ENVSUBST_OUTPUT_DIR:-/tmp/casino-nginx}"
+TMP_DIR="${CASINO_NGINX_TMP:-/tmp/nginx}"
+EMPTY='<meta name="casino-environment" content="" />'
+UAT='<meta name="casino-environment" content="uat" />'
+
+die() { echo "casino-guard: ERROR: $*" >&2; exit 1; }
+count() { grep -oF -- "$2" "$1" | wc -l | tr -d ' '; }
+
+# 1. BACKEND_HOST: one Render host label, lower case, no leading or trailing hyphen.
+host="${BACKEND_HOST:-}"
+case "$host" in *[!a-z0-9.-]*) die "BACKEND_HOST has forbidden characters" ;; esac
+printf '%s\n' "$host" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.onrender\.com$' || die "BACKEND_HOST is not an allowed onrender.com host"
+
+# 2. CASINO_ALLOWED_ORIGIN: an https origin only (no path, query, quotes or spaces).
+origin="${CASINO_ALLOWED_ORIGIN:-}"
+case "$origin" in *[!a-z0-9.:/-]*) die "CASINO_ALLOWED_ORIGIN has forbidden characters" ;; esac
+printf '%s\n' "$origin" | grep -Eq '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$' || die "CASINO_ALLOWED_ORIGIN is not an https origin"
+
+# 3. Template filter must be exactly the variable list, so env substitution cannot widen (N2).
+[ "${NGINX_ENVSUBST_FILTER:-}" = '^(BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$' ] || die "NGINX_ENVSUBST_FILTER was changed"
+
+# 4. Environment marker allowlist: uat or empty (unset counts as empty); anything else fails.
+env="${CASINO_ENVIRONMENT:-}"
+case "$env" in "" | uat) ;; *) die "CASINO_ENVIRONMENT must be uat or empty" ;; esac
+
+# 5. Exactly one marker element, and exactly one empty marker, in the built index.html.
+[ -f "$SRC" ] || die "built index.html is missing"
+[ "$(count "$SRC" '<meta name="casino-environment"')" = 1 ] || die "marker element count is not 1 in the built index.html"
+[ "$(count "$SRC" "$EMPTY")" = 1 ] || die "empty marker string count is not 1 in the built index.html"
+
+# 6. One serving path: always write the runtime copy (also when empty), served by nginx from DIR.
+mkdir -p "$DIR" "$CONF_DIR" "$TMP_DIR"
+if [ "$env" = uat ]; then
+  sed "s|$EMPTY|$UAT|" "$SRC" > "$DIR/index.html.tmp"
+else
+  cp "$SRC" "$DIR/index.html.tmp"
+fi
+chmod 0444 "$DIR/index.html.tmp"
+mv -f "$DIR/index.html.tmp" "$DIR/index.html"
+
+# 7. Verify the result: one marker element, the expected string once, differing only in that line.
+out="$DIR/index.html"
+[ "$(count "$out" '<meta name="casino-environment"')" = 1 ] || die "marker element count is not 1 after rewrite"
+if [ "$env" = uat ]; then
+  [ "$(count "$out" "$UAT")" = 1 ] && [ "$(count "$out" "$EMPTY")" = 0 ] || die "uat marker not written exactly once"
+  [ "$(diff "$SRC" "$out" | grep -c '^>')" = 1 ] || die "runtime copy differs beyond the marker line"
+else
+  cmp -s "$SRC" "$out" || die "runtime copy differs from the built index.html"
+fi
+echo "casino-guard: ok marker=${env:-empty}"
