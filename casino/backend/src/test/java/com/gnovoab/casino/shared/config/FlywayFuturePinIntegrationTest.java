@@ -5,13 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.pattern.ValidatePattern;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -23,17 +24,17 @@ class FlywayFuturePinIntegrationTest {
   @Container
   static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
 
-  private static PGSimpleDataSource dataSource(String schema) {
-    PGSimpleDataSource ds = new PGSimpleDataSource();
-    ds.setUrl(POSTGRES.getJdbcUrl());
-    ds.setUser(POSTGRES.getUsername());
-    ds.setPassword(POSTGRES.getPassword());
-    ds.setCurrentSchema(schema);
-    return ds;
+  private static DataSource dataSource(String schema) {
+    String url = POSTGRES.getJdbcUrl();
+    String separator = url.contains("?") ? "&" : "?";
+    return new DriverManagerDataSource(
+        url + separator + "currentSchema=" + schema,
+        POSTGRES.getUsername(),
+        POSTGRES.getPassword());
   }
 
   /** Applies the production migrations plus an extra V999 as "release N". */
-  private static void migrateAsNewerRelease(PGSimpleDataSource ds, Path extra) throws Exception {
+  private static void migrateAsNewerRelease(DataSource ds, Path extra) throws Exception {
     Files.writeString(
         extra.resolve("V999__future_additive.sql"), "CREATE TABLE future_probe (id integer);");
     Flyway.configure()
@@ -58,7 +59,7 @@ class FlywayFuturePinIntegrationTest {
   @DisplayName(
       "older-app configuration migrates and validates a DB holding an unknown future migration")
   void olderAppToleratesFutureMigration(@TempDir Path extra) throws Exception {
-    PGSimpleDataSource ds = dataSource("rollback_ok");
+    DataSource ds = dataSource("rollback_ok");
     migrateAsNewerRelease(ds, extra);
 
     Flyway older = FlywayConfig.flywayConfiguration(ds).createSchemas(true).load();
@@ -75,7 +76,7 @@ class FlywayFuturePinIntegrationTest {
   @Test
   @DisplayName("control: with the pin removed the same DB is rejected (test is meaningful)")
   void withoutPinFutureMigrationIsRejected(@TempDir Path extra) throws Exception {
-    PGSimpleDataSource ds = dataSource("rollback_control");
+    DataSource ds = dataSource("rollback_control");
     migrateAsNewerRelease(ds, extra);
 
     Flyway unpinned =
