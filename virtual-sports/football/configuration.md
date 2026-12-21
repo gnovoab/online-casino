@@ -4,6 +4,10 @@ Configuration is environment-variable driven; defaults in `application*.yml` are
 values or fail-closed toggles. Numeric tuning values below are baseline defaults from
 `architecture.md` §10 (`OQ-FB-01`) and may be tuned without changing requirements ACs.
 
+Property → default → invariant/bounds → real Spring binding/startup test mapping (and the
+non-vacuous mutation proof summary) lives in [`docs/config-matrix.md`](docs/config-matrix.md)
+(`WI-FB-005-PREV-1`, board `#142`).
+
 ## Services, Databases and Ports
 
 | Service | Base package | Default port | Database | Runtime role (DML-only) | Flyway role (DDL) |
