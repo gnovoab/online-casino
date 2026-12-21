@@ -22,6 +22,7 @@ import jakarta.validation.constraints.Pattern;
 import java.math.BigDecimal;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -37,6 +38,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 @Hidden
 @RestController
+// Not mapped at all when internal services are disabled (uat route inventory, board #241).
+@ConditionalOnProperty(
+    name = "casino.security.internal-services.enabled",
+    havingValue = "true",
+    matchIfMissing = true)
 @RequestMapping("/v1/internal/wallets/{playerId}")
 @Tag(
     name = "InternalWallets",
