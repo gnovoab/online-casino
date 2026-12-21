@@ -24,30 +24,28 @@ class RateLimitProfileValuesTest {
   void uatProfileValues() {
     runner
         .withPropertyValues("spring.profiles.active=uat")
-        .run(
-            context -> {
-              RateLimitProperties limits = context.getBean(RateLimitProperties.class);
-              assertThat(limits.refreshPerMinute()).isEqualTo(60);
-              assertThat(limits.logoutPerMinute()).isEqualTo(60);
-              assertThat(limits.loginPerMinute()).isEqualTo(5);
-              assertThat(limits.registerPerMinute()).isEqualTo(5);
-              assertThat(limits.loginPerAccountPerMinute()).isEqualTo(5);
-              assertThat(limits.walletMutationPerPlayerPerMinute()).isEqualTo(30);
-              assertThat(limits.selfExclusionPerPlayerPerMinute()).isEqualTo(5);
-            });
+        .run(context -> {
+          RateLimitProperties limits = context.getBean(RateLimitProperties.class);
+          assertThat(limits.refreshPerMinute()).isEqualTo(60);
+          assertThat(limits.logoutPerMinute()).isEqualTo(60);
+          assertThat(limits.loginPerMinute()).isEqualTo(5);
+          assertThat(limits.registerPerMinute()).isEqualTo(5);
+          assertThat(limits.loginPerAccountPerMinute()).isEqualTo(5);
+          assertThat(limits.walletMutationPerPlayerPerMinute()).isEqualTo(30);
+          assertThat(limits.selfExclusionPerPlayerPerMinute()).isEqualTo(5);
+        });
   }
 
   @Test
   @DisplayName("default profile still yields 20 for refresh and logout")
   void defaultProfileValues() {
-    runner.run(
-        context -> {
-          RateLimitProperties limits = context.getBean(RateLimitProperties.class);
-          assertThat(limits.refreshPerMinute()).isEqualTo(20);
-          assertThat(limits.logoutPerMinute()).isEqualTo(20);
-          assertThat(limits.loginPerMinute()).isEqualTo(5);
-          assertThat(limits.registerPerMinute()).isEqualTo(5);
-          assertThat(limits.loginPerAccountPerMinute()).isEqualTo(5);
-        });
+    runner.run(context -> {
+      RateLimitProperties limits = context.getBean(RateLimitProperties.class);
+      assertThat(limits.refreshPerMinute()).isEqualTo(20);
+      assertThat(limits.logoutPerMinute()).isEqualTo(20);
+      assertThat(limits.loginPerMinute()).isEqualTo(5);
+      assertThat(limits.registerPerMinute()).isEqualTo(5);
+      assertThat(limits.loginPerAccountPerMinute()).isEqualTo(5);
+    });
   }
 }
