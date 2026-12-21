@@ -336,8 +336,8 @@ jobs:
           bash casino/scripts/uat/frontend-image.test.sh guard
       - name: Verify the pinned base-image digests resolve
         run: |
-          digests="$(grep -E '^FROM .*@sha256:[0-9a-f]{64}' casino/frontend/Dockerfile | awk '{print $2}')"
-          [ "$(printf '%s\n' "$digests" | wc -l)" = 2 ] || { echo "expected exactly two digest-pinned FROM lines" >&2; exit 1; }
+          digests="$(grep -hE '^FROM .*@sha256:[0-9a-f]{64}' casino/frontend/Dockerfile casino/backend/Dockerfile | awk '{print $2}')"
+          [ "$(printf '%s\n' "$digests" | wc -l)" = 4 ] || { echo "expected exactly four digest-pinned FROM lines (2 frontend, 2 backend)" >&2; exit 1; }
           for ref in $digests; do
             echo "inspecting $ref"
             docker buildx imagetools inspect "$ref" > /dev/null
