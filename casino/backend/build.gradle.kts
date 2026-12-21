@@ -179,12 +179,28 @@ tasks.check {
     dependsOn(tasks.jacocoTestCoverageVerification)
 }
 
+val pitestDiagnosticsDir = layout.buildDirectory.dir("reports/pitest-diagnostics").get().asFile.absolutePath
+
 pitest {
     junit5PluginVersion.set("1.2.1")
     targetClasses.set(listOf("com.gnovoab.casino.player.*", "com.gnovoab.casino.wallet.*", "com.gnovoab.casino.shared.security.*"))
     excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
     mutationThreshold.set(80)
     outputFormats.set(listOf("HTML", "XML"))
+    // Diagnostics for #255 (minion crashes); evidence only, no gate or scope change.
+    verbose.set(true)
+    jvmArgs.set(
+        listOf(
+            "-XX:+EnableDynamicAgentLoading",
+            "-XX:ErrorFile=$pitestDiagnosticsDir/hs_err_pid%p.log",
+            "-Xlog:gc*:file=$pitestDiagnosticsDir/minion-gc-%p.log",
+        ),
+    )
+}
+
+tasks.named("pitest") {
+    val diagnosticsDir = file(pitestDiagnosticsDir)
+    doFirst { diagnosticsDir.mkdirs() }
 }
 
 tasks.named<Jar>("jar") {

@@ -32,7 +32,16 @@ jobs:
       - name: Verify JUnit and JaCoCo evidence
         run: bash "$GITHUB_WORKSPACE/scripts/ci/verify-test-evidence.sh" --build-dir "$GITHUB_WORKSPACE/casino/backend/build" --package-prefix com.gnovoab.casino.player --package-prefix com.gnovoab.casino.wallet --package-prefix com.gnovoab.casino.shared.security
       - name: Run Pitest mutation testing
-        run: ./gradlew pitest --no-daemon
+        run: |
+          mkdir -p build
+          ./gradlew pitest --no-daemon 2>&1 | tee build/pitest-console.log
+      - name: Summarise Pitest minion crashes (diagnostic for #255)
+        if: always()
+        run: |
+          crashes=$(grep -c 'Minion exited abnormally' build/pitest-console.log 2>/dev/null || true)
+          oom=$(grep -c 'OutOfMemoryError' build/pitest-console.log 2>/dev/null || true)
+          echo "Minion exited abnormally: ${crashes:-0}; OutOfMemoryError lines: ${oom:-0}" | tee -a "$GITHUB_STEP_SUMMARY"
+          ls -la build/reports/pitest-diagnostics 2>/dev/null || true
       - name: Build backend bootJar
         run: ./gradlew bootJar --no-daemon
       - name: Upload backend bootJar artifact
@@ -52,6 +61,8 @@ jobs:
             casino/backend/build/reports/tests/
             casino/backend/build/reports/jacoco/
             casino/backend/build/reports/pitest/
+            casino/backend/build/reports/pitest-diagnostics/
+            casino/backend/build/pitest-console.log
           if-no-files-found: ignore
           retention-days: 7
 
