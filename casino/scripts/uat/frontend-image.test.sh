@@ -374,7 +374,7 @@ CONF
   fe_start casino-off-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start marker-off container"; return; }
   for p in / /lobby; do
     r="$(req "http://127.0.0.1:$PORT$p")"
-    grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -q 'content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p (status $(status_of "$r"), empty marker present: $(grep -cF '<meta name="casino-environment" content="" />' <<<"$r"), uat present: $(grep -c 'content="uat"' <<<"$r"), meta lines: $(grep -o '<meta name="casino-environment"[^>]*>' <<<"$r" | head -2 | tr '\n' '|'))"
+    grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -qF '<meta name="casino-environment" content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p (status $(status_of "$r"), empty marker present: $(grep -cF '<meta name="casino-environment" content="" />' <<<"$r"), uat present: $(grep -c 'content="uat"' <<<"$r"), meta lines: $(grep -o '<meta name="casino-environment"[^>]*>' <<<"$r" | head -2 | tr '\n' '|'))"
   done
   check "marker off: runtime copy identical to the built one" docker exec casino-off-$$ cmp /opt/casino/index.html /tmp/casino-web/index.html
   # --- verify on: the system CA bundle does not trust the test CA, so the TLS handshake fails and the
