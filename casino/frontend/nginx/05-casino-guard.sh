@@ -28,6 +28,8 @@ if [ "${CASINO_GUARD_TEST:-}" != 1 ]; then
   [ -z "${CASINO_INDEX_SRC:-}${CASINO_RUNTIME_DIR:-}${CASINO_NGINX_TMP:-}" ] || die "path overrides are not allowed"
   [ "${NGINX_ENVSUBST_OUTPUT_DIR:-}" = /tmp/casino-nginx ] || die "NGINX_ENVSUBST_OUTPUT_DIR was changed"
 fi
+[ "${NGINX_ENVSUBST_TEMPLATE_DIR:-/etc/nginx/templates}" = /etc/nginx/templates ] || die "NGINX_ENVSUBST_TEMPLATE_DIR was changed"
+[ "${NGINX_ENVSUBST_TEMPLATE_SUFFIX:-.template}" = .template ] || die "NGINX_ENVSUBST_TEMPLATE_SUFFIX was changed"
 [ "${NGINX_ENTRYPOINT_LOCAL_RESOLVERS:-}" = 1 ] || die "NGINX_ENTRYPOINT_LOCAL_RESOLVERS must be 1"
 
 # 1. BACKEND_HOST: one Render host label, lower case, no leading or trailing hyphen.
@@ -55,6 +57,7 @@ case "$env" in "" | uat) ;; *) die "CASINO_ENVIRONMENT must be uat or empty" ;; 
 
 # 6. One serving path: always write the runtime copy (also when empty), served by nginx from DIR.
 mkdir -p "$DIR" "$CONF_DIR" "$TMP_DIR"
+rm -f "$CONF_DIR/casino.conf" # a stale rendered config must never satisfy 25-casino-verify.sh
 rm -f "$DIR/index.html.tmp" "$DIR/index.html.verify" # a stale read-only temp must not break a restart
 if [ "$env" = uat ]; then
   sed "s|$EMPTY|$UAT|" "$SRC" > "$DIR/index.html.tmp"

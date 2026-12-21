@@ -9,7 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY . .
 RUN npm run build \
- && [ "$(grep -oF '<meta name="casino-environment" content="" />' dist/index.html | wc -l)" = 1 ] \
+ && [ "$(grep -oF '<meta name="casino-environment" content="" />' dist/index.html | wc -l | tr -d ' ')" = 1 ] \
  && [ -z "$(find dist -name '*.map')" ] \
  && mkdir -p /out/tpl /out/web \
  && mv dist/index.html /out/tpl/index.html \

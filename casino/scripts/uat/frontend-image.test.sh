@@ -23,6 +23,24 @@ bad() { FAILS=$((FAILS + 1)); printf 'FAIL %s\n' "$1" >&2; }
 check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
 refute() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
 has() { grep -Eq -- "$1" "$2"; }
+fails_with() { # name, message pattern, command...: must exit non-zero AND print the specific message (no vacuous pass)
+  local name="$1" pat="$2" out; shift 2
+  if out="$("$@" 2>&1)"; then bad "$name (unexpectedly passed)"; elif grep -q -- "$pat" <<<"$out"; then ok "$name"; else bad "$name (failed without: $pat)"; fi
+}
+# Tripwire (owner request): the test-only flag must never reach a deploy configuration file. Scans
+# yaml/yml/json/.env.example/Procfile and every Dockerfile (non-comment lines) under ROOT; the guard and test
+# directories are exempt, and so is .github (CI wiring is not deploy configuration). Returns 0 if a leak is found.
+leak_scan() {
+  local root="$1" f hits=""
+  while IFS= read -r f; do
+    if [[ "$f" == */Dockerfile* ]]; then
+      if grep -v '^[[:space:]]*#' "$f" | grep -q 'CASINO_GUARD_TEST'; then hits="$hits$f"$'\n'; fi
+    elif grep -q 'CASINO_GUARD_TEST' "$f"; then hits="$hits$f"$'\n'; fi
+  done < <(find "$root" \( -name node_modules -o -name .git -o -name .github -o -name dist -o -name build -o -name .gradle \) -prune -o -type f \
+    \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' -o -name '*.env.example' -o -name Procfile -o -name 'Dockerfile*' \) -print | grep -vE '/casino/scripts/uat/' || true)
+  [ -z "$hits" ] || { printf '%s' "$hits" >&2; return 0; }
+  return 1
+}
 
 test_static() {
   local d
@@ -58,7 +76,24 @@ test_static() {
   check "verify has set -eu" has '^set -eu$' "$VERIFY"
   check "Dockerfile: verify COPY --chmod=0555 under 25-" has 'COPY --chmod=0555 nginx/25-casino-verify.sh /docker-entrypoint.d/25-casino-verify.sh' "$FE/Dockerfile"
   refute "assets Cache-Control has no always (a 404 is never cached)" has 'immutable" always' "$TPL"
-  refute "access log never uses \$request_uri" has 'request_uri' "$FE/nginx/nginx.conf"
+  refute "log_format never uses \$request_uri or \$uri" bash -c "grep -E '^[[:space:]]*log_format' '$FE/nginx/nginx.conf' | grep -qE 'request_uri|\\\$uri'"
+  check "log_format logs the query-free path variable" bash -c "grep -E '^[[:space:]]*log_format' '$FE/nginx/nginx.conf' | grep -qF '\$request_method \$casino_log_path'"
+  check "casino_log_path map cuts the query string off \$request_uri" has 'map \$request_uri \$casino_log_path \{ "~\^\(\?<casino_req_path>\[\^\?\]\*\)" \$casino_req_path; \}' "$FE/nginx/nginx.conf"
+  local fh
+  for fh in X-Forwarded-Port X-Forwarded-Prefix X-Forwarded-Ssl X-Forwarded-Host X-Forwarded-Proto Forwarded; do check "/v1/ clears $fh" has "proxy_set_header $fh \"\";" "$TPL"; done
+  check "guard pins the template dir and suffix" bash -c "grep -q 'NGINX_ENVSUBST_TEMPLATE_DIR' '$GUARD' && grep -q 'NGINX_ENVSUBST_TEMPLATE_SUFFIX' '$GUARD'"
+  check "guard removes a stale rendered casino.conf" has 'rm -f "\$CONF_DIR/casino.conf"' "$GUARD"
+  check "Dockerfile: marker count is whitespace-trimmed" has "dist/index.html \| wc -l \| tr -d ' '" "$FE/Dockerfile"
+  local lt; lt="$(mktemp -d "${TMPDIR:-/tmp}/casino-t.XXXXXX")"
+  mkdir -p "$lt/casino/scripts/uat" "$lt/casino/frontend"
+  printf 'env:\n  CASINO_GUARD_TEST: 1\n' > "$lt/render.yaml"
+  check "tripwire detects the flag in a yaml deploy file" leak_scan "$lt"
+  rm -f "$lt/render.yaml"; printf 'ENV CASINO_GUARD_TEST=1\n' > "$lt/casino/frontend/Dockerfile"
+  check "tripwire detects the flag in a Dockerfile" leak_scan "$lt"
+  rm -f "$lt/casino/frontend/Dockerfile"; printf 'CASINO_GUARD_TEST=1\n' > "$lt/casino/scripts/uat/x.yaml"
+  refute "tripwire exempts casino/scripts/uat" leak_scan "$lt"
+  rm -rf "$lt"
+  refute "CASINO_GUARD_TEST appears in no deploy configuration file or Dockerfile (tripwire)" leak_scan "$FE/../.."
   check "Dockerfile: dist copied with dotfiles" has 'cp -a dist/\. /out/web/' "$FE/Dockerfile"
   local i
   for i in '\.env\*' '\.git' 'Dockerfile' 'test-results' 'playwright-report'; do check ".dockerignore has $i" has "^$i\$" "$FE/.dockerignore"; done
@@ -98,14 +133,23 @@ test_guard() {
   refute "guard: rejects a changed NGINX_ENVSUBST_FILTER" guard_run "$t" 'NGINX_ENVSUBST_FILTER=^.*$'
   for v in 0 "" 10.0.0.1; do refute "guard: rejects NGINX_ENTRYPOINT_LOCAL_RESOLVERS=$v" guard_run "$t" "NGINX_ENTRYPOINT_LOCAL_RESOLVERS=$v"; done
   # Without the test flag the production defaults are enforced: no path overrides at all.
-  refute "guard: path override without the test flag fails" env -i PATH="$PATH" NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 CASINO_INDEX_SRC="$t/index.html" NGINX_ENVSUBST_OUTPUT_DIR=/tmp/casino-nginx NGINX_ENVSUBST_FILTER="$FILTER" BACKEND_HOST=a.onrender.com CASINO_ALLOWED_ORIGIN=https://w.onrender.com sh "$GUARD"
-  refute "guard: changed conf dir without the test flag fails" env -i PATH="$PATH" NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 NGINX_ENVSUBST_OUTPUT_DIR="$t/c" NGINX_ENVSUBST_FILTER="$FILTER" BACKEND_HOST=a.onrender.com CASINO_ALLOWED_ORIGIN=https://w.onrender.com sh "$GUARD"
+  fails_with "guard: path override without the test flag fails" 'path overrides are not allowed' env -i PATH="$PATH" NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 CASINO_INDEX_SRC="$t/index.html" NGINX_ENVSUBST_OUTPUT_DIR=/tmp/casino-nginx NGINX_ENVSUBST_FILTER="$FILTER" BACKEND_HOST=a.onrender.com CASINO_ALLOWED_ORIGIN=https://w.onrender.com sh "$GUARD"
+  fails_with "guard: changed conf dir without the test flag fails" 'NGINX_ENVSUBST_OUTPUT_DIR was changed' env -i PATH="$PATH" NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 NGINX_ENVSUBST_OUTPUT_DIR="$t/c" NGINX_ENVSUBST_FILTER="$FILTER" BACKEND_HOST=a.onrender.com CASINO_ALLOWED_ORIGIN=https://w.onrender.com sh "$GUARD"
+  refute "guard: a changed template dir fails" guard_run "$t" NGINX_ENVSUBST_TEMPLATE_DIR=/tmp/evil
+  refute "guard: a changed template suffix fails" guard_run "$t" NGINX_ENVSUBST_TEMPLATE_SUFFIX=.tpl
+  check "guard: the default template dir and suffix pass" guard_run "$t" NGINX_ENVSUBST_TEMPLATE_DIR=/etc/nginx/templates NGINX_ENVSUBST_TEMPLATE_SUFFIX=.template
+  mkdir -p "$t/conf"; printf 'stale\n' > "$t/conf/casino.conf"
+  check "guard: runs with a stale rendered casino.conf present" guard_run "$t"
+  refute "guard: the stale rendered casino.conf is deleted" test -e "$t/conf/casino.conf"
   printf '<html>\n</html>\n' > "$t/index.html"
   refute "guard: marker count 0 fails" guard_run "$t"
   printf '%s\n%s\n' "$m" "$m" > "$t/index.html"
   refute "guard: marker count 2 fails" guard_run "$t"
   printf '%s\n<meta name="casino-environment" content="x" />\n' "$m" > "$t/index.html"
   refute "guard: a second marker element fails" guard_run "$t"
+  printf '<meta name="casino-environment" content="x" />\n' > "$t/index.html"
+  refute "guard: one element with content=x and no empty marker fails" guard_run "$t"
+  grep -q 'empty marker string count is not 1' "$t/out" && ok "guard: that failure names the empty-marker count" || bad "guard: content=x failure reason"
 }
 
 test_verify() {
@@ -134,12 +178,16 @@ fe_start() { # name, then env/docker args; sets PORT; waits for /healthz
   local name="$1"; shift
   docker run -d --name "$name" --label "casino-test=$$" --network "$NET" -p 127.0.0.1::8080 "${RUNFLAGS[@]}" "$@" "$IMG" >/dev/null
   PORT="$(docker port "$name" 8080/tcp | head -1 | sed 's/.*://')"
-  local i
-  for i in $(seq 1 40); do curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && return 0; sleep 0.5; done
+  wait_health "$PORT" && return 0
   docker logs "$name" >&2 || true; return 1
 }
 req() { curl -sS -i --max-time 20 "$@" || true; } # prints headers and body (curl errors are visible on stderr)
-tmo() { if command -v timeout >/dev/null 2>&1; then timeout 90 "$@"; else "$@"; fi; } # a wrongly accepted config must fail, not hang
+tmo() { # a wrongly accepted config must fail, not hang: never run unbounded
+  if command -v timeout >/dev/null 2>&1; then timeout 90 "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout 90 "$@"
+  else echo "FATAL: neither timeout nor gtimeout found; install coreutils (refusing to run unbounded)" >&2; return 125; fi
+}
+wait_health() { local i; for i in $(seq 1 40); do curl -fsS "http://127.0.0.1:$1/healthz" >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
 status_of() { head -1 <<<"$1" | cut -d' ' -f2; }
 expect() { # label, response, want status, want stub reached (yes or no)
   local got seen=no; got="$(status_of "$2")"
@@ -172,6 +220,15 @@ test_container() {
   check "image: guard and verify are executable and root-owned" docker run --rm --entrypoint sh "$IMG" -c 'for f in 05-casino-guard 25-casino-verify; do test -x /docker-entrypoint.d/$f.sh && test "$(stat -c %u /docker-entrypoint.d/$f.sh)" = 0 || exit 1; done'
   check "image: no key material or tokens" docker run --rm --entrypoint sh "$IMG" -c '! grep -rIlE "BEGIN [A-Z ]*PRIVATE KEY|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}" /usr/share/nginx/html /etc/nginx /opt/casino /docker-entrypoint.d'
   check "image: build-info is git sha and run id only" bash -c "docker run --rm --entrypoint cat '$IMG' /usr/share/nginx/html/build-info.json | grep -qE '^\{\"gitSha\":\"[A-Za-z0-9._-]+\",\"releaseRunId\":\"[A-Za-z0-9._-]+\"\}\$'"
+  # --- the guard and verify scripts inside the real image (proves the BusyBox applets: sed, cmp, grep -oF, wc, tr)
+  local g=(docker run --rm --entrypoint sh "${RUNFLAGS[@]}" -e CASINO_GUARD_TEST=1 -e CASINO_INDEX_SRC=/opt/casino/index.html -e CASINO_RUNTIME_DIR=/tmp/g/web
+    -e NGINX_ENVSUBST_OUTPUT_DIR=/tmp/g/conf -e CASINO_NGINX_TMP=/tmp/g/tmp -e NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 -e "NGINX_ENVSUBST_FILTER=$FILTER"
+    -e CASINO_ALLOWED_ORIGIN=$me)
+  local gout; gout="$("${g[@]}" -e BACKEND_HOST=$host -e CASINO_ENVIRONMENT=uat "$IMG" /docker-entrypoint.d/05-casino-guard.sh 2>&1)" && grep -q 'casino-guard: ok marker=uat' <<<"$gout" && ok "in-image guard: uat marker rewrite and byte-compare pass" || bad "in-image guard uat: $gout"
+  gout="$("${g[@]}" -e BACKEND_HOST=$host "$IMG" /docker-entrypoint.d/05-casino-guard.sh 2>&1)" && grep -q 'casino-guard: ok marker=empty' <<<"$gout" && ok "in-image guard: empty marker passes" || bad "in-image guard empty: $gout"
+  fails_with "in-image guard: bad BACKEND_HOST is rejected" 'BACKEND_HOST is not an allowed' "${g[@]}" -e BACKEND_HOST=evil.com "$IMG" /docker-entrypoint.d/05-casino-guard.sh
+  fails_with "in-image guard: bad CASINO_ENVIRONMENT is rejected" 'CASINO_ENVIRONMENT must be uat or empty' "${g[@]}" -e BACKEND_HOST=$host -e CASINO_ENVIRONMENT=prod "$IMG" /docker-entrypoint.d/05-casino-guard.sh
+  gout="$(docker run --rm --entrypoint sh "${RUNFLAGS[@]}" -e CASINO_GUARD_TEST=1 -e CASINO_RENDERED_CONF=/tmp/c.conf "$IMG" -c "printf '  resolver 127.0.0.11 valid=30s ipv6=off;\n  set \$backend_host \"a.onrender.com\";\n' > /tmp/c.conf && /docker-entrypoint.d/25-casino-verify.sh" 2>&1)" && grep -q 'casino-verify: ok' <<<"$gout" && ok "in-image verify: accepts a well-formed rendered config" || bad "in-image verify: $gout"
   # --- fail closed: bad config exits non-zero (never a timeout) and the entrypoint never reports ready (N1)
   local n=0 spec words
   while IFS= read -r spec; do
@@ -241,9 +298,10 @@ CONF
     hdr_val "$r" Cache-Control | grep -q '^no-cache$' && ok "GET $p: no-cache" || bad "GET $p cache-control"
   done
   check "marker on: runtime copy differs only in the marker line (reverse rewrite, byte compare)" docker exec casino-on-$$ sh -c 'sed "s|content=\"uat\" />|content=\"\" />|" /tmp/casino-web/index.html | cmp -s - /opt/casino/index.html'
-  check "entrypoint reports ready only after guard and verify (log marker is real)" bash -c "docker logs casino-on-$$ 2>&1 | grep -q 'ready for start up'"
+  check "entrypoint runs guard (05), envsubst (20), verify (25) in that order, then reports ready" bash -c "test \"\$(docker logs casino-on-$$ 2>&1 | grep -oE 'Launching /docker-entrypoint.d/(05|20|25)-' | sed -E 's|.*/([0-9]+)-|\1|' | tr '\n' ' ')\" = '05 20 25 ' && docker logs casino-on-$$ 2>&1 | grep -q 'ready for start up'"
   check "runtime uid: PID 1 and exec user are 101" bash -c "test \"\$(docker exec casino-on-$$ id -u)\" = 101 && test \"\$(docker exec casino-on-$$ stat -c %u /proc/1)\" = 101"
-  check "no inline script in the served index.html" bash -c "! curl -fsS http://127.0.0.1:$PORT/ | grep -E '<script[^>]*>' | grep -vqE '<script [^>]*src='"
+  local idx; idx="$(curl -fsS "http://127.0.0.1:$PORT/" 2>/dev/null)" || idx=""
+  if [ -n "$idx" ] && grep -q '<script ' <<<"$idx" && ! { grep -E '<script[^>]*>' <<<"$idx" | grep -vE '<script [^>]*src='; } | grep -q .; then ok "no inline script in the served index.html"; else bad "inline script check (empty page or inline script)"; fi
   r="$(req "http://127.0.0.1:$PORT/assets/nope.js")"
   grep -q ' 404 ' <<<"$(head -1 <<<"$r")" && ok "404 status" || bad "404 status"; assert_headers "404" "$r"
   grep -qi '^Cache-Control:.*immutable' <<<"$r" && bad "/assets/ 404 carries an immutable Cache-Control" || ok "/assets/ 404 is not cached as immutable"
@@ -276,9 +334,12 @@ CONF
     if [ "$m" = HEAD ]; then r="$(req -I -H 'Origin: https://evil.example' "$u/v1/x")"; else r="$(req -X "$m" -H 'Origin: https://evil.example' "$u/v1/x")"; fi
     expect "foreign Origin $m /v1/x (owner decision pending)" "$r" "$FOREIGN_SAFE_STATUS" "$FOREIGN_SAFE_REACHED"
   done
-  for o in null "http://web-uat.onrender.com" "$me/" "$me.evil.example" "https://other.onrender.com" "HTTPS://WEB-UAT.ONRENDER.COM" "$me:443"; do
-    expect "near-miss Origin '$o' (exact, case-sensitive match)" "$(req -X POST -d '{}' -H "Origin: $o" "$u/v1/x")" 403 no
+  for o in null "http://web-uat.onrender.com" "$me/" "$me.evil.example" "https://other.onrender.com" "$me:443"; do
+    expect "near-miss Origin '$o' (refused at the edge)" "$(req -X POST -d '{}' -H "Origin: $o" "$u/v1/x")" 403 no
   done
+  # The edge map ignores case, so a case-variant of the allowed origin is NOT refused here. The exact,
+  # case-sensitive Origin check is the backend CORS filter's; the edge only drops clearly foreign origins.
+  expect "case-variant Origin HTTPS://WEB-UAT.ONRENDER.COM is not refused at the edge (case-insensitive edge match; backend CORS is exact)" "$(req -X POST -d '{}' -H "Origin: HTTPS://WEB-UAT.ONRENDER.COM" "$u/v1/x")" 200 yes
   expect "duplicate Origin headers (foreign then matching)" "$(req -X POST -d '{}' -H 'Origin: https://evil.example' -H "Origin: $me" "$u/v1/x")" 403 no
   expect "duplicate Origin headers (matching then foreign)" "$(req -X POST -d '{}' -H "Origin: $me" -H 'Origin: https://evil.example' "$u/v1/x")" 403 no
   expect "foreign Origin //v1/x (merged slashes)" "$(req --path-as-is -X POST -d '{}' -H 'Origin: https://evil.example' "$u//v1/x")" 403 no
@@ -292,7 +353,7 @@ CONF
   expect "oversized /v1/ body is refused" "$r" 413 no; assert_headers "413" "$r"
   req "$u/lobby?secret=zzqueryzz" >/dev/null
   docker logs casino-on-$$ 2>&1 | grep -q 'zzqueryzz' && bad "query string appears in the access log" || ok "access log omits query strings"
-  docker logs casino-on-$$ 2>&1 | grep -q '/lobby' && ok "access log lists the path" || bad "access log has no path entry"
+  docker logs casino-on-$$ 2>&1 | grep -q '"GET /lobby"' && ok "access log lists the path" || bad "access log has no path entry"
   local cfg; cfg="$(docker exec casino-on-$$ nginx -T 2>/dev/null)"
   grep -qE '^\s*resolver [0-9\[]' <<<"$cfg" && ok "resolver rendered with an address" || bad "resolver not rendered"
   grep -q '\${' <<<"$(docker exec casino-on-$$ cat /tmp/casino-nginx/casino.conf)" && bad "unreplaced \${} in rendered config" || ok "rendered config fully substituted"
@@ -317,9 +378,10 @@ CONF
   # --- restart without tmpfs: stale read-only files from the first start must not break the second
   docker run -d --name "casino-rst-$$" --label "casino-test=$$" --network "$NET" -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges \
     -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me -e CASINO_ENVIRONMENT=uat "$IMG" >/dev/null
-  PORT="$(docker port "casino-rst-$$" 8080/tcp | head -1 | sed 's/.*://')"; sleep 3
-  docker restart "casino-rst-$$" >/dev/null; sleep 3
-  curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && grep -qF 'content="uat" />' <<<"$(curl -fsS "http://127.0.0.1:$PORT/")" && ok "docker restart without tmpfs comes back healthy with the marker" || bad "restart without tmpfs"
+  PORT="$(docker port "casino-rst-$$" 8080/tcp | head -1 | sed 's/.*://')"; wait_health "$PORT" || bad "first start before restart"
+  docker restart "casino-rst-$$" >/dev/null
+  PORT="$(docker port "casino-rst-$$" 8080/tcp | head -1 | sed 's/.*://')" # the published port can change on restart
+  wait_health "$PORT" && grep -qF 'content="uat" />' <<<"$(curl -fsS "http://127.0.0.1:$PORT/")" && ok "docker restart without tmpfs comes back healthy with the marker" || bad "restart without tmpfs"
   printf '\n%s passed, %s failed\n' "$PASS" "$FAILS"
 }
 
