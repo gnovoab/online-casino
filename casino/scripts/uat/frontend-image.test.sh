@@ -3,7 +3,7 @@
 #   frontend-image.test.sh static            config assertions on the repo files (no docker)
 #   frontend-image.test.sh guard             05-casino-guard.sh and 25-casino-verify.sh logic in a temp dir (no docker)
 #   frontend-image.test.sh container IMAGE   container-level tests (needs docker, openssl, curl)
-# NOT wired into CI yet (that is step S1b, a separate PR); until it is, run it by hand.
+# Runs in CI in the frontend-image job of .github/workflows/casino-ci.yml (static, guard, then container).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FE="$(cd "$HERE/../../frontend" && pwd)"
@@ -28,19 +28,27 @@ fails_with() { # name, message pattern, command...: must exit non-zero AND print
   if out="$("$@" 2>&1)"; then bad "$name (unexpectedly passed)"; elif grep -q -- "$pat" <<<"$out"; then ok "$name"; else bad "$name (failed without: $pat)"; fi
 }
 # Tripwire (owner request): the test-only flag must never reach a deploy configuration file. Scans
-# yaml/yml/json/.env.example/Procfile and every Dockerfile (non-comment lines) under ROOT; the guard and test
-# directories are exempt, and so is .github (CI wiring is not deploy configuration). Returns 0 if a leak is found.
+# yaml/yml/json/toml, *.env*, Procfile, *.conf, *.template, *.sh and every Dockerfile (non-comment lines) under ROOT.
+# Exempt: the test directory casino/scripts/uat, a docker-entrypoint.d directory, and the two guard scripts themselves
+# (casino/frontend/nginx/05-casino-guard.sh and 25-casino-verify.sh). .github is scanned (it holds no flag).
+# Returns 0 if a leak is found (the leaking files go to stderr).
 leak_scan() {
-  local root="$1" f hits=""
+  local root="$1" f hits="" body
   while IFS= read -r f; do
-    if [[ "$f" == */Dockerfile* ]]; then
-      if grep -v '^[[:space:]]*#' "$f" | grep -q 'CASINO_GUARD_TEST'; then hits="$hits$f"$'\n'; fi
-    elif grep -q 'CASINO_GUARD_TEST' "$f"; then hits="$hits$f"$'\n'; fi
-  done < <(find "$root" \( -name node_modules -o -name .git -o -name .github -o -name dist -o -name build -o -name .gradle \) -prune -o -type f \
-    \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' -o -name '*.env.example' -o -name Procfile -o -name 'Dockerfile*' \) -print | grep -vE '/casino/scripts/uat/' || true)
+    if [[ "$f" == */Dockerfile* ]]; then body="$(grep -v '^[[:space:]]*#' "$f" || true)"; else body="$(cat "$f")"; fi
+    if grep -q 'CASINO_GUARD_TEST' <<<"$body"; then hits="$hits$f"$'\n'; fi
+  done < <(scan_files "$root")
   [ -z "$hits" ] || { printf '%s' "$hits" >&2; return 0; }
   return 1
 }
+scan_files() {
+  find "$1" \( -name node_modules -o -name .git -o -name dist -o -name build -o -name .gradle \) -prune -o -type f \
+    \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' -o -name '*.toml' -o -name '*.env*' -o -name Procfile -o -name 'Dockerfile*' \
+       -o -name '*.conf' -o -name '*.template' -o -name '*.sh' \) -print \
+    | grep -vE '/casino/scripts/uat/|/docker-entrypoint\.d/|/casino/frontend/nginx/(05-casino-guard|25-casino-verify)\.sh$' || true
+}
+# A log capture is clean only if it is non-empty and matches no leak pattern (capture first: no pipe, so no SIGPIPE under pipefail).
+log_clean() { local text="$1" pat="$2"; [ -n "$text" ] && ! grep -qE "$pat" <<<"$text"; }
 
 test_static() {
   local d
@@ -90,17 +98,43 @@ test_static() {
   check "tripwire detects the flag in a yaml deploy file" leak_scan "$lt"
   rm -f "$lt/render.yaml"; printf 'ENV CASINO_GUARD_TEST=1\n' > "$lt/casino/frontend/Dockerfile"
   check "tripwire detects the flag in a Dockerfile" leak_scan "$lt"
-  rm -f "$lt/casino/frontend/Dockerfile"; printf 'CASINO_GUARD_TEST=1\n' > "$lt/casino/scripts/uat/x.yaml"
+  rm -f "$lt/casino/frontend/Dockerfile"
+  local ext
+  for ext in a.toml a.env a.env.example a.conf a.template a.sh .github/workflows/w.yml; do
+    mkdir -p "$lt/$(dirname "$ext")"; printf 'X=CASINO_GUARD_TEST\n' > "$lt/$ext"
+    check "tripwire detects the flag in $ext" leak_scan "$lt"
+    rm -f "$lt/$ext"
+  done
+  printf 'CASINO_GUARD_TEST=1\n' > "$lt/casino/scripts/uat/x.yaml"
   refute "tripwire exempts casino/scripts/uat" leak_scan "$lt"
+  printf 'CASINO_GUARD_TEST=1\n' > "$lt/casino/scripts/uat/y.sh"
+  refute "tripwire exempts shell scripts under casino/scripts/uat" leak_scan "$lt"
+  mkdir -p "$lt/casino/frontend/nginx"; printf 'CASINO_GUARD_TEST=1\n' > "$lt/casino/frontend/nginx/05-casino-guard.sh"
+  refute "tripwire exempts the guard script itself" leak_scan "$lt"
+  printf 'CASINO_GUARD_TEST=1\n' > "$lt/casino/frontend/nginx/casino.conf.template"
+  check "tripwire does not exempt other nginx files" leak_scan "$lt"
   rm -rf "$lt"
   refute "CASINO_GUARD_TEST appears in no deploy configuration file or Dockerfile (tripwire)" leak_scan "$FE/../.."
+  local nscan pat t; nscan="$(scan_files "$FE/../.." | wc -l | tr -d ' ')"
+  [ "$nscan" -gt 0 ] && ok "tripwire scanned $nscan files (non-empty scan set)" || bad "tripwire scan set is empty"
+  for pat in toml env conf template sh; do
+    t="$(scan_files "$FE/../.." | grep -cE "\\.$pat\$|\\.$pat\\." || true)"
+    printf 'info tripwire scanned %s files of type %s\n' "$t" "$pat"
+  done
+  check "log check passes a clean non-empty log" log_clean "listening on 8080" 'a.onrender.com|PATH='
+  refute "log check fails when a leak line is injected" log_clean $'listening\nupstream a.onrender.com refused' 'a.onrender.com|PATH='
+  refute "log check fails on an empty capture" log_clean "" 'a.onrender.com|PATH='
   # Every COPY destination directory must be created with an explicit mkdir -m 0755 or already exist in the base image.
-  local cd base_dirs=" /etc/nginx /usr/share/nginx/html /docker-entrypoint.d "
+  local cd base_dirs=" /etc/nginx /usr/share/nginx/html /docker-entrypoint.d " cdirs req
+  cdirs="$(sed -n 's/^COPY .*[[:space:]]\(\/[^[:space:]]*\)$/\1/p' "$FE/Dockerfile" | awk '/\/$/ { sub(/\/$/, ""); print; next } { sub(/\/[^\/]*$/, ""); print }' | LC_ALL=C sort -u | grep -v '^$' || true)"
+  for req in /opt/casino /etc/nginx/templates /etc/nginx/snippets; do
+    grep -qxF "$req" <<<"$cdirs" && ok "Dockerfile: COPY destination set contains $req" || bad "Dockerfile: COPY destination set lacks $req (extraction failed or Dockerfile changed)"
+  done
   while IFS= read -r cd; do
     case "$base_dirs" in *" $cd "*) ok "Dockerfile: COPY dir $cd exists in the base image" ;;
       *) grep -qE "^RUN mkdir -p -m 0755( .*)? $cd( |\$)" "$FE/Dockerfile" && ok "Dockerfile: COPY dir $cd is created with mkdir -m 0755" || bad "Dockerfile: COPY dir $cd is neither in the base image nor created with mkdir -p -m 0755" ;;
     esac
-  done < <(sed -n 's/^COPY .*[[:space:]]\(\/[^[:space:]]*\)$/\1/p' "$FE/Dockerfile" | awk '/\/$/ { sub(/\/$/, ""); print; next } { sub(/\/[^\/]*$/, ""); print }' | sort -u | grep -v '^$' || true)
+  done <<<"$cdirs"
   [ "$(grep -c '^COPY --from=build /out/web/ /usr/share/nginx/html/' "$FE/Dockerfile")" = 1 ] && ok "Dockerfile: web root COPY target is the base-image directory" || bad "Dockerfile: web root COPY changed"
   check "Dockerfile: dist copied with dotfiles" has 'cp -a dist/\. /out/web/' "$FE/Dockerfile"
   local i
@@ -191,11 +225,11 @@ fe_start() { # name, then env/docker args; sets PORT; waits for /healthz
 }
 req() { curl -sS -i --max-time 20 "$@" || true; } # prints headers and body (curl errors are visible on stderr)
 tmo() { # a wrongly accepted config must fail, not hang: never run unbounded
-  if command -v timeout >/dev/null 2>&1; then timeout 90 "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout 90 "$@"
+  if command -v timeout >/dev/null 2>&1; then timeout 40 "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout 40 "$@"
   else echo "FATAL: neither timeout nor gtimeout found; install coreutils (refusing to run unbounded)" >&2; return 125; fi
 }
-wait_health() { local i; for i in $(seq 1 40); do curl -fsS "http://127.0.0.1:$1/healthz" >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
+wait_health() { local i; for i in $(seq 1 40); do curl -fsS --max-time 2 "http://127.0.0.1:$1/healthz" >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
 status_of() { head -1 <<<"$1" | cut -d' ' -f2; }
 expect() { # label, response, want status, want stub reached (yes or no)
   local got seen=no; got="$(status_of "$2")"
@@ -203,15 +237,16 @@ expect() { # label, response, want status, want stub reached (yes or no)
   if [ "$got" = "$3" ] && [ "$seen" = "$4" ]; then ok "$1 (status $3, stub reached: $4)"; else bad "$1: status $got stub reached $seen, wanted $3 and $4"; fi
 }
 hdr_count() { printf '%s' "$1" | tr -d '\r' | grep -ciE "^$2:" || true; }
-hdr_val() { printf '%s' "$1" | tr -d '\r' | grep -iE "^$2:" | head -1 | cut -d' ' -f2-; }
+hdr_val() { printf '%s' "$1" | tr -d '\r' | grep -iE "^$2:" | sed -n 1p | cut -d' ' -f2-; }
 
 assert_headers() { # label, response
   local label="$1" r="$2" h
   for h in Content-Security-Policy Strict-Transport-Security X-Content-Type-Options Referrer-Policy Cross-Origin-Opener-Policy Permissions-Policy X-Robots-Tag; do
     [ "$(hdr_count "$r" "$h")" = 1 ] && ok "$label: exactly one $h" || bad "$label: $h count is $(hdr_count "$r" "$h")"
   done
-  hdr_val "$r" Server | grep -qE 'nginx/[0-9]' && bad "$label: Server leaks version" || ok "$label: no server version"
-  hdr_val "$r" Content-Security-Policy | grep -q "stub" && bad "$label: backend CSP leaked" || ok "$label: CSP is ours"
+  local sv csp; sv="$(hdr_val "$r" Server)"; csp="$(hdr_val "$r" Content-Security-Policy)"
+  grep -qE 'nginx/[0-9]' <<<"$sv" && bad "$label: Server leaks version" || ok "$label: no server version"
+  grep -q "stub" <<<"$csp" && bad "$label: backend CSP leaked" || ok "$label: CSP is ours"
 }
 
 test_container() {
@@ -221,7 +256,7 @@ test_container() {
   # --- image facts
   check "image: non-root user 101" test "$(docker image inspect -f '{{.Config.User}}' "$IMG")" = 101
   # nginx:alpine declares EXPOSE 80 and a Dockerfile cannot remove an inherited EXPOSE: 8080 must be present and nothing else but 80.
-  check "image: exposes 8080 and nothing beyond the inherited 80" bash -c "p=\$(docker image inspect -f '{{range \$k, \$v := .Config.ExposedPorts}}{{\$k}} {{end}}' '$IMG' | tr ' ' '\n' | grep -v '^\$' | sort | tr '\n' ' '); case \"\$p\" in '8080/tcp '|'80/tcp 8080/tcp ') exit 0 ;; *) echo \"exposed: \$p\" >&2; exit 1 ;; esac"
+  check "image: exposes 8080 and nothing beyond the inherited 80" bash -c "p=\$(docker image inspect -f '{{range \$k, \$v := .Config.ExposedPorts}}{{\$k}} {{end}}' '$IMG' | tr ' ' '\n' | grep -v '^\$' | LC_ALL=C sort | tr '\n' ' '); case \"\$p\" in '8080/tcp '|'80/tcp 8080/tcp ') exit 0 ;; *) echo \"exposed: \$p\" >&2; exit 1 ;; esac"
   check "image: OCI revision and source labels" bash -c "docker image inspect -f '{{index .Config.Labels \"org.opencontainers.image.revision\"}} {{index .Config.Labels \"org.opencontainers.image.source\"}}' '$IMG' | grep -qE '^[A-Za-z0-9._-]+ https://github.com/'"
   check "image: uid 101 can read the template and snippet" docker run --rm --entrypoint sh "$IMG" -c 'test -r /etc/nginx/templates/casino.conf.template && test -r /etc/nginx/snippets/security-headers.conf && test -r /etc/nginx/nginx.conf && test -x /etc/nginx/templates && test -x /etc/nginx/snippets'
   check "image: CA bundle exists and is non-empty" docker run --rm --entrypoint sh "$IMG" -c 'test -s /etc/ssl/certs/ca-certificates.crt'
@@ -308,10 +343,13 @@ CONF
     hdr_val "$r" Cache-Control | grep -q '^no-cache$' && ok "GET $p: no-cache" || bad "GET $p cache-control"
   done
   check "marker on: runtime copy differs only in the marker line (reverse rewrite, byte compare)" docker exec casino-on-$$ sh -c 'sed "s|content=\"uat\" />|content=\"\" />|" /tmp/casino-web/index.html | cmp -s - /opt/casino/index.html'
-  check "entrypoint runs guard (05), envsubst (20), verify (25) in that order, then reports ready" bash -c "test \"\$(docker logs casino-on-$$ 2>&1 | grep -oE 'Launching /docker-entrypoint.d/(05|20|25)-' | sed -E 's|.*/([0-9]+)-|\1|' | tr '\n' ' ')\" = '05 20 25 ' && docker logs casino-on-$$ 2>&1 | grep -q 'ready for start up'"
+  local elog order; elog="$(docker logs casino-on-$$ 2>&1 || true)"
+  order="$(grep -oE 'Launching /docker-entrypoint.d/(05|20|25)-' <<<"$elog" | sed -E 's|.*/([0-9]+)-|\1|' | tr '\n' ' ')"
+  [ "$order" = '05 20 25 ' ] && grep -q 'ready for start up' <<<"$elog" && ok "entrypoint runs guard (05), envsubst (20), verify (25) in that order, then reports ready" || bad "entrypoint order '$order' or no ready line"
   check "runtime uid: PID 1 and exec user are 101" bash -c "test \"\$(docker exec casino-on-$$ id -u)\" = 101 && test \"\$(docker exec casino-on-$$ stat -c %u /proc/1)\" = 101"
   local idx; idx="$(curl -fsS "http://127.0.0.1:$PORT/" 2>/dev/null)" || idx=""
-  if [ -n "$idx" ] && grep -q '<script ' <<<"$idx" && ! { grep -E '<script[^>]*>' <<<"$idx" | grep -vE '<script [^>]*src='; } | grep -q .; then ok "no inline script in the served index.html"; else bad "inline script check (empty page or inline script)"; fi
+  local inl; inl="$(grep -E '<script[^>]*>' <<<"$idx" | grep -vE '<script [^>]*src=' || true)"
+  if [ -n "$idx" ] && grep -q '<script ' <<<"$idx" && [ -z "$inl" ]; then ok "no inline script in the served index.html"; else bad "inline script check (empty page or inline script)"; fi
   r="$(req "http://127.0.0.1:$PORT/assets/nope.js")"
   grep -q ' 404 ' <<<"$(head -1 <<<"$r")" && ok "404 status" || bad "404 status"; assert_headers "404" "$r"
   grep -qi '^Cache-Control:.*immutable' <<<"$r" && bad "/assets/ 404 carries an immutable Cache-Control" || ok "/assets/ 404 is not cached as immutable"
@@ -369,7 +407,8 @@ CONF
   local cfg; cfg="$(docker exec casino-on-$$ nginx -T 2>/dev/null)"
   grep -qE '^\s*resolver [0-9\[]' <<<"$cfg" && ok "resolver rendered with an address" || bad "resolver not rendered"
   grep -q '\${' <<<"$(docker exec casino-on-$$ cat /tmp/casino-nginx/casino.conf)" && bad "unreplaced \${} in rendered config" || ok "rendered config fully substituted"
-  ! docker logs casino-on-$$ 2>&1 | grep -qE "$host|$me|PATH=" && ok "logs contain no hostnames, origins or env dumps" || bad "logs leak config"
+  alog="$(docker logs casino-on-$$ 2>&1 || true)" # re-captured after the nginx -T and cat execs
+  log_clean "$alog" "$host|$me|PATH=" && ok "logs are non-empty and contain no hostnames, origins or env dumps" || bad "logs empty or leak config"
   # --- marker off (unset), read-only flags already applied
   fe_start casino-off-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start marker-off container"; return; }
   for p in / /lobby; do
