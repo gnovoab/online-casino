@@ -27,7 +27,7 @@ describe("UatBanner (#243)", () => {
     expect(banner).toHaveClass("banner-warning");
   });
 
-  it.each([null, "", "local", "production", "uat-not"])(
+  it.each([null, "", "local", "production", "uat-not", "UAT", " uat "])(
     "renders nothing when the marker is %j",
     (content) => {
       setEnvironment(content);
@@ -37,9 +37,11 @@ describe("UatBanner (#243)", () => {
   );
 
   it("ships index.html with an empty marker and noindex meta, and robots.txt disallowing all", () => {
-    const root = join(process.cwd());
+    const root = process.cwd();
     const html = readFileSync(join(root, "index.html"), "utf8");
-    expect(html).toMatch(/<meta name="casino-environment" content="" \/>/);
+    // Literal, exactly once (the container guard and Dockerfile depend on this exact string).
+    expect(html.split('<meta name="casino-environment" content="" />')).toHaveLength(2);
+    expect(html.split('<meta name="casino-environment"')).toHaveLength(2);
     expect(html).toMatch(/<meta name="robots" content="noindex, nofollow, noarchive" \/>/);
     expect(readFileSync(join(root, "public/robots.txt"), "utf8")).toBe(
       "User-agent: *\nDisallow: /\n",
