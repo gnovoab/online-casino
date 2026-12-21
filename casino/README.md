@@ -64,22 +64,22 @@ Dependency versions are pinned in `gradle/libs.versions.toml`. Lockfiles (`gradl
 
 ## Hosted UAT profile (`uat`)
 
-Hosted UAT runs the backend with `SPRING_PROFILES_ACTIVE=uat` only (board #241). The overlay is `backend/src/main/resources/application-uat.yml`. `UatStartupValidator` aborts startup, before any bean is created, if any of these hold: `dev` or `preview` is also active; JWT keys are missing or ephemeral; the identity-hash pepper is the dev default or decodes to fewer than 32 bytes; CORS origins are empty, wildcard, loopback or not `https://`; the database URL host is loopback or the URL lacks `sslmode=verify-full`; the JWT issuer or audience is blank or a shared default; internal services are enabled. Messages name properties, never values.
+Hosted UAT runs the backend with `SPRING_PROFILES_ACTIVE=uat` only (board #241). The overlay is `backend/src/main/resources/application-uat.yml`. `UatStartupValidator` aborts startup, before any bean is created, if any of these hold: `dev` or `preview` is also active; JWT keys are missing or ephemeral; the identity-hash pepper is the dev default, has any leading, trailing or inner whitespace, or decodes to fewer than 32 bytes; CORS origins are empty, wildcard, loopback or not `https://`; the database URL is unset, does not name exactly one direct (non-pooler) Neon host (`ep-*.aws.neon.tech`, no userinfo), carries a parameter outside the allowlist (`sslmode`, `sslfactory`, `sslrootcert`, `connectTimeout`, `socketTimeout`, `tcpKeepAlive`, `ApplicationName`, `channelBinding`), repeats a parameter, lacks exactly one `sslmode=verify-full`, or uses an `sslfactory` other than `org.postgresql.ssl.DefaultJavaSSLFactory` or `org.postgresql.ssl.LibPQFactory`; `spring.datasource.hikari.jdbc-url`, `spring.datasource.hikari.data-source-properties.*` and `spring.flyway.url`/`user`/`password` are set; the JWT issuer or audience is blank or a shared default; internal services are enabled; or an on/off switch holds a value that does not bind to a boolean (switches accept `true`, `1`, `yes`, `on` and their opposites, as the application does). Messages name properties, never values.
 
 Environment variable contract (names only; set them in the host's secret store, never in the repository):
 
 | Variable | Purpose |
 | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | Must be exactly `uat`. |
-| `DB_URL` | `jdbc:postgresql://<direct-neon-host>/<db>?sslmode=verify-full`; one non-loopback host. |
+| `DB_URL` | `jdbc:postgresql://<direct-neon-host>/<db>?sslmode=verify-full`; one direct Neon host, no userinfo; credentials only via `DB_USER` and `DB_PASSWORD`. The host pattern is an assumption about Neon's direct-endpoint format, kept as one constant in `UatStartupValidator`. |
 | `DB_USER`, `DB_PASSWORD` | Database credentials. |
 | `JWT_PRIVATE_KEY_PEM`, `JWT_PUBLIC_KEY_PEM` | UAT-only RS256 key pair (PKCS8 private, X.509 public). |
 | `CASINO_UAT_JWT_ISSUER`, `CASINO_UAT_JWT_AUDIENCE` | UAT-only values; must differ from every other environment. |
-| `IDENTITY_HASH_PEPPER` | Base64 of at least 32 random bytes, for example `openssl rand -base64 48`. |
+| `IDENTITY_HASH_PEPPER` | Base64 of at least 32 random bytes, for example `openssl rand -base64 48`. The string is used verbatim as the HMAC key (no trimming), so whitespace is rejected at startup; changing the pepper invalidates every existing identity hash. |
 | `CASINO_ALLOWED_ORIGIN` | The public `https://` UAT origin (exact, no path). |
 | `PORT` | Listen port (default 8080). |
 
-Pool bounds for the free-tier Neon cold start: `initialization-fail-timeout` 90 s, `connection-timeout` 30 s, maximum pool 5, minimum idle 0. The trusted-proxy regex stays at the base default; making it a property is left to S2. Seed and reset code never ships in the artifact (`UatSurfaceGuardTest`); the route inventory test (`UatRouteInventoryIntegrationTest`) fails on any route outside `openapi-phase-1.yaml`, JWKS and health.
+Pool bounds for the free-tier Neon cold start: `initialization-fail-timeout` 90 s, `connection-timeout` 30 s, maximum pool 5, minimum idle 0. The trusted-proxy regex stays at the base default; making it a property is left to S2. Seed and reset code never ships in the artifact (`UatSurfaceGuardTest`); `UatSurfaceGuardTest` is a name-based guard (class and resource names), not a behavioural check. The route inventory test (`UatRouteInventoryIntegrationTest`) fails on any route outside `openapi-phase-1.yaml`, the JWKS endpoint and `/error`; the health, API-docs and metrics endpoints are checked separately in the same class.
 
 ## Frontend
 

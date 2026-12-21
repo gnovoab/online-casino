@@ -14,12 +14,15 @@ public record JwtProperties(
     boolean allowEphemeralKeys,
     @Nullable String keyId) {
 
+  public static final String DEFAULT_ISSUER = "https://casino.gnovoab.com";
+  public static final String DEFAULT_AUDIENCE = "casino-api";
+
   public String effectiveIssuer() {
-    return (issuer == null || issuer.isBlank()) ? "https://casino.gnovoab.com" : issuer;
+    return (issuer == null || issuer.isBlank()) ? DEFAULT_ISSUER : issuer;
   }
 
   public String effectiveAudience() {
-    return (audience == null || audience.isBlank()) ? "casino-api" : audience;
+    return (audience == null || audience.isBlank()) ? DEFAULT_AUDIENCE : audience;
   }
 
   public long effectiveAccessTokenTtlSeconds() {

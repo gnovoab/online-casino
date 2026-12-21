@@ -43,7 +43,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  */
 @SpringBootTest(
     properties = {
-      "DB_URL=jdbc:postgresql://uat-db.example.test/casino?sslmode=verify-full",
+      "DB_URL=jdbc:postgresql://ep-uat-test.eu-west-2.aws.neon.tech/casino?sslmode=verify-full",
       "DB_USER=uat",
       "DB_PASSWORD=uat-test-only",
       "CASINO_ALLOWED_ORIGIN=https://uat.example.test",
