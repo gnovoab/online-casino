@@ -55,7 +55,8 @@ class FlywayFuturePinIntegrationTest {
   }
 
   @Test
-  @DisplayName("older-app configuration migrates and validates a DB holding an unknown future migration")
+  @DisplayName(
+      "older-app configuration migrates and validates a DB holding an unknown future migration")
   void olderAppToleratesFutureMigration(@TempDir Path extra) throws Exception {
     PGSimpleDataSource ds = dataSource("rollback_ok");
     migrateAsNewerRelease(ds, extra);
@@ -65,11 +66,10 @@ class FlywayFuturePinIntegrationTest {
     older.validate();
 
     assertThat(older.info().all())
-        .anySatisfy(
-            m -> {
-              assertThat(m.getVersion().getVersion()).isEqualTo("999");
-              assertThat(m.getState().isApplied()).isTrue();
-            });
+        .anySatisfy(m -> {
+          assertThat(m.getVersion().getVersion()).isEqualTo("999");
+          assertThat(m.getState().isApplied()).isTrue();
+        });
   }
 
   @Test
