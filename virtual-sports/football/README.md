@@ -125,19 +125,11 @@ Configuration. `bootRun` activates `dev` by default.
      runtime role cannot `CREATE TABLE`.
    - `KafkaTopicProvisioningIntegrationTest` — Testcontainers Kafka + expected topic
      partitions/cleanup/retention.
-5. **JaCoCo** — 85% line / 80% branch with non-vacuous `verifyJacocoScope`; Engine gates every
-   production package and subpackage (`engine` root plus `engine.*`, including `config`,
-   `infrastructure.outbox`, `league`, `match`, `odds`, `outbox`, `shared`, `simulation`,
-   `snapshot`) and `verifyJacocoScope` rejects ungated production packages or zero-line packages;
-   Sportsbook gates its root `sportsbook` bootstrap class plus all production subpackages via
-   `sportsbook` and `sportsbook.*` (including `auth.jwks`, `bet.placement`,
-   `bet.reconciliation`, `feed.consumer`, `feed.validation`, `quarantine.dlq`,
-   `quarantine.replay`, `readmodel.snapshot`, `settlement.worker`, `walletclient.http` and
-   `walletclient.resilience`) and rejects any measured Sportsbook production package (root or
-   subpackage) that is unmatched or has zero measured lines.
-
-Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%,
-`failWhenNoMutations=true` for both modules, reports under `build/reports/pitest/`).
+5. **JaCoCo** — 85% line / 80% branch; `buildSrc` (`JacocoScopeGate`) derives each module's
+   production packages from `src/main/java` (root + subpackages; metadata-only `package-info.java`
+   excluded) for JaCoCo, Pitest and `verifyJacocoScope` (fails on ungated, zero-line, missing or
+   vacuous scope); `verifyJacocoScopeGateTest` (in `check`) proves the failing paths.
+Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%, `failWhenNoMutations=true`; same derived scope).
 ArchUnit temporary `allowEmptyShould` allowances were removed as real Slice 1 classes/tests landed
 (`archRule.failOnEmptyShould=true`). The Engine scheduler/relay default disabled for safe bare
 scaffold/test contexts; enable with `ENGINE_SCHEDULER_ENABLED=true` and
