@@ -1,0 +1,25 @@
+# ai-task-board#240, #317: read-only, credential-free check of the UAT environment and variables. No secret, no
+# environment: key (a missing environment would be auto-created unprotected), built-in token read at most. Changes nothing.
+name: UAT Setup Check
+
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+      UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - name: Check environment, variables and rulesets (reports correct, or one row per setting)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash casino/scripts/uat/uat-setup-check.sh run
