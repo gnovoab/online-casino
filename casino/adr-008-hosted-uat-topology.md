@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 21 December 2026 (sources in §9); this ADR records them, it does not make new ones. §11 item 2 (`uat-release` environment) was **resolved by owner decision on 22 December 2026** (§7.1.1); two items remain **OPEN** and undecided and are listed in §11 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
 - **Date:** 21 December 2026, last amended 22 December 2026.
-- **Changelog:** 22 December 2026: §11 item 2 resolved (§7.1.1); setup-check wording corrected (Security L7); R3 agent dispatch (§6); new §7.4 API provisioning (directive not yet recorded, not in force); revisions 1 to 3 per the Security Reviewer and Code Reviewer findings on online-casino PR #134.
+- **Changelog:** 22 December 2026 (provisioning amendment §7.4.1: owner decision on `uat-provision`, keys in environment `uat`); §11 item 2 resolved (§7.1.1); setup-check wording corrected (Security L7); R3 agent dispatch (§6); new §7.4 API provisioning (directive not yet recorded, not in force); revisions 1 to 3 per the Security Reviewer and Code Reviewer findings on online-casino PR #134.
 - **Author Role:** Software Architect (`agents/02-design/architect.md`), with the DevOps / CI-CD design revision 2 (`agents/03-build/devops-cicd.md`) as input
 - **Work Item:** [ai-task-board#279](https://github.com/gnovoab/ai-task-board/issues/279) (design: [#240](https://github.com/gnovoab/ai-task-board/issues/240))
 - **Supersedes / Extends:** Extends `ADR-005` in [`architecture-phase-1.md`](architecture-phase-1.md) (same-site cookie constraint, Slice 1.4 edge controls). Supersedes nothing.
@@ -237,6 +237,21 @@ Agents create the two Render services and the Neon project by API, so the owner 
 - While the keys exist, a bad change on `main` or a wrong call could act on the whole vendor account. The allowlist is in our code, not a vendor-side limit; UAT-only, card-free accounts and the short key lifetime bound the damage.
 - Generated secrets pass through a GitHub-hosted runner, and log masking is GitHub's best-effort filter.
 - Revocation by the morning is an owner action; nothing checks it (the setup check reads no secrets, §7.1.1).
+
+### 7.4.1 Amendment of 22 December 2026: owner decision on provisioning by guarded jobs (typed OWNER DIRECTIVE)
+
+**Decision (owner, 22 December 2026, typed):** provisioning of the hosting and database providers for UAT runs through guarded Actions jobs, in a workflow named `uat-provision` in this repository. The owner states that the provider keys are placed as secrets of the protected `uat` environment and that the environments are set; he stays the reviewer (the environment gate). This decision takes effect when this amendment merges; it replaces the "directive not yet recorded, not in force" notes in this section and in the §7.1 job list for the extension it covers. The comment link on [#240](https://github.com/gnovoab/ai-task-board/issues/240) is added by `task-coordinator` and replaces this paraphrase.
+
+**Where this amendment departs from §7.4 as written (named, not hidden):**
+- **Environment `uat`, not `uat-provision`.** The two keys `NEON_API_KEY` and `RENDER_API_KEY` are secrets of environment `uat`, and the `uat-provision` job is bound to `uat`. This is the owner's choice and supersedes the separate-environment design choice in §7.4 ("owner to confirm" is answered). Consequence, stated: any workflow merged to `main` that declares `environment: uat` can read both keys after one owner approval of that run, including `uat-deploy` and `uat-rollback`. The Security Reviewer re-reviews this consequence on the PR. The §7.4 settings table applies to `uat` (owner the only required reviewer, admin bypass off, `main` only); the settings read-back before the first secret is replaced by the `verify` action below, which cannot run before the owner has approved it.
+- **Scope of the first workflow is create-if-missing of the three resources only** (Neon project `casino-uat`, Render services `casino-uat-backend` and `casino-uat-frontend`). The "controlled exception for secrets" (JWT key pair, pepper, database credentials written into Render environment variables), the `force_rotate` input and the S15 recovery path are **not built** in this PR; they need their own reviewed change. Until then the services are created without environment variables and do not start.
+- **Inputs:** `action` is `plan`, `verify` or `apply` (allowlist). Two optional digest inputs (`sha256:<64 hex>`) exist only because Render creates a service from an image digest; with them the job runs the same F4 and F5 verification as `uat-deploy` before any create; without them no Render service is created (S8, S9).
+
+**Limits (unchanged by this decision):**
+- Administration-write identity stays rejected (§7.1). No guard bypass: the fail-closed guard (`UAT_ENABLED`, `UAT_EXPIRES_ON`, `refs/heads/main`) runs first in every step. No agent holds, reads or prints a key; the keys exist only in the keyed step of the job.
+- The allowlist and the NEVER list of §7.4 apply as written: no `DELETE`, no suspend, no env-var reads, no billing, plan, members or key calls. Teardown stays with the owner (§7.3).
+- **Spending stops at the owner.** The job sends only the no-cost plan for Render and no plan choice for Neon. If a resource would need a paid plan, a payment, or exists on any other plan, the job stops with a message beginning "RESTRICTION for the owner" and nothing is chosen or created. Whether an account is card-free is Unavailable to the job (not readable by API); it is an owner-side fact.
+- The owner approves every run on `uat` (identity-bound; cannot be automated). Key lifetime, residual risks and review requirements of §7.4 stand; the "owner steps" of §7.4 are reduced to: place the two keys (done, per the owner, to be proven by the first `verify`), and later the two deploy hooks.
 
 ## 8. Consequences
 
