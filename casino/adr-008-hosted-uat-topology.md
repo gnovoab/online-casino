@@ -1,7 +1,7 @@
 # ADR-008: Hosted UAT Topology, Trust Boundaries, Client-IP Contract, Expand/Contract Rule, Expiry and Teardown
 
-- **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 2026-12-21 (sources in §9); this ADR records them, it does not make new ones. Three items are **OPEN** and undecided; they are listed in §11 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
-- **Date:** 2026-12-21
+- **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 2026-12-21 (sources in §9); this ADR records them, it does not make new ones. §11 item 2 (`uat-release` environment) was **resolved by owner decision on 2026-12-22** (§7.1.1); two items remain **OPEN** and undecided and are listed in §11 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
+- **Date:** 2026-12-21 (amended 2026-12-22: §11 item 2 resolved; §6, §7, §8, §9 updated)
 - **Author Role:** Software Architect (`agents/02-design/architect.md`), with the DevOps / CI-CD design revision 2 (`agents/03-build/devops-cicd.md`) as input
 - **Work Item:** [ai-task-board#279](https://github.com/gnovoab/ai-task-board/issues/279) (design: [#240](https://github.com/gnovoab/ai-task-board/issues/240))
 - **Supersedes / Extends:** Extends `ADR-005` in [`architecture-phase-1.md`](architecture-phase-1.md) (same-site cookie constraint, Slice 1.4 edge controls). Supersedes nothing.
@@ -118,6 +118,11 @@ nginx is the edge for the frontend path. One headers snippet is included on ever
 - **Backend digest proof:** the owner reads the digest on the Render dashboard after each deploy. No backend change. (Proxy.)
 - **Failed smoke:** rollback runs **only after owner approval**; nothing rolls back automatically.
 - **Expand/contract rule (Flyway):** while release N-1 is the rollback target, migrations are additive only: new columns nullable or with a default; drops, renames and new `NOT NULL` constraints wait for a later release. `ignoreMigrationPatterns("*:future")` is pinned explicitly (#278) so N-1 can start on a schema that has newer migrations.
+- **Step 3 binding conditions (deploy and rollback):** carried from the step 2 Security Reviewer verdict (F4, F5, §9); not yet built, and the step 3 PR is not complete until each is met and tested:
+  - **Deploy by digest only (F4).** Deploy and rollback reference `image@sha256:<digest>`, never a tag. The `:<sha>` tag is a convenience pointer and tags are mutable, so a tag is never the source of truth.
+  - **Verify the attestation before use (F4).** `gh attestation verify oci://<image>@<digest>` with `--signer-workflow gnovoab/online-casino/.github/workflows/uat-release.yml`, `--source-ref refs/heads/main` and `--deny-self-hosted-runners`; any failure stops the job.
+  - **Bind digest, revision and run (F5).** Read `org.opencontainers.image.revision` and the release run id from the attested digest and require both to match the release manifest. The manifest is an index only, not a trust root: it points at digests, it does not vouch for them.
+  - **Dispatch identity first.** The agent dispatch identity (#276, §7.1) exists before step 3 merges.
 - **Rollback limit (PROVISIONAL, §11 item 3):** a rollback never reverts the schema. If N-1 cannot run against the current schema, rollback is not available and the owner decides. This wording is derived from the expand/contract rule, not an explicit owner decision; the owner confirms it at sign-off.
 
 ## 7. Environments, Approvals, Expiry and Teardown
@@ -126,22 +131,40 @@ nginx is the edge for the frontend path. One headers snippet is included on ever
 
 Five `workflow_dispatch` jobs: `uat-release`, `uat-deploy`, `uat-smoke`, `uat-rollback`, `uat-seed-reset`. Hosted operations run only through these jobs (agents hold no Render or Neon key).
 
-- Protected GitHub environments `uat` (deploy, rollback) and `uat-data` (seed/reset): the owner is the required reviewer, admin bypass off, `main` only, and prevent-self-review on once the separate agent dispatch identity exists (#276). Smoke runs outside the protected environments. Whether `uat-release` runs inside a protected environment is **not stated by any decision** and is **OPEN** (§11, item 2); this ADR does not imply that it runs unapproved.
+- Protected GitHub environments `uat` (deploy, rollback) and `uat-data` (seed/reset): the owner is the required reviewer, admin bypass off, `main` only, and prevent-self-review on once the separate agent dispatch identity exists (#276). Smoke runs outside the protected environments. The first `uat-release` publish job (`push`) runs in its own protected environment `uat-release`; `scan`, `attest` and `tag-and-manifest` depend on it, so no publish write happens before the owner approves. The default dry run uses no environment and writes nothing (§7.1.1, owner decision 2026-12-22).
 - One shared concurrency group across deploy, rollback and seed/reset, with cancel-in-progress off (design revision 2 input).
-- **Agents may dispatch; agents never approve.** The agent identity (#276) gets only Actions read/write and Contents read: it cannot change variables, secrets or environment protection (permissions: design revision 2 input; identity: owner decision, #276).
+- **Agents may dispatch; agents never approve.** The agent identity (#276) gets only Actions read/write and Contents read: it cannot change variables, secrets or environment protection (permissions: design revision 2 input; identity: owner decision, #276). A settings identity with Administration write was considered and **rejected** (owner decision 2026-12-22): Administration write cannot be scoped to environments and also covers branch protection, rulesets, collaborators and repository deletion. #276 stays limited to Actions read/write and Contents read.
+
+### 7.1.1 The `uat-release` environment (owner decision 2026-12-22, resolves §11 item 2)
+
+Configured settings (Verified by read-only API on 2026-12-22):
+
+| Setting | Value |
+| --- | --- |
+| Secrets | none (the publish jobs use only the built-in token) |
+| Required reviewer | the owner (`gnovoab`, user id 6390215), the only reviewer |
+| Prevent self-review | **off**: the owner dispatches the run and approves it; on would block the owner's own runs |
+| Admin bypass | **off** |
+| Deployment branches | `protected_branches` |
+
+- **`protected_branches` is accepted for UAT while `main` is protected.** It equals "`main` only" only while `main` is the sole protected branch (true on 2026-12-22). Protecting another branch would widen it silently, so the setup check below reports the rule and the protected-branch list on every run.
+- **The environment is not a precondition for the workflow to run.** GitHub creates a missing environment on first use, unprotected. What blocks a run is the fail-closed guard: the repository variables `UAT_ENABLED` and `UAT_EXPIRES_ON` (repository variables, not environment variables) and the `refs/heads/main` check, re-run at the start of every publish job (§7.2). The environment adds the owner's approval before any write; it does not replace the guard. The workflow comment on the `push` job says the same.
+- **Credential-free setup check.** A read-only workflow, the credential-free setup check (W1, `uat-setup-check.yml`, epic #240; built by DevOps / CI-CD), reads the environment, its protection rules, the deployment branch rule, the protected-branch list and the two variables using only the built-in token and the `vars` context (which reads are possible without a stored credential is confirmed when W1 is built; anything unreadable is reported as unknown, never as correct), and reports "correct" or exactly what differs from the table above. It holds no stored credential and changes nothing.
+- **First publish is not held for the check.** The first real publish runs on the settings above. Only for later publishes does the check become a prerequisite of the publish job (W2), and that change needs Principal Developer sign-off.
 
 ### 7.2 Expiry and kill switch
 
-- `UAT_EXPIRES_ON` gate: guarded jobs fail closed after the expiry date. The window is 14 days, renewable by the owner in writing, with a backstop of 2027-01-31 (owner decisions: #249 [comment 7895867908](https://github.com/gnovoab/ai-task-board/issues/249#issuecomment-7895867908) and #244; carried into design revision 2).
+- `UAT_EXPIRES_ON` gate: guarded jobs fail closed after the expiry date. The window is 14 days, renewable by the owner in writing, with a backstop of 2027-01-31 (owner decisions: #249 [comment 7895867908](https://github.com/gnovoab/ai-task-board/issues/249#issuecomment-7895867908) and #244; carried into design revision 2). The window runs 14 days from the first hosted deploy. `UAT_EXPIRES_ON` is a repository variable in `YYYY-MM-DD` form (UTC; a real calendar date, the guard rejects anything else), set to `2027-01-05` on 2026-12-22.
 - `UAT_ENABLED` kill switch: `false` stops every guarded job. Incident response (suspend the services) stays with the owner (#244).
+- **Renewal is pull-based (owner decision 2026-12-22).** The setup check (§7.1.1) prints the days remaining and warns at 5 days or fewer. At 5 days or fewer the project coordinator raises an owner decision (renew to a date no later than the backstop, or let it expire). A dated board issue is the backup reminder. **No scheduled workflow** is added: the framework allows no scheduler or daemon. Only the owner changes the variables.
 
 ### 7.3 Teardown (owner)
 
-Delete the two Render services and the Neon project; delete the `uat` and `uat-data` environments and their secrets; set `UAT_ENABLED=false`; keep or delete the GHCR packages. The `uat` profile and `UatStartupValidator` stay in the code and are inert unless the profile is activated. The evidenced checklist is #244.
+Delete the two Render services and the Neon project; delete the `uat` and `uat-data` environments and their secrets; delete the `uat-release` environment; set `UAT_ENABLED=false`, then delete the repository variables `UAT_ENABLED` and `UAT_EXPIRES_ON` (the guard fails closed when they are missing); keep or delete the GHCR packages. GHCR package and attestation teardown stays owner-only. The `uat` profile and `UatStartupValidator` stay in the code and are inert unless the profile is activated. The evidenced checklist is #244.
 
 ## 8. Consequences
 
-**Positive:** same-origin cookies work as in ADR-005; the deployed bytes are the attested, scanned digests; edge controls live in one file; every deploy, rollback and seed/reset needs the owner's approval (the exceptions are `uat-smoke`, which runs outside the protected environments, and `uat-release`, whose environment is OPEN, §11 item 2); expiry and teardown are explicit.
+**Positive:** same-origin cookies work as in ADR-005; the deployed bytes are the attested, scanned digests; edge controls live in one file; every publish, deploy, rollback and seed/reset needs the owner's approval (the exception is `uat-smoke`, which runs outside the protected environments; a `uat-release` publish waits for approval in the protected `uat-release` environment, §7.1.1; expiry and teardown are explicit.
 
 **Negative, recorded debts:**
 
@@ -170,6 +193,8 @@ Delete the two Render services and the Neon project; delete the `uat` and `uat-d
 
 - Design and decisions: [#240](https://github.com/gnovoab/ai-task-board/issues/240): topology decision [comment 7921733513](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7921733513), decision B [comment 7922063083](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922063083), B verdicts [7922149608](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922149608) and [7922151754](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922151754), design rev 2 reviews [Architect 7922176731](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922176731) and [Security 7922184200](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922184200) (source of the design revision 2 inputs: digest-pinned node stage, shared concurrency group, agent identity permissions), refresh and logout to 60 [comment 7922723411](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922723411)
 - Expiry window and backstop: [#249 comment 7895867908](https://github.com/gnovoab/ai-task-board/issues/249#issuecomment-7895867908), [#244](https://github.com/gnovoab/ai-task-board/issues/244)
+- Step 2 release reviews: Security Reviewer F3 (dedicated `uat-release` environment) and F4/F5 (step 3 binding conditions) in [online-casino PR #112 comment 7929824984](https://github.com/gnovoab/online-casino/pull/112#issuecomment-7929824984); conditions before the first publish in [comment 7930189598](https://github.com/gnovoab/online-casino/pull/112#issuecomment-7930189598)
+- `uat-release` environment, rejected settings identity, credential-free setup check, pull-based renewal: owner decision 2026-12-22 (epic [#240](https://github.com/gnovoab/ai-task-board/issues/240); the setup check's own board issue is linked when filed)
 - UAT refresh/logout config PR: [#282](https://github.com/gnovoab/ai-task-board/issues/282)
 - Exposure record and accepted risks: [#244](https://github.com/gnovoab/ai-task-board/issues/244)
 - Frontend image (headers, marker): [#269](https://github.com/gnovoab/ai-task-board/issues/269), [#270](https://github.com/gnovoab/ai-task-board/issues/270)
@@ -183,8 +208,8 @@ Delete the two Render services and the Neon project; delete the `uat` and `uat-d
 
 ## 11. Open Items for the Code Owner
 
-These items are **OPEN** and undecided. This ADR does not decide them; the Code Owner does, at or before sign-off.
+Items 1 and 3 are **OPEN** and undecided. This ADR does not decide them; the Code Owner does, at or before sign-off. Item 2 is resolved.
 
 1. **OPEN: probe P3 outcome.** If the frontend path shows separate buckets instead of one shared bucket (§4.5), no rule exists. The owner needs to choose one.
-2. **OPEN: `uat-release` environment.** The ADR attaches `uat` to deploy and rollback, `uat-data` to seed/reset, and runs smoke outside both (§7.1). Whether `uat-release` runs inside a protected GitHub environment is unstated by any decision. The owner decides; until then it is not implied that release runs unapproved.
+2. **RESOLVED by owner decision on 2026-12-22: `uat-release` environment.** the `uat-release` publish path is gated by its own protected environment `uat-release` (on the `push` job): no secrets, the owner as the only required reviewer, prevent self-review off, admin bypass off, deployment branches `protected_branches` (accepted while `main` is the only protected branch). The environment is not what blocks a run; the fail-closed repository-variable guard is. A credential-free read-only setup check reports the settings, and renewal is pull-based. Details and record: §7.1.1, §7.2, §9.
 3. **OPEN: rollback-limit wording.** "A rollback never reverts the schema; if N-1 cannot run on the current schema no rollback is possible and the owner decides" (§6) is derived from the expand/contract rule, not an explicit owner decision. It is PROVISIONAL until the owner confirms it at sign-off.
