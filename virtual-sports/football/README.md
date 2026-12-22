@@ -18,6 +18,7 @@ barrier, `WAGER_UNKNOWN` read-only-lookup sweeper, rate-paced `settlement_outbox
 ```text
 virtual-sports/football/
 ├── settings.gradle.kts / build.gradle.kts      # multi-project Gradle root (:engine, :sportsbook)
+├── buildSrc/                                   # JacocoScopeGate: derived JaCoCo/Pitest package scope
 ├── gradle/libs.versions.toml / gradle wrapper  # pinned versions + wrapper
 ├── config/checkstyle/                          # shared Checkstyle rules
 ├── docker-compose.yml                          # PostgreSQL 16 + Kafka (KRaft) + topic init
@@ -125,19 +126,15 @@ Configuration. `bootRun` activates `dev` by default.
      runtime role cannot `CREATE TABLE`.
    - `KafkaTopicProvisioningIntegrationTest` — Testcontainers Kafka + expected topic
      partitions/cleanup/retention.
-5. **JaCoCo** — 85% line / 80% branch with non-vacuous `verifyJacocoScope`; Engine gates every
-   production package and subpackage (`engine` root plus `engine.*`, including `config`,
-   `infrastructure.outbox`, `league`, `match`, `odds`, `outbox`, `shared`, `simulation`,
-   `snapshot`) and `verifyJacocoScope` rejects ungated production packages or zero-line packages;
-   Sportsbook gates its root `sportsbook` bootstrap class plus all production subpackages via
-   `sportsbook` and `sportsbook.*` (including `auth.jwks`, `bet.placement`,
-   `bet.reconciliation`, `feed.consumer`, `feed.validation`, `quarantine.dlq`,
-   `quarantine.replay`, `readmodel.snapshot`, `settlement.worker`, `walletclient.http` and
-   `walletclient.resilience`) and rejects any measured Sportsbook production package (root or
-   subpackage) that is unmatched or has zero measured lines.
+5. **JaCoCo** — 85% line / 80% branch per package with a mechanical scope gate: `buildSrc`
+   (`JacocoScopeGate`) derives each module's production packages from `src/main/java` (root +
+   subpackages with production Java types; `package-info.java` metadata is not a code package),
+   feeding JaCoCo, `verifyJacocoScope`, and Pitest; `verifyJacocoScope` fails on any ungated,
+   zero-line, missing or vacuous package, and `verifyJacocoScopeGateTest` (in `check`) proves
+   those failing paths with fixture reports.
 
 Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%,
-`failWhenNoMutations=true` for both modules, reports under `build/reports/pitest/`).
+`failWhenNoMutations=true`; Pitest targets use the same derived scope).
 ArchUnit temporary `allowEmptyShould` allowances were removed as real Slice 1 classes/tests landed
 (`archRule.failOnEmptyShould=true`). The Engine scheduler/relay default disabled for safe bare
 scaffold/test contexts; enable with `ENGINE_SCHEDULER_ENABLED=true` and
