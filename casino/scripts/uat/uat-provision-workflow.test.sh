@@ -48,9 +48,9 @@ for sib in uat-deploy uat-rollback; do sf="$ROOT/.github/workflows/$sib.yml"
 grep -qE 'DRY_RUN: \$\{\{ inputs.dry_run \}\}' <<< "$NC" && grep -qE 'FORCE_ROTATE: \$\{\{ inputs.force_rotate \}\}' <<< "$NC" || fail "booleans reach the script through env"
 pass "debug refused, guard in each job, shared concurrency group, no artifact/cache/output, no write scope"
 DOC="$ROOT/casino/docs/uat-provision.md"
-grep -qF 'NOT YET RECORDED' "$DOC" && ! grep -qF 'recorded by the owner directive' "$DOC" && ! grep -qiE 'force_[s]ecrets' "$DOC" || fail "docs: the directive is not yet recorded; the input is force_rotate"
+grep -qF 'issues/240#issuecomment-7970850587' "$DOC" && ! grep -qF 'NOT YET RECORDED' "$DOC" && ! grep -qiE 'force_[s]ecrets' "$DOC" || fail "docs: the recorded directive link is missing; the input is force_rotate"
 grep -qF 'force_rotate=true' "$DOC" && grep -qF 'recorded owner decision' "$DOC" && grep -qF 'sessions end' "$DOC" && grep -qF 'identity hashes break' "$DOC" || fail "docs: S15 recovery text missing"
-pass "docs: directive marked not yet recorded, S15 recovery and force_rotate warnings present"
+pass "docs: recorded directive link present, S15 recovery and force_rotate warnings present"
 # the functions the workflow calls must resolve when the script is sourced (a rename here would otherwise only fail at run time)
 for fn in guard refuse_debug verify_release provision; do [ "$(bash -c '. "$1"; type -t "$2"' _ "$LIB" "$fn")" = function ] || fail "function $fn does not resolve after sourcing the script"; done
 pass "the functions called by the workflow resolve in the sourced script"
