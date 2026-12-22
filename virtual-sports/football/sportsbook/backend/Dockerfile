@@ -4,7 +4,8 @@ WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties settings-gradle.lockfile ./
 COPY gradle ./gradle
 COPY config ./config
-COPY buildSrc/build.gradle.kts buildSrc/src ./buildSrc/
+COPY buildSrc/build.gradle.kts ./buildSrc/
+COPY buildSrc/src ./buildSrc/src/
 COPY engine/backend/gradle.lockfile ./engine/backend/gradle.lockfile
 COPY sportsbook/backend/gradle.lockfile ./sportsbook/backend/gradle.lockfile
 COPY engine/backend/src ./engine/backend/src
