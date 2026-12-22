@@ -103,8 +103,12 @@ PINRE='--driver docker-container --driver-opt image=moby/buildkit:v[0-9]+\.[0-9]
 jhas push 'buildx create ' && jhas dry-run 'buildx create ' || fail "builder must be created in push and dry-run"
 pass "BuildKit builder image pinned by tag and sha256 digest in push and dry-run"
 # the :sha existence check runs in push after login and before the first build (a second dispatch must fail before any write)
-job push | awk '!l && /docker login/ {l = NR} !a && /^          assert_tag_free$/ {a = NR} !b && /build (backend|frontend) / {b = NR} END {exit !(l && a && b && l < a && a < b)}' || fail "push: assert_tag_free must follow login and precede the first build"
-[ "$(count '^          assert_tag_free$')" = 1 ] || fail "assert_tag_free must appear exactly once, in push"
+job push | awk '!l && /docker login/ {l = NR} !a && /^          \[ "\$FIRST_PUBLISH" = true \] \|\| assert_tag_free$/ {a = NR} !b && /build (backend|frontend) / {b = NR} END {exit !(l && a && b && l < a && a < b)}' || fail "push: assert_tag_free must follow login and precede the first build"
+[ "$(count 'assert_tag_free')" = 1 ] && [ "$(count '^          \[ "\$FIRST_PUBLISH" = true \] \|\| assert_tag_free$')" = 1 ] || fail "assert_tag_free must appear exactly once, in push, skipped only by FIRST_PUBLISH=true"
+# first_publish: optional boolean, default false, read once into the push step env (never interpolated into run:)
+grep -qE '^      first_publish:$' <<< "$onblock" && [ "$(sed -n '/^      first_publish:/,/^permissions:/p' <<< "$NC" | grep -cE '^        default: false$')" = 1 ] || fail "first_publish input must exist with default false"
+[ "$(count 'inputs\.first_publish')" = 1 ] && jhas push '^          FIRST_PUBLISH: \$\{\{ inputs\.first_publish \}\}$' || fail "inputs.first_publish must be read once, into push env FIRST_PUBLISH"
+pass "first_publish: default-false boolean input, push env only; tagging still never moves an existing tag"
 pass "push: assert_tag_free after login, before any build"
 # the attestation ids are checked before the first tag
 job tag-and-manifest | awk '!r && /require_attestations/ {r = NR} !t && /tag_image / {t = NR} END {exit !(r && r < t)}' || fail "require_attestations must precede the first tag_image"
