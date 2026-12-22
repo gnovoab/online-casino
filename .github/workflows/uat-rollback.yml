@@ -1,0 +1,111 @@
+# ai-task-board#240 step 3 (ADR-008 s6, #317): roll the hosted UAT back to an EARLIER published digest pair, never rebuild, never by tag.
+# Runs only after the owner decides (a failed smoke rolls back only after owner approval, #240 decision 2). Dry run (default) is read-only:
+# no environment, no secret, no Render. Database rollback is out of scope (Flyway forward-only, ADR-008 s6 rollback limit, open item 3).
+# STACKED on uat-deploy (PR #121): uses casino/scripts/uat/uat-deploy.sh.
+name: UAT Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_deploy_run_id:
+        description: "Run number of an earlier UAT Deploy whose uat-deploy-record (90 days) names the target. Leave empty when giving both digests."
+        required: false
+        type: string
+      backend_digest:
+        description: "Explicit target backend digest (sha256:<64 hex>); only with frontend_digest, not with from_deploy_run_id"
+        required: false
+        type: string
+      frontend_digest:
+        description: "Explicit target frontend digest (sha256:<64 hex>); only with backend_digest, not with from_deploy_run_id"
+        required: false
+        type: string
+      dry_run:
+        description: "true: verify and print the plan, roll back nothing (default). false: roll back (owner approves on environment uat)"
+        required: true
+        type: boolean
+        default: true
+permissions:
+  contents: read
+env:
+  UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+  UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  REGISTRY_OWNER: ${{ github.repository_owner }}
+  BACKEND_DIGEST: ${{ inputs.backend_digest }}
+  FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+  FROM_RUN: ${{ inputs.from_deploy_run_id }}
+  RUN_ID: ${{ github.run_id }}
+  RUN_ATTEMPT: ${{ github.run_attempt }}
+  WORKFLOW_SHA: ${{ github.sha }}
+# One serialized group for hosted operations (ADR-008 7.1); a running rollback is never cancelled.
+concurrency:
+  group: uat-hosted-ops
+  cancel-in-progress: false
+
+jobs:
+  # Read-only on every dispatch: guard, target selection, attestations (F4), revision and run binding (F5), manifest cross-check.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard, select the target, verify attestations and bind digest, revision and run
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-rollback.sh
+          guard
+          export OUT_DIR="$RUNNER_TEMP/out"
+          mkdir -p "$OUT_DIR"
+          select_target
+          verify_release
+          { echo "### UAT rollback plan (dry_run=$DRY_RUN)"; rb_plan; } >> "$GITHUB_STEP_SUMMARY"
+          NOW="$(date -u +%FT%TZ)" rb_record verified > "$OUT_DIR/record.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: uat-rollback-plan, path: "${{ runner.temp }}/out/record.json", if-no-files-found: error, retention-days: 7 }
+  # Real rollback: the owner approves on `uat` before any step runs. Re-checks everything after the approval delay.
+  rollback:
+    needs: verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: uat
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard again, select the target again and verify again (no hook secrets in this step)
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-rollback.sh
+          guard
+          export OUT_DIR="$RUNNER_TEMP/out"
+          mkdir -p "$OUT_DIR"
+          select_target
+          verify_release
+      - name: Guard again and trigger Render by digest (frontend, then backend); only the two hook secrets
+        env:
+          UAT_RENDER_BACKEND_HOOK: ${{ secrets.UAT_RENDER_BACKEND_HOOK }}
+          UAT_RENDER_FRONTEND_HOOK: ${{ secrets.UAT_RENDER_FRONTEND_HOOK }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-rollback.sh
+          guard
+          export OUT_DIR="$RUNNER_TEMP/out"
+          export NOW="$(date -u +%FT%TZ)"
+          trap '[ -s "$OUT_DIR/record.json" ] && { echo "### UAT rollback record"; echo "\`\`\`json"; cat "$OUT_DIR/record.json"; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY"' EXIT
+          require_hooks
+          rollback
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() }}
+        with: { name: uat-rollback-record, path: "${{ runner.temp }}/out/record.json", if-no-files-found: ignore, retention-days: 90 }
