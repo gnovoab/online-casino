@@ -1,0 +1,96 @@
+# ai-task-board#240 step 3 (ADR-008 s6, #317): deploy the PUBLISHED digests of uat-release to the hosted UAT, never rebuild, never by tag.
+# Dry run (default) is read-only: no environment, no secret, no Render; it verifies and prints the plan. Smoke, rollback and seed-reset are separate workflows.
+# Render and Neon credentials exist only as environment secrets of `uat` (owner creates them); the deploy job fails closed with a clear message if absent.
+name: UAT Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend_digest:
+        description: "Backend image digest from the uat-release manifest (sha256:<64 hex>)"
+        required: true
+        type: string
+      frontend_digest:
+        description: "Frontend image digest from the uat-release manifest (sha256:<64 hex>)"
+        required: true
+        type: string
+      dry_run:
+        description: "true: verify and print the plan, deploy nothing (default). false: deploy (owner approves on environment uat)"
+        required: true
+        type: boolean
+        default: true
+permissions:
+  contents: read
+env:
+  UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+  UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  REGISTRY_OWNER: ${{ github.repository_owner }}
+  BACKEND_DIGEST: ${{ inputs.backend_digest }}
+  FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+  RUN_ID: ${{ github.run_id }}
+  RUN_ATTEMPT: ${{ github.run_attempt }}
+  WORKFLOW_SHA: ${{ github.sha }}
+# One serialized group for hosted operations (ADR-008 7.1); a running deploy is never cancelled.
+concurrency:
+  group: uat-hosted-ops
+  cancel-in-progress: false
+
+jobs:
+  # Read-only on every dispatch: guard, input shape, attestations (F4), revision and run binding (F5), manifest cross-check.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard, verify attestations and bind digest, revision and run
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-deploy.sh
+          guard
+          export OUT_DIR="$RUNNER_TEMP/out"
+          verify_release
+          { echo "### UAT deploy plan (dry_run=$DRY_RUN)"; plan; } >> "$GITHUB_STEP_SUMMARY"
+          NOW="$(date -u +%FT%TZ)" record verified > "$OUT_DIR/record.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: uat-deploy-plan, path: "${{ runner.temp }}/out/record.json", if-no-files-found: error, retention-days: 7 }
+  # Real deploy: the owner approves on `uat` before any step runs. Re-checks everything after the approval delay.
+  deploy:
+    needs: verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: uat
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard again, verify again, then trigger Render by digest (backend, then frontend)
+        env:
+          UAT_RENDER_BACKEND_HOOK: ${{ secrets.UAT_RENDER_BACKEND_HOOK }}
+          UAT_RENDER_FRONTEND_HOOK: ${{ secrets.UAT_RENDER_FRONTEND_HOOK }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-deploy.sh
+          guard
+          export OUT_DIR="$RUNNER_TEMP/out"
+          verify_release
+          export NOW="$(date -u +%FT%TZ)"
+          trap '[ -s "$OUT_DIR/record.json" ] && { echo "### UAT deploy record"; echo "\`\`\`json"; cat "$OUT_DIR/record.json"; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY"' EXIT
+          deploy
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() }}
+        with: { name: uat-deploy-record, path: "${{ runner.temp }}/out/record.json", if-no-files-found: ignore, retention-days: 90 }
