@@ -200,8 +200,15 @@ demo_password="$(sed -n "s/^DEMO_PASSWORD='\([^']*\)'.*/\1/p" "$SEED_HOOK_REAL")
 contains "$(cat "$PROJECT_ROOT/casino/preview/README.md")" "$demo_password" "demo credentials documented as local-only"
 for hosted in "$PROJECT_ROOT/.github" "$PROJECT_ROOT/casino/scripts/uat" "$PROJECT_ROOT/casino/backend/src/main/resources/application-uat.yml" \
   "$PROJECT_ROOT/casino/adr-008-hosted-uat-topology.md" "$PROJECT_ROOT/casino/docker-compose.yml"; do
-  if grep -rFq -e "$demo_password" -e "preview-seed" "$hosted" 2>/dev/null; then fail "hosted/UAT config must not reference the preview demo credentials or seed hook ($hosted)"; fi
+  [ -e "$hosted" ] || fail "hosted/UAT isolation check cannot run: listed path is missing ($hosted)"
+  set +e; grep -rFq -e "$demo_password" -e "preview-seed" "$hosted"; grep_rc=$?; set -e
+  [ "$grep_rc" = "1" ] || fail "hosted/UAT config must not reference the preview demo credentials or seed hook, or the search failed (rc=$grep_rc, $hosted)"
 done
+# Whole-repo allowlist: the demo credential may appear only in the hook itself and the preview README.
+set +e
+leaked="$(git -C "$PROJECT_ROOT" grep -lF -e "$demo_password" -- . ':!casino/scripts/preview-seed.sh' ':!casino/preview/README.md')"; git_rc=$?
+set -e
+[ "$git_rc" = "1" ] || fail "demo credential found outside the hook and preview README, or git grep failed (rc=$git_rc): $leaked"
 
 SEED_DIR="$TMP/seedtest"
 mkdir -p "$SEED_DIR/state"; chmod 700 "$SEED_DIR" "$SEED_DIR/state"
@@ -240,7 +247,7 @@ pass "seed hook guards fail closed (flags, profile, loopback datasource, API URL
 FAKE_API="$TMP/fake-api.js"
 cat >"$FAKE_API" <<'JS'
 const http = require("http"), net = require("net");
-const players = new Map(); let registerAttempts = 0;
+let players = new Map(), registerAttempts = 0, limit429 = 0, failWithdrawals = false;
 const send = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj ?? {})); };
 http.createServer((req, res) => {
   let raw = ""; req.on("data", (c) => (raw += c)); req.on("end", () => {
@@ -248,11 +255,18 @@ http.createServer((req, res) => {
     const auth = (req.headers.authorization || "").replace("Bearer tok-", "");
     const p = players.get(auth);
     if (url.pathname === "/actuator/health") return send(res, 200, { status: "UP" });
-    if (url.pathname === "/__stats") return send(res, 200, { players: players.size, registerAttempts, ledger: Object.fromEntries([...players].map(([k, v]) => [k, v.ledger.length])), balances: Object.fromEntries([...players].map(([k, v]) => [k, v.balance])), excluded: [...players].filter(([, v]) => v.excluded).map(([k]) => k) });
+    if (url.pathname === "/__control") {
+      if (url.searchParams.get("limit429")) limit429 = Number(url.searchParams.get("limit429"));
+      if (url.searchParams.get("failWithdrawals")) failWithdrawals = url.searchParams.get("failWithdrawals") === "1";
+      if (url.searchParams.get("clear")) players = new Map();
+      return send(res, 200, {});
+    }
+    if (url.pathname === "/__stats") return send(res, 200, { players: players.size, registerAttempts, ledger: Object.fromEntries([...players].map(([k, v]) => [k, v.ledger.length])), balances: Object.fromEntries([...players].map(([k, v]) => [k, v.balance.toFixed(2)])), excluded: [...players].filter(([, v]) => v.excluded).map(([k]) => k) });
     if (url.pathname === "/v1/auth/register") {
+      if (limit429 > 0) { limit429--; return send(res, 429); }
       registerAttempts++;
-      if (String(body.email).startsWith("gamstop-excluded")) return send(res, 403);
-      if (new Date(body.dateOfBirth) > new Date(Date.now() - 18 * 365.25 * 864e5)) return send(res, 422);
+      if (String(body.email).startsWith("gamstop-excluded")) return send(res, 403, { errorCode: "GAMSTOP_EXCLUDED" });
+      if (new Date(body.dateOfBirth) > new Date(Date.now() - 18 * 365.25 * 864e5)) return send(res, 422, { errorCode: "UNDERAGE_APPLICANT" });
       if (players.has(body.username)) return send(res, 409);
       players.set(body.username, { pw: body.password, balance: 0, ledger: [], keys: new Set(), excluded: false });
       return send(res, 201);
@@ -267,6 +281,7 @@ http.createServer((req, res) => {
     if (url.pathname === "/v1/wallets/me/transactions") return send(res, 200, { items: [], totalItems: p.ledger.length });
     const m = url.pathname.match(/^\/v1\/wallets\/me\/(deposits|withdrawals)$/);
     if (m) {
+      if (failWithdrawals && m[1] === "withdrawals") return send(res, 500);
       const key = req.headers["idempotency-key"] || "";
       if (key.length < 8) return send(res, 400);
       if (!p.keys.has(key)) { p.keys.add(key); p.ledger.push(m[1]); p.balance += (m[1] === "deposits" ? 1 : -1) * Number(body.amount); }
@@ -281,34 +296,133 @@ http.createServer((req, res) => {
 }).listen(18080, "127.0.0.1");
 net.createServer((s) => s.end()).listen(55432, "127.0.0.1");
 JS
-if command -v node >/dev/null 2>&1 && ! lsof -nP -iTCP:18080 -iTCP:55432 -sTCP:LISTEN >/dev/null 2>&1; then
+
+# Fake docker for the reset tests: behaviour is driven by FAKE_DOCKER_* variables, truncations are logged.
+FAKE_DOCKER_DIR="$TMP/fake-docker-bin"; mkdir -p "$FAKE_DOCKER_DIR"
+cat >"$FAKE_DOCKER_DIR/docker" <<'FAKEDOCKER'
+#!/usr/bin/env bash
+args="$*"
+case "$1" in
+  inspect)
+    case "$args" in
+      *'"casino.preview.instance"'*) printf '%s' "${FAKE_DOCKER_INSTANCE:-}" ;;
+      *'"casino.preview"'*) printf '%s' "${FAKE_DOCKER_LABEL:-}" ;;
+      *State.Running*) printf '%s' "${FAKE_DOCKER_RUNNING:-true}" ;;
+    esac ;;
+  exec)
+    case "$args" in
+      *pg_tables*) [ "${FAKE_DOCKER_QUERY_FAIL:-0}" = "1" ] && exit 1; printf '%b' "${FAKE_DOCKER_TABLES:-}" ;;
+      *TRUNCATE*) printf '%s\n' "$args" >>"$FAKE_DOCKER_LOG"; exit "${FAKE_DOCKER_TRUNC_RC:-0}" ;;
+    esac ;;
+esac
+exit 0
+FAKEDOCKER
+chmod +x "$FAKE_DOCKER_DIR/docker"
+
+in_ci() { [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; }
+e2e_unavailable() { # reason
+  if in_ci; then fail "end-to-end seed test cannot run in CI: $1"; fi
+  printf 'SKIP (NOT RUN, local only): %s; end-to-end seed test not run\n' "$1"
+}
+stats() { curl -q --noproxy '*' -fsS --max-time 5 http://127.0.0.1:18080/__stats; }
+control() { curl -q --noproxy '*' -fsS --max-time 5 -o /dev/null "http://127.0.0.1:18080/__control?$1"; }
+no_seed_leftovers() { [ -z "$(find "$SEED_DIR/state" -mindepth 1 -maxdepth 1 \( -name '.seed.*' -o -name '.dataset.*' \))" ]; }
+
+if ! command -v node >/dev/null 2>&1; then
+  e2e_unavailable "node is missing"
+elif ! command -v lsof >/dev/null 2>&1; then
+  e2e_unavailable "lsof is missing (the hook requires it)"
+elif lsof -nP -iTCP:18080 -iTCP:55432 -sTCP:LISTEN >/dev/null 2>&1; then
+  e2e_unavailable "loopback ports 18080/55432 are busy"
+else
+  # Unhealthy backend: nothing listens on 18080 yet, so the hook must exit 1 and write nothing.
+  set +e; down_out="$(seed_env "$SEED_HOOK_REAL" seed 2>&1)"; down_code=$?; set -e
+  [ "$down_code" = "1" ] || fail "seed with the backend down must exit 1 (got $down_code)"
+  contains "$down_out" "not healthy" "unhealthy backend refusal"
+  [ ! -f "$SEED_DIR/state/dataset.json" ] || fail "unhealthy backend must not write dataset metadata"
+
   node "$FAKE_API" >"$TMP/fake-api.log" 2>&1 &
   FAKE_API_PID=$!
-  for _ in $(seq 1 50); do curl -fsS --max-time 1 -o /dev/null http://127.0.0.1:18080/actuator/health 2>/dev/null && break; sleep 0.1; done
-  if curl -fsS --max-time 1 -o /dev/null http://127.0.0.1:18080/actuator/health 2>/dev/null; then
-    first_seed="$(seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed 2>&1)" || { kill "$FAKE_API_PID" 2>/dev/null || true; fail "seed against fake API failed: $first_seed"; }
-    stats1="$(curl -fsS http://127.0.0.1:18080/__stats)"
-    seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed >"$TMP/second-seed.out" 2>&1 || { kill "$FAKE_API_PID" 2>/dev/null || true; fail "second seed failed: $(cat "$TMP/second-seed.out")"; }
-    stats2="$(curl -fsS http://127.0.0.1:18080/__stats)"
-    kill "$FAKE_API_PID" 2>/dev/null || true
-    wait "$FAKE_API_PID" 2>/dev/null || true
+  mkdir -p "$SEED_DIR/run"; printf '%s\n' "$FAKE_API_PID" >"$SEED_DIR/run/backend.pid"
+  for _ in $(seq 1 50); do curl -q --noproxy '*' -fsS --max-time 1 -o /dev/null http://127.0.0.1:18080/actuator/health 2>/dev/null && break; sleep 0.1; done
+  if kill -0 "$FAKE_API_PID" 2>/dev/null && curl -q --noproxy '*' -fsS --max-time 1 -o /dev/null http://127.0.0.1:18080/actuator/health 2>/dev/null; then
+    stop_fake() { kill "$FAKE_API_PID" 2>/dev/null || true; wait "$FAKE_API_PID" 2>/dev/null || true; }
+    # Pid file that does not match the listener: refuse before any write.
+    printf '%s\n' "999999" >"$SEED_DIR/run/backend.pid"
+    set +e; pid_out="$(seed_env "$SEED_HOOK_REAL" seed 2>&1)"; pid_code=$?; set -e
+    [ "$pid_code" = "1" ] || { stop_fake; fail "seed must refuse when the listener is not the recorded backend (got $pid_code)"; }
+    contains "$pid_out" "not the preview backend" "listener identity refusal"
+    [ "$(stats | sed -n 's/.*"players":\([0-9]*\).*/\1/p')" = "0" ] || { stop_fake; fail "no player may be written before the listener check passes"; }
+    printf '%s\n' "$FAKE_API_PID" >"$SEED_DIR/run/backend.pid"
+
+    # Failure path: API fails part-way (withdrawal for preview_history), then a re-run sees a partly seeded wallet.
+    control "failWithdrawals=1"
+    set +e; part_out="$(seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed 2>&1)"; part_code=$?; set -e
+    [ "$part_code" = "1" ] || { stop_fake; fail "seed with the API failing part-way must exit 1 (got $part_code)"; }
+    [ ! -f "$SEED_DIR/state/dataset.json" ] || { stop_fake; fail "failed seed must not write dataset metadata"; }
+    no_seed_leftovers || { stop_fake; fail "failed seed must remove its work directory and temp files"; }
+    control "failWithdrawals=0"
+    set +e; partial_out="$(seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed 2>&1)"; partial_code=$?; set -e
+    [ "$partial_code" = "1" ] || { stop_fake; fail "partly seeded wallet must stop the hook with exit 1 (got $partial_code)"; }
+    contains "$partial_out" "partly seeded" "partly seeded wallet message"
+    contains "$partial_out" "reset" "partly seeded wallet tells the owner to reset"
+    [ ! -f "$SEED_DIR/state/dataset.json" ] || { stop_fake; fail "partly seeded wallet must not be reported as seeded"; }
+    no_seed_leftovers || { stop_fake; fail "work directory and temp files must be removed after the partial-wallet refusal"; }
+
+    # Stand-in for a successful reset (the fake API holds the state), then a clean seed with two injected 429s.
+    control "clear=1"; control "limit429=2"
+    first_seed="$(seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed 2>&1)" || { stop_fake; fail "seed against fake API failed: $first_seed"; }
+    contains "$first_seed" "rate limited; waiting 0s (retry 1/6)" "429 is retried"
+    contains "$first_seed" "retry 2/6" "429 is retried twice"
+    stats1="$(stats)"
+    seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed >"$TMP/second-seed.out" 2>&1 || { stop_fake; fail "second seed failed: $(cat "$TMP/second-seed.out")"; }
+    stats2="$(stats)"
     contains "$stats1" '"players":3' "seed creates exactly three demo players (probes create none)"
     contains "$stats1" '"excluded":["preview_excluded"]' "one demo player is self-excluded"
-    contains "$stats1" '"preview_history":4' "history player has ledger entries"
+    contains "$stats1" '"preview_fresh":1' "fresh player has one ledger entry"
+    contains "$stats1" '"preview_history":4' "history player has four ledger entries"
+    contains "$stats1" '"preview_excluded":1' "excluded player has one ledger entry"
+    contains "$stats1" '"preview_fresh":"500.00"' "preview_fresh balance"
+    contains "$stats1" '"preview_history":"1205.50"' "preview_history balance"
+    contains "$stats1" '"preview_excluded":"300.00"' "preview_excluded balance"
     [ "$(printf '%s' "$stats1" | sed 's/"registerAttempts":[0-9]*,//')" = "$(printf '%s' "$stats2" | sed 's/"registerAttempts":[0-9]*,//')" ] \
-      || fail "seed must be idempotent (state changed on second run: $stats1 vs $stats2)"
+      || { stop_fake; fail "seed must be idempotent (state changed on second run: $stats1 vs $stats2)"; }
     contains "$(cat "$SEED_DIR/state/dataset.json")" '"datasetVersion":"preview-demo-v1"' "dataset.json written"
-    [ "$(file_mode "$SEED_DIR/state/dataset.json")" = "600" ] || fail "dataset.json must be mode 600"
-    if printf '%s\n%s' "$first_seed" "$(cat "$TMP/second-seed.out")" | grep -Fq -e "$demo_password" -e 'tok-'; then fail "seed output must not print credentials or tokens"; fi
-    if grep -rFq -e "$demo_password" "$SEED_DIR" 2>/dev/null; then fail "demo password must not be written to preview state"; fi
-    ls "$SEED_DIR/state" | grep -q '^\.seed\.' && fail "seed work directory must be removed"
-    pass "seed hook against fake API: compliance probes, idempotent re-run, dataset metadata, no credential output"
+    [ "$(file_mode "$SEED_DIR/state/dataset.json")" = "600" ] || { stop_fake; fail "dataset.json must be mode 600"; }
+    if printf '%s\n%s' "$first_seed" "$(cat "$TMP/second-seed.out")" | grep -Fq -e "$demo_password" -e 'tok-'; then stop_fake; fail "seed output must not print credentials or tokens"; fi
+    if grep -rFq -e "$demo_password" "$SEED_DIR" 2>/dev/null; then stop_fake; fail "demo password must not be written to preview state"; fi
+    no_seed_leftovers || { stop_fake; fail "seed work directory and temp files must be removed"; }
+    pass "seed hook against fake API: probes with error codes, 429 retry, balances, idempotent re-run, partial-failure and partial-wallet refusal, unhealthy backend, listener identity"
+
+    # Reset with a fake docker on PATH (the fake API stays up so the hook's health and listener checks pass).
+    export FAKE_DOCKER_LOG="$TMP/fake-docker.log"; : >"$FAKE_DOCKER_LOG"
+    SEED_INSTANCE="$(instance_id_for "$SEED_DIR")"
+    reset_run() { seed_env PATH="$FAKE_DOCKER_DIR:$PATH" FAKE_DOCKER_LOG="$FAKE_DOCKER_LOG" "$@" "$SEED_HOOK_REAL" reset 2>&1; }
+    reset_expect() { # label expected-exit expected-substring env...
+      local label="$1" want="$2" needle="$3" out code; shift 3
+      set +e; out="$(reset_run "$@")"; code=$?; set -e
+      [ "$code" = "$want" ] || { stop_fake; fail "reset ($label) must exit $want (got $code): $out"; }
+      contains "$out" "$needle" "reset ($label)"
+    }
+    reset_ok_env=(FAKE_DOCKER_LABEL=true FAKE_DOCKER_INSTANCE="$SEED_INSTANCE" FAKE_DOCKER_RUNNING=true FAKE_DOCKER_TABLES='public.players\npublic.wallets\n')
+    reset_expect "wrong label" 1 "not labelled" FAKE_DOCKER_LABEL=false FAKE_DOCKER_INSTANCE="$SEED_INSTANCE" FAKE_DOCKER_RUNNING=true FAKE_DOCKER_TABLES='public.players\n'
+    reset_expect "other instance" 1 "another preview instance" FAKE_DOCKER_LABEL=true FAKE_DOCKER_INSTANCE=0000000000000000 FAKE_DOCKER_RUNNING=true FAKE_DOCKER_TABLES='public.players\n'
+    reset_expect "not running" 1 "not running" FAKE_DOCKER_LABEL=true FAKE_DOCKER_INSTANCE="$SEED_INSTANCE" FAKE_DOCKER_RUNNING=false FAKE_DOCKER_TABLES='public.players\n'
+    reset_expect "query failure" 1 "listing preview tables failed" "${reset_ok_env[@]}" FAKE_DOCKER_QUERY_FAIL=1
+    reset_expect "empty table list" 1 "no application tables found" FAKE_DOCKER_LABEL=true FAKE_DOCKER_INSTANCE="$SEED_INSTANCE" FAKE_DOCKER_RUNNING=true FAKE_DOCKER_TABLES=''
+    reset_expect "unexpected table name" 1 "unexpected table name" FAKE_DOCKER_LABEL=true FAKE_DOCKER_INSTANCE="$SEED_INSTANCE" FAKE_DOCKER_RUNNING=true FAKE_DOCKER_TABLES='public.players\npublic."Bad;Name"\n'
+    [ ! -s "$FAKE_DOCKER_LOG" ] || { stop_fake; fail "no TRUNCATE may run in any refusal case: $(cat "$FAKE_DOCKER_LOG")"; }
+    [ -f "$SEED_DIR/state/dataset.json" ] || { stop_fake; fail "refused resets must keep dataset metadata"; }
+    reset_expect "success" 0 "wiped" "${reset_ok_env[@]}"
+    contains "$(cat "$FAKE_DOCKER_LOG")" "TRUNCATE TABLE public.players, public.wallets RESTART IDENTITY CASCADE" "truncate statement lists exactly the listed tables"
+    [ ! -f "$SEED_DIR/state/dataset.json" ] || { stop_fake; fail "successful reset must delete dataset metadata"; }
+    no_seed_leftovers || { stop_fake; fail "reset must remove its work directory"; }
+    stop_fake
+    pass "reset hook with fake docker: label, instance and running refusals; query failure, empty and unexpected lists fail closed; success truncates only listed tables"
   else
     kill "$FAKE_API_PID" 2>/dev/null || true
-    printf 'SKIP: fake API could not bind loopback ports; end-to-end seed test not run\n'
+    e2e_unavailable "fake API could not bind loopback ports or did not become healthy"
   fi
-else
-  printf 'SKIP: loopback ports 18080/55432 busy or node missing; end-to-end seed test not run\n'
 fi
 
 # 5. Preview resource-name allowlist and unlabelled Docker resource refusal (fake docker, no daemon).
