@@ -334,6 +334,7 @@ jobs:
         run: |
           bash casino/scripts/uat/frontend-image.test.sh static
           bash casino/scripts/uat/frontend-image.test.sh guard
+          bash casino/scripts/uat/uat-release.test.sh
       - name: Verify the pinned base-image digests resolve
         run: |
           digests="$(grep -E '^FROM .*@sha256:[0-9a-f]{64}' casino/frontend/Dockerfile | awk '{print $2}')"
