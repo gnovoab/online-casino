@@ -38,5 +38,8 @@ again). Afterwards confirm both `:<sha>` tags resolve to the manifest digests an
 
 ## First publish
 
-If `assert_tag_free` stops with `denied` before the package exists, record the exact GHCR message on ai-task-board#321
-and do not retry blind: the real text for a missing tag has not been seen yet.
+GHCR may answer `denied` for a package that does not exist yet, so `assert_tag_free` can stop the very first publish
+before anything is written. Record the exact GHCR message on ai-task-board#321 (the real text for a missing package or
+tag has not been seen yet; do not retry blind), then re-dispatch once with `first_publish=true`. That input skips only
+`assert_tag_free`; the guard, scans, attestation and the rule that tagging never moves an existing tag are unchanged.
+Use it only while neither package exists; leave it false for every later release.
