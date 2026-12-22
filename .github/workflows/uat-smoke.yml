@@ -1,7 +1,7 @@
 # ai-task-board#240, #317 (ADR-008 s6): read-mostly, credential-free smoke of the hosted UAT frontend and, through its same-origin /v1/, the backend.
 # Depends only on the frontend base URL. No secret, no deploy, no rollback: a failed smoke reports and the owner decides (ADR-008 s6).
-# Every job re-runs the fail-closed guard (main ref, UAT_ENABLED, UAT_EXPIRES_ON). Jobs that touch the network run in environment uat
-# (owner approval once required reviewers are set; a missing environment is auto-created unprotected, which is harmless: no secret, read-mostly).
+# Every job re-runs the fail-closed guard (main ref, UAT_ENABLED, UAT_EXPIRES_ON). No job uses a GitHub environment, because the smoke holds no secret and
+# deploys nothing, and ADR-008 s7.1 and s10 keep it outside the protected environments (an approval gate there would only block a read-only check).
 name: UAT Smoke
 
 on:
@@ -26,6 +26,8 @@ permissions:
 env:
   UAT_ENABLED: ${{ vars.UAT_ENABLED }}
   UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  # Optional exact-host pin (owner step once the Render frontend service exists); empty or unset: the allow-list pattern alone applies.
+  UAT_FRONTEND_HOST: ${{ vars.UAT_FRONTEND_HOST }}
 concurrency:
   group: uat-smoke
   cancel-in-progress: false
@@ -37,7 +39,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ github.sha }}", persist-credentials: false }
       - name: Guard, validate the base URL against the allow-list, run the offline tests
         env:
@@ -55,30 +57,30 @@ jobs:
     needs: plan
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: uat
+    # Worst case is about 10 minutes (wake budgets 120 s and 300 s of wall-clock plus six requests of at most 20 s); 20 leaves margin.
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ github.sha }}", persist-credentials: false }
       - name: Smoke (guard first, then the checks)
         env:
           BASE_URL: ${{ inputs.base_url }}
         run: bash casino/scripts/uat/uat-smoke.sh run smoke
-  # Optional, NOT a gate (continue-on-error): rate limits are per bucket, so the probe makes only five calls. A failure is an annotation
-  # and a summary row; P4 failing means a High limiter bypass (ADR-008 s4.5), which the owner reads from the summary.
+  # Optional, NOT a gate (continue-on-error): rate limits are per bucket, so the probe makes only five calls. It runs after the smoke (the backend is
+  # awake and the calls do not overlap) even if the smoke failed. A same-bucket failure is an error annotation and a summary row, a candidate
+  # High limiter bypass (ADR-008 s4.5) that the owner reads from the summary; any other failure is reported as inconclusive.
   probe-p4:
-    needs: plan
-    if: ${{ !inputs.dry_run && inputs.run_ip_probe }}
+    needs: [plan, smoke]
+    if: ${{ always() && needs.plan.result == 'success' && !inputs.dry_run && inputs.run_ip_probe }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: uat
     continue-on-error: true
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ github.sha }}", persist-credentials: false }
       - name: Probe P4 (guard first)
         env:
