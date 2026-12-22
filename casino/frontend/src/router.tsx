@@ -10,6 +10,7 @@ import { ResponsibleGamblingPage } from "./features/responsible-gambling/Respons
 import { SelfExclusionPage } from "./features/self-exclusion/SelfExclusionPage";
 import { WalletPage } from "./features/wallet/WalletPage";
 import { ProtectedRoute, PublicRoute } from "./routes/guards";
+import { SlotGameRoute } from "./routes/SlotGameRoute";
 
 export const routes: RouteObject[] = [
   {
@@ -39,6 +40,7 @@ export const routes: RouteObject[] = [
           { path: "/wallet", element: <WalletPage /> },
           { path: "/profile", element: <ProfilePage /> },
           { path: "/self-exclusion", element: <SelfExclusionPage /> },
+          { path: "/games/slots/:gameId", element: <SlotGameRoute /> },
         ],
       },
       { path: "*", element: <NotFoundPage /> },
