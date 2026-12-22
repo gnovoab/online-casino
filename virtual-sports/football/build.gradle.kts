@@ -164,9 +164,7 @@ subprojects {
         }
     }
 
-    // One canonical gate scope per module: derived mechanically from production sources
-    // (root package plus every subpackage). JaCoCo includes, verifyJacocoScope and Pitest all
-    // consume the same scope, so no hand-maintained package list can drift.
+    // Canonical gate scope: derived from src/main/java production packages for JaCoCo and Pitest.
     val productionSourceDir = layout.projectDirectory.dir("src/main/java").asFile
     val productionSourceFiles =
         fileTree(productionSourceDir) { include("**/*.java") }.files
