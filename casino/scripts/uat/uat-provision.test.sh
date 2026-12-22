@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# Offline tests for uat-provision.sh (ai-task-board#240). No network, no account, no real key: curl is a stub on PATH that serves canned
+# Render and Neon answers from files and records every request. Render and Neon field names in the fixtures are Proxy (written from
+# memory of the public API, no web tool): the first dry run against the real APIs is what proves them.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"; LIB="$ROOT/casino/scripts/uat/uat-provision.sh"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/uat-provision-test.XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
+pass() { echo "PASS: $*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+BD="sha256:$(printf 'b%.0s' $(seq 64))"; FD="sha256:$(printf 'f%.0s' $(seq 64))"
+# Key-shaped literals are assembled at run time so no contiguous key header or token prefix is stored in the repository.
+B='-----BEGIN'; RP='rnd'; NP='napi'
+RK="${RP}_RENDERKEYSENTINEL0123456789"; NK="${NP}_NEONKEYSENTINEL0123456789"; DBPASS="NEONPASSSECRET9z"
+HOST="ep-cool-darkness-a1b2c3.eu-central-1.aws.neon.tech"; PID="cool-night-123456"
+S="$tmp/s"
+
+# ---- static: the controls that must be visible in the code ----
+NC="$(grep -vE '^[[:space:]]*#' "$LIB")"
+grep -qF 'RENDER_BASE="https://api.render.com/v1"' <<< "$NC" && grep -qF 'NEON_BASE="https://console.neon.tech/api/v2"' <<< "$NC" || fail "base urls must be hardcoded constants"
+[ "$(grep -c 'curl ' <<< "$NC")" = 2 ] && [ "$(grep -c -- '--proto =https' <<< "$NC")" = 2 ] || fail "every curl must set --proto =https"
+! grep -qE 'curl[^|]* (-L|--location|-v|--verbose|-X DELETE)' <<< "$NC" || fail "no -L, -v or DELETE on curl"
+! grep -qE '^\s*set -[a-z]*x|set -x| -x ' <<< "$NC" || fail "no xtrace"
+! grep -qE 'DELETE|PATCH|/jobs|/members|/api_keys|/billing|reset_password|suspend|scale' <<< "$NC" || fail "forbidden operation named in the script"
+! grep -qE 'GITHUB_OUTPUT|GITHUB_ENV' <<< "$NC" || fail "the script must never write GITHUB_OUTPUT or GITHUB_ENV"
+! grep -qE 'curl .*(RENDER_API_KEY|NEON_API_KEY|\$key)' <<< "$NC" || fail "key must not be on a curl command line"
+[ "$(grep -c 'printf .header = "Authorization' <<< "$NC")" = 2 ] || fail "key goes only through the stdin config"
+! grep -qE 'jq [^|]*--arg (priv|pub|pep|dbp|key|pass|v) ' <<< "$NC" || fail "secret values must use --rawfile, not --arg"
+! grep -qiE 'force_[s]ecrets' <<< "$NC" || fail "the input is named force_rotate"
+! awk '/^backend_env\(\)/,/^}/' <<< "$NC" | grep -qE 'rawfile|PASSWORD|PEM|PEPPER' || fail "the create body builder must not touch a secret (S14)"
+pass "static: hardcoded bases, --proto =https, key on stdin, no DELETE/-L/-v/xtrace, no GITHUB_OUTPUT or GITHUB_ENV, secrets by --rawfile"
+
+# ---- curl stub (a fake Render/Neon): fixtures are files "<METHOD> <path>" sanitised; "<key>__<n>" serves the nth call of that key ----
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+S="$(dirname "$0")/../s"; mkdir -p "$S/bodies" "$S/cnt"; echo "curl $*" >> "$S/argv"; cat >> "$S/stdin"
+first="$1"; m=GET; o=""; b=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -X) m="$2"; shift ;; -o) o="$2"; shift ;; --data-binary) b="${2#@}"; shift ;; https://*) url="$1" ;; esac; shift; done
+[ "$first" = -q ] || { echo "curl without -q first" >> "$S/bad"; }
+path="${url#https://api.render.com/v1}"; path="${path#https://console.neon.tech/api/v2}"
+k="$(printf '%s' "$m $path" | tr -c 'A-Za-z0-9' _)"; echo "$m $path" >> "$S/reqs"
+n=$(( $(cat "$S/cnt/$k" 2> /dev/null || echo 0) + 1 )); echo "$n" > "$S/cnt/$k"
+[ -n "$b" ] && cp "$b" "$S/bodies/$(wc -l < "$S/reqs" | tr -d ' ')-$k"
+f="$S/r/${k}__$n"; [ -e "$f" ] || f="$S/r/$k"; [ -e "$f" ] || { echo '{"msg":"BODYSENTINEL no fixture"}' > "$o"; printf 404; exit 0; }
+[ "$(head -1 "$f")" != fail ] || { echo "curl: (6) $(cat "$S/stdin")" >&2; printf 000; exit 6; } # like curl -w: the status is printed even on failure
+tail -n +2 "$f" > "$o"; head -1 "$f" | tr -d '\n'
+STUB
+chmod +x "$tmp/bin/curl"
+fx() { local k; k="$(printf '%s' "$1 $2" | tr -c 'A-Za-z0-9' _)"; mkdir -p "$S/r"; printf '%s\n%s\n' "$3" "$4" > "$S/r/$k"; }
+BSVC='{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-backend.onrender.com"}}}'
+FSVC='{"service":{"id":"srv-fk1","name":"casino-uat-frontend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-frontend.onrender.com"}}}'
+reset() {
+  rm -rf "$S" "$tmp/rt" "$tmp/gh"*; mkdir -p "$S/r" "$tmp/rt"; : > "$S/reqs"; : > "$S/stdin"; : > "$S/argv"
+  fx GET "/owners?limit=20" 200 '[{"owner":{"id":"tea-abc123","name":"t","type":"team"}}]'
+  fx GET "/services?name=casino-uat-backend&limit=20" 200 '[]'; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[]'
+  fx GET "/projects?search=casino-uat&limit=100" 200 '{"projects":[]}'
+  fx POST /projects 201 "{\"project\":{\"id\":\"$PID\",\"name\":\"casino-uat\"},\"roles\":[{\"name\":\"neondb_owner\",\"password\":\"$DBPASS\"}]}"
+  fx GET "/projects/$PID/endpoints" 200 "{\"endpoints\":[{\"id\":\"ep-1\",\"host\":\"$HOST\"}]}"
+  fx GET "/projects/$PID/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false" 200 "{\"uri\":\"postgresql://neondb_owner:$DBPASS@$HOST/neondb?sslmode=require\"}"
+  fx POST /services 201 "$BSVC"; mkdir -p "$S/r"; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; printf '201\n%s\n' "$FSVC" > "$S/r/POST__services__2"
+  fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"live"}'; fx GET /services/srv-fk1/deploys/dep-f1 200 '{"status":"live"}'
+  for k in DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER DB_URL DB_USER; do fx PUT "/services/srv-bk1/env-vars/$k" 200 '{}'; done
+  fx POST /services/srv-bk1/deploys 201 '{"id":"dep-b1","status":"created"}'; fx POST /services/srv-fk1/deploys 201 '{"id":"dep-f1","status":"created"}'
+}
+present() { # existing services and project
+  fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"cursor":"c","service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-backend.onrender.com"}}}]'
+  fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[{"cursor":"c","service":{"id":"srv-fk1","name":"casino-uat-frontend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-frontend.onrender.com"}}}]'
+  fx GET "/projects?search=casino-uat&limit=100" 200 "{\"projects\":[{\"id\":\"$PID\",\"name\":\"casino-uat\"},{\"id\":\"other-1234\",\"name\":\"casino-uat-old\"}]}"
+}
+run() { # prints combined output to $tmp/o, returns the exit status
+  : > "$tmp/gho"; : > "$tmp/ghe"; : > "$tmp/ghs"
+  PATH="$tmp/bin:$PATH" GITHUB_REF="${REF-refs/heads/main}" UAT_ENABLED="${EN-true}" UAT_EXPIRES_ON=2099-01-01 DRY_RUN="${DRY-true}" FORCE_ROTATE="${FORCE-false}" \
+    BACKEND_DIGEST="${BD_IN-$BD}" FRONTEND_DIGEST="${FD_IN-$FD}" REGISTRY_OWNER=gnovoab RENDER_API_KEY="${RK_IN-$RK}" NEON_API_KEY="${NK_IN-$NK}" RUNNER_TEMP="$tmp/rt" \
+    NAP_SECONDS=0 WAIT_POLLS=3 GITHUB_STEP_SUMMARY="$tmp/ghs" GITHUB_OUTPUT="$tmp/gho" GITHUB_ENV="$tmp/ghe" RUNNER_DEBUG="${RDBG-}" ACTIONS_STEP_DEBUG="${ASD-}" \
+    bash -c '. "$1"; provision' _ "$LIB" > "$tmp/o" 2>&1
+}
+expect_fail() { local n="$1" m="$2"; shift 2; if "$@"; then fail "$n unexpectedly passed"; fi; grep -qF -- "$m" "$tmp/o" || { cat "$tmp/o" >&2; fail "$n failed for another reason (wanted: $m)"; }
+  ! grep -v "^::add-mask::" "$tmp/o" | grep -qE "BODYSENTINEL|$RK|$NK|$DBPASS" || fail "$n leaked a body or secret"; pass "$n"; }
+only_get() { ! grep -vE '^GET ' "$S/reqs" | grep -q .; }
+noleak() { # nothing sensitive outside ::add-mask:: lines in output, summary, GITHUB_OUTPUT/ENV; the key never in argv
+  local n="$1"; grep -v '^::add-mask::' "$tmp/o" > "$tmp/o.clean" || true
+  ! grep -qE "$RK|$NK|$DBPASS|$B|BODYSENTINEL" "$tmp/o.clean" "$tmp/ghs" || fail "$n: sensitive text outside add-mask lines"
+  [ ! -s "$tmp/gho" ] && [ ! -s "$tmp/ghe" ] || fail "$n: GITHUB_OUTPUT or GITHUB_ENV written"
+  ! grep -qE "$RK|$NK|$DBPASS" "$S/argv" || fail "$n: a secret reached curl argv"
+  [ ! -e "$S/bad" ] || fail "$n: curl called without -q first"
+  [ -z "$(ls -A "$tmp/rt")" ] || fail "$n: work files left in RUNNER_TEMP"
+}
+
+# ---- dry run: GET only, plan text ----
+reset; run || { cat "$tmp/o" >&2; fail "dry run (all absent) failed"; }
+only_get || fail "dry run sent a non-GET request"
+grep -q '^POST\|^PUT' "$S/reqs" && fail "dry run wrote"; noleak "dry run"
+grep -qF -- "- Neon project casino-uat (aws-eu-central-1, Postgres 16): absent, would create" "$tmp/o" || { cat "$tmp/o"; fail "dry plan: neon line"; }
+grep -qF -- "- Render casino-uat-backend (free, frankfurt): absent, would create from ghcr.io/gnovoab/casino-backend@$BD with non-secret env only, then write generated secrets one key per call and deploy by digest" "$tmp/o" || fail "dry plan: backend line"
+grep -qF -- "- Render casino-uat-frontend (free, frankfurt): absent, would create from ghcr.io/gnovoab/casino-frontend@$FD" "$tmp/o" || fail "dry plan: frontend line"
+grep -qF -- "- dry run: GET calls only, nothing created, no secret generated" "$tmp/o" || fail "dry plan: footer"
+grep -qF '### UAT provision (dry_run=true)' "$tmp/ghs" || fail "summary heading"
+[ "$(wc -l < "$S/reqs" | tr -d ' ')" = 4 ] || fail "dry run (all absent) should make 4 GET calls"
+pass "dry run: GET only (projects, owners, two service lookups), plan printed, nothing sensitive, work files removed"
+reset; present; run || { cat "$tmp/o" >&2; fail "dry run (present) failed"; }; only_get || fail "dry run wrote"; noleak "dry run present"
+grep -qF -- "- Neon project casino-uat: present, kept" "$tmp/o" && grep -qF -- "casino-uat-backend: present, left untouched" "$tmp/o" || fail "present plan"
+pass "dry run on an existing setup: exact-name match only (casino-uat-old ignored), everything left untouched"
+
+# ---- real run, all absent ----
+keyof() { printf '%s' "$1" | tr -c 'A-Za-z0-9' _; }
+putbody() { ls "$S"/bodies/*-PUT__services_srv_bk1_env_vars_"$1"; }
+putval() { jq -r .value "$(putbody "$1")"; }
+masks_ok() { # every line and the JSON-escaped form of each PEM and the pepper were masked, and none appear outside add-mask lines
+  local k l esc
+  for k in JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER; do
+    putval "$k" | while IFS= read -r l; do
+      [ -z "$l" ] || grep -qxF "::add-mask::$l" "$tmp/o" || fail "$1: $k line not masked"; ! grep -vE '^::add-mask::' "$tmp/o" | grep -qF -- "$l" || fail "$1: $k line printed"; done
+    esc="$(jq -c .value "$(putbody "$k")")"; esc="${esc#\"}"; esc="${esc%\"}"
+    grep -qxF "::add-mask::$esc" "$tmp/o" || fail "$1: JSON-escaped form of $k not masked"
+    ! grep -vE '^::add-mask::' "$tmp/o" | grep -qF -- "$esc" || fail "$1: JSON-escaped $k printed"
+  done
+  grep -qxF "::add-mask::$DBPASS" "$tmp/o" || fail "$1: db password not masked"
+}
+EXPECT_DBURL="jdbc:postgresql://$HOST/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+reset; DRY=false run || { cat "$tmp/o" >&2; fail "real run failed"; }; noleak "real run"
+paste -sd' ' "$S/reqs" | tr -s ' ' > "$tmp/seq"
+want="GET /projects?search=casino-uat&limit=100 GET /owners?limit=20 GET /services?name=casino-uat-backend&limit=20 GET /services?name=casino-uat-frontend&limit=20 POST /projects GET /projects/$PID/endpoints GET /projects/$PID/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false POST /services PUT /services/srv-bk1/env-vars/DB_PASSWORD PUT /services/srv-bk1/env-vars/JWT_PRIVATE_KEY_PEM PUT /services/srv-bk1/env-vars/JWT_PUBLIC_KEY_PEM PUT /services/srv-bk1/env-vars/IDENTITY_HASH_PEPPER POST /services/srv-bk1/deploys POST /services POST /services/srv-fk1/deploys GET /services/srv-bk1/deploys/dep-b1 GET /services/srv-fk1/deploys/dep-f1"
+[ "$(cat "$tmp/seq")" = "$want" ] || { cat "$tmp/seq"; fail "call sequence differs"; }
+! grep -E '^(DELETE|PATCH)' "$S/reqs" | grep -q . || fail "no DELETE or PATCH"
+b1="$S/bodies/$(grep -n '^POST /services$' "$S/reqs" | sed -n 1p | cut -d: -f1)-POST__services"; b2="$S/bodies/$(grep -n '^POST /services$' "$S/reqs" | sed -n 2p | cut -d: -f1)-POST__services"
+jq -e --arg ref "ghcr.io/gnovoab/casino-backend@$BD" '.type == "web_service" and .name == "casino-uat-backend" and .ownerId == "tea-abc123" and .autoDeploy == "no" and .image.imagePath == $ref
+  and .serviceDetails.plan == "free" and .serviceDetails.region == "frankfurt" and .serviceDetails.numInstances == 1' "$b1" > /dev/null || fail "backend create body"
+# S14: the create body carries NO secret value
+jq -e '[.envVars[].key] | sort == (["CASINO_ALLOWED_ORIGIN","CASINO_UAT_JWT_AUDIENCE","CASINO_UAT_JWT_ISSUER","DB_URL","DB_USER","PORT","SPRING_PROFILES_ACTIVE"] | sort)' "$b1" > /dev/null || fail "backend create env keys are not exactly the non-secret set"
+! jq -e '.envVars[] | select(.key == "DB_PASSWORD" or .key == "JWT_PRIVATE_KEY_PEM" or .key == "JWT_PUBLIC_KEY_PEM" or .key == "IDENTITY_HASH_PEPPER")' "$b1" > /dev/null || fail "S14: a secret key is in the create body"
+! grep -qF "$DBPASS" "$b1" "$b2" && ! grep -qF -- "$B" "$b1" "$b2" || fail "S14: a secret value is in a create body"
+jq -e --arg u "$EXPECT_DBURL" '(.envVars[] | select(.key == "DB_URL").value) == $u and (.envVars[] | select(.key == "DB_USER").value) == "neondb_owner" and (.envVars[] | select(.key == "SPRING_PROFILES_ACTIVE").value) == "uat"
+  and (.envVars[] | select(.key == "CASINO_ALLOWED_ORIGIN").value) == "https://casino-uat-frontend.onrender.com"' "$b1" > /dev/null || fail "backend env values (DB_URL has no credentials)"
+[ "$(putval DB_PASSWORD)" = "$DBPASS" ] && [ "$(putval JWT_PRIVATE_KEY_PEM)" != "" ] || fail "secret PUT bodies"
+putval JWT_PRIVATE_KEY_PEM | head -1 | grep -qx -- "$B PRIVATE KEY-----" || fail "private key is not PKCS8 PEM"
+putval JWT_PUBLIC_KEY_PEM | head -1 | grep -qx -- "$B PUBLIC KEY-----" || fail "public key is not a PEM public key"
+putval IDENTITY_HASH_PEPPER | grep -qE '^[A-Za-z0-9+/=]{64}$' || fail "pepper is not 64 base64 chars (48 bytes)"
+jq -e --arg ref "ghcr.io/gnovoab/casino-frontend@$FD" '.name == "casino-uat-frontend" and .image.imagePath == $ref and .serviceDetails.plan == "free" and .serviceDetails.region == "frankfurt"
+  and ([.envVars[].key] | sort) == ["BACKEND_HOST","CASINO_ALLOWED_ORIGIN","CASINO_ENVIRONMENT","PORT"]
+  and (.envVars[] | select(.key == "BACKEND_HOST").value) == "casino-uat-backend.onrender.com"' "$b2" > /dev/null || fail "frontend create body"
+jq -e --arg r "ghcr.io/gnovoab/casino-backend@$BD" '.imageUrl == $r' "$(ls "$S"/bodies/*POST__services_srv_bk1_deploys)" > /dev/null || fail "backend deploy body must carry the digest ref"
+jq -e --arg r "ghcr.io/gnovoab/casino-frontend@$FD" '.imageUrl == $r' "$(ls "$S"/bodies/*POST__services_srv_fk1_deploys)" > /dev/null || fail "frontend deploy body must carry the digest ref"
+masks_ok "real run"
+grep -qxF "::add-mask::$RK" "$tmp/o" && grep -qxF "::add-mask::$NK" "$tmp/o" || fail "both keys must be masked"
+grep -qF "result: frontend https://casino-uat-frontend.onrender.com" "$tmp/o" || fail "result line"
+! grep -q '000000' "$tmp/o" || fail "double status"
+grep -qF "Bearer $RK" "$S/stdin" || fail "render key must arrive on curl stdin"
+pass "real run: create bodies with NO secret (S14), then four single-key PUTs, then one deploy by digest per service; masks per line and JSON-escaped; no leak; work files removed"
+
+# ---- S15 partial failure: create succeeds, a PUT fails, the re-run writes nothing ----
+reset; fx PUT /services/srv-bk1/env-vars/JWT_PRIVATE_KEY_PEM 500 '{"msg":"BODYSENTINEL"}'; DRY=false expect_fail "S15 PUT failure after create stops" "answered HTTP 500" run
+grep -qF "a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision" "$tmp/o" || fail "S15: recovery message missing"
+! grep -q 'deploys' "$S/reqs" || fail "S15: no deploy after a failed secret write"
+[ "$(grep -c '^PUT' "$S/reqs")" = 2 ] || fail "S15: stops at the first failed PUT"
+reset; present; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[]'; printf '201\n%s\n' "$FSVC" > "$S/r/POST__services__1"
+DRY=false run || { cat "$tmp/o" >&2; fail "S15 re-run failed"; }; noleak "S15 re-run"
+! grep -q '^PUT' "$S/reqs" && ! grep -q 'srv-bk1/deploys$' "$S/reqs" || fail "S15: a re-run must not write secrets or redeploy the backend"
+! grep -q 'connection_uri' "$S/reqs" || fail "S15: a re-run must not fetch credentials"
+pass "S15: create then PUT failure names force_rotate as the recovery; the re-run sends no PUT"
+
+# ---- idempotent and force ----
+reset; present; DRY=false run || { cat "$tmp/o" >&2; fail "idempotent run failed"; }; noleak "idempotent"; only_get || fail "existing setup must not be written without force"
+! grep -q 'connection_uri\|ADD-MASK\|add-mask::-----' "$tmp/o" || fail "no secret may be generated or fetched when nothing is created"
+pass "existing project and services: no write, no secret generated or fetched"
+reset; present; DRY=true FORCE=true run || { cat "$tmp/o" >&2; fail "dry run with force_rotate failed"; }; only_get || fail "dry run with force_rotate wrote"; noleak "dry force"
+grep -qF "would re-read DB credentials, regenerate the JWT key pair and pepper" "$tmp/o" && ! grep -q 'connection_uri' "$S/reqs" || fail "dry run with force_rotate: plan only"
+pass "dry run plus force_rotate: GET only, plan says re-read DB credentials (no Neon reset)"
+reset; present; fx GET "/projects?search=casino-uat&limit=100" 200 '{"projects":[]}'
+run || fail "neon-absent dry run failed"; cp "$tmp/o" "$tmp/o.dry"; reset; present; fx GET "/projects?search=casino-uat&limit=100" 200 '{"projects":[]}'; DRY=false run || fail "neon-absent real run failed"
+grep -qF -- "- Neon absent but backend present: needs force_rotate=true (owner decision)" "$tmp/o.dry" "$tmp/o" && only_get || fail "neon absent with a backend: dry and real must agree and write nothing"
+pass "backend present, Neon absent: dry and real runs print the same plan line and create nothing"
+reset; present; DRY=false FORCE=true run || { cat "$tmp/o" >&2; fail "force run failed"; }; noleak "force"
+[ "$(grep -c '^POST' "$S/reqs")" = 1 ] && grep -q '^POST /services/srv-bk1/deploys$' "$S/reqs" && ! grep -q '^POST /services$' "$S/reqs" || fail "force redeploys by digest once, creates nothing"
+grep '^PUT' "$S/reqs" | sed 's,.*/,,' | paste -sd' ' - > "$tmp/keys"
+[ "$(cat "$tmp/keys")" = "DB_URL DB_USER DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER" ] || { cat "$tmp/keys"; fail "force: exactly the six keys, private key before public key"; }
+! grep -qE '^PUT /services/srv-bk1/env-vars$' "$S/reqs" || fail "no replace-all PUT"
+[ "$(putval DB_URL)" = "$EXPECT_DBURL" ] && [ "$(putval DB_USER)" = neondb_owner ] && [ "$(putval DB_PASSWORD)" = "$DBPASS" ] || fail "force: DB values"
+jq -e --arg r "ghcr.io/gnovoab/casino-backend@$BD" '.imageUrl == $r' "$(ls "$S"/bodies/*POST__services_srv_bk1_deploys)" > /dev/null || fail "force deploy body must carry the digest ref"
+! grep -q 'srv-fk1' "$S/reqs" || fail "force touches the backend only"
+masks_ok "force"
+pass "force_rotate: exactly six single-key PUTs on the backend, one deploy by digest, frontend untouched, PEMs masked per line and JSON-escaped"
+reset; present; fx PUT /services/srv-bk1/env-vars/JWT_PUBLIC_KEY_PEM 500 '{"msg":"BODYSENTINEL"}'; DRY=false FORCE=true expect_fail "force partial failure stops" "answered HTTP 500" run
+grep -qF "rotation incomplete: re-run with force_rotate=true" "$tmp/o" && ! grep -q 'deploys' "$S/reqs" || fail "force partial failure: message and no deploy"
+
+# ---- refusals ----
+reset; BD_IN=latest expect_fail "tag refused" "digest" run
+reset; FD_IN="$BD" expect_fail "identical digests refused" "identical" run
+reset; DRY=maybe expect_fail "dry_run must be a boolean" "dry_run must be true or false" run
+reset; FORCE=yes expect_fail "force_rotate must be a boolean" "force_rotate must be true or false" run
+reset; REF=refs/heads/x expect_fail "other ref refused" "refs/heads/main" run
+reset; EN=false expect_fail "kill switch refused" "UAT_ENABLED" run
+reset; EN=false RDBG=1 expect_fail "the guard runs before the debug check" "UAT_ENABLED" run
+reset; RDBG=1 expect_fail "runner debug refused" "debug logging" run
+reset; ASD=true expect_fail "step debug refused" "debug logging" run
+reset; RK_IN="" expect_fail "missing render key refused" "RENDER_API_KEY" run
+reset; NK_IN="short" expect_fail "malformed neon key refused" "NEON_API_KEY" run
+[ ! -s "$S/reqs" ] || fail "refusals must send no request"
+reset; fx GET "/owners?limit=20" 200 '[{"owner":{"id":"tea-a1"}},{"owner":{"id":"usr-b2"}}]'; expect_fail "two owners refused" "exactly one workspace owner" run
+reset; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[{"service":{"id":"srv-fk1","name":"casino-uat-frontend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-frontend.onrender.com"}}}]'
+expect_fail "frontend without backend refused" "without a backend" run
+reset; present; fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"starter","url":"https://casino-uat-backend.onrender.com"}}}]'
+expect_fail "paid plan refused" "not a free web service" run
+reset; present; fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"url":"https://casino-uat-backend.onrender.com"}}}]'
+expect_fail "plan absent is refused (no default to free)" "not a free web service" run
+reset; present; fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-other","serviceDetails":{"plan":"free","url":"https://casino-uat-backend.onrender.com"}}}]'
+expect_fail "service of another owner refused" "pinned owner" run
+reset; fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","serviceDetails":{"plan":"free","url":"https://casino-uat-backend.onrender.com"}}}]'
+expect_fail "service without ownerId refused" "pinned owner" run
+reset; present; fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-backend-x1y2.onrender.com"}}}]'
+expect_fail "url differing from the predicted one refused" "differs from the predicted" run
+reset; fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"service":{"id":"srv-1","name":"casino-uat-backend","type":"web_service"}},{"service":{"id":"srv-2","name":"casino-uat-backend","type":"web_service"}}]'
+expect_fail "duplicate names refused" "more than one Render service" run
+reset; fx GET "/owners?limit=20" 401 '{"message":"BODYSENTINEL unauthorized"}'; expect_fail "non-2xx stops without printing the body" "answered HTTP 401" run
+reset; fx GET "/owners?limit=20" fail ''; expect_fail "transport failure stops without printing curl stderr" "answered HTTP 000" run
+! grep -q '000000' "$tmp/o" || fail "transport failure printed a double status"
+reset; fx GET "/projects/$PID/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false" 200 "{\"uri\":\"postgresql://neondb_owner:$DBPASS@ep-cool-darkness-a1b2c3-pooler.eu-central-1.aws.neon.tech/neondb\"}"
+fx GET "/projects/$PID/endpoints" 200 '{"endpoints":[{"host":"ep-cool-darkness-a1b2c3-pooler.eu-central-1.aws.neon.tech"}]}'; DRY=false expect_fail "pooled host refused" "not a direct" run
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_failed"}'; DRY=false expect_fail "failed deploy stops" "ended as build_failed" run
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"live","image":{"ref":"ghcr.io/gnovoab/casino-backend@sha256:0000"}}'; DRY=false expect_fail "live deploy of another image refused" "does not carry" run
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 "{\"status\":\"live\",\"image\":{\"ref\":\"ghcr.io/gnovoab/casino-backend@$BD\"}}"; DRY=false run || { cat "$tmp/o" >&2; fail "live deploy with the right image failed"; }
+grep -qF "image reference carries the digest" "$tmp/o" || fail "digest comparison not reported"
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_in_progress"}'; DRY=false expect_fail "deploy that never goes live stops" "not live after the wait" run
+reset; fx GET "/projects/$PID/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false" 404 '{"message":"BODYSENTINEL"}'; DRY=false expect_fail "connection uri never ready stops" "connection_uri answered HTTP 404" run
+pass "refusals leak nothing (no key, password or response body in any failure)"
+
+# ---- the allowlist itself (ids pinned to this run: backend srv-a1, frontend srv-f2, Neon project abc-123-45) ----
+al() { PATH="$tmp/bin:$PATH" bash -c '. "$1"; shift; B_ID=srv-a1; F_ID=srv-f2; NEON_ID=abc-123-45; allowed "$@"' _ "$LIB" "$@"; }
+for c in "render GET /services?name=casino-uat-backend&limit=20" "render GET /services?name=casino-uat-frontend&limit=20" "render GET /owners?limit=20" "render POST /services" "render POST /services/srv-a1/deploys" "render POST /services/srv-f2/deploys" \
+  "render GET /services/srv-a1/deploys/dep-b2" "render GET /services/srv-f2/deploys/dep-b2" "render PUT /services/srv-a1/env-vars/DB_URL" "neon GET /projects?search=casino-uat&limit=100" "neon POST /projects" "neon GET /projects/abc-123-45/endpoints" \
+  "neon GET /projects/abc-123-45/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false"; do al $c || fail "allowlist wrongly refuses: $c"; done
+for c in "render DELETE /services/srv-a1" "render PUT /services/srv-a1/env-vars" "render PUT /services/srv-a1/env-vars/PATH" "render PUT /services/srv-a1/env-vars/AWS_SECRET_KEY" "render PUT /services/srv-a1/env-vars/render_x" "render PUT /services/srv-f2/env-vars/DB_URL" \
+  "render PUT /services/srv-zz9/env-vars/DB_URL" "render POST /services/srv-zz9/deploys" "render GET /services/srv-zz9/deploys/dep-b2" "render GET /services?name=other-service&limit=20" "render GET /services?name=casino-uat-backend-old&limit=20" \
+  "render GET /services/srv-a1/env-vars" "render GET /services/srv-a1/env-vars/DB_URL" "render POST /services/srv-a1/suspend" "render POST /services/srv-a1/scale" "render POST /services/srv-a1/jobs" "render PATCH /services/srv-a1" "render GET /owners/tea-a1/members" \
+  "render GET /billing" "render GET /services/srv-a1/deploys" "neon DELETE /projects/abc-123-45" "neon GET /projects" "neon GET /projects/abc-123-45" "neon GET /projects/other-9999/endpoints" "neon GET /projects/abc-123-45/api_keys" \
+  "neon GET /projects/abc-123-45/connection_uri?pooled=true" "neon GET /projects/other-9999/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false" "neon GET /api_keys" "neon POST /projects/abc-123-45/branches" "neon PATCH /projects/abc-123-45" \
+  "neon POST /projects/abc-123-45/branches/br-1/roles/neondb_owner/reset_password" "render GET /../owners"; do
+  ! al $c || fail "allowlist wrongly allows: $c"; done
+! PATH="$tmp/bin:$PATH" bash -c '. "$1"; NEON_ID=""; allowed neon GET /projects//endpoints; allowed neon GET /projects/x-1234/endpoints' _ "$LIB" || fail "an unresolved Neon id must allow no project path"
+! PATH="$tmp/bin:$PATH" bash -c '. "$1"; allowed render POST /services/srv-a1/deploys' _ "$LIB" || fail "with no resolved service every service path is refused"
+pass "allowlist: only the listed calls on the ids resolved in this run; no DELETE/PATCH, no replace-all or read-back of env vars, no key outside ENV_KEYS, no suspend/scale/jobs/billing/members/keys, no pooled URI"
+reset; DRY=true; ! PATH="$tmp/bin:$PATH" DRY_RUN=true RENDER_API_KEY=$RK NEON_API_KEY=$NK bash -c '. "$1"; api neon POST /projects /dev/null' _ "$LIB" > "$tmp/o" 2>&1 || true
+grep -q 'dry run sends GET only' "$tmp/o" && [ ! -s "$S/reqs" ] || fail "api must refuse a write in dry run before curl"
+pass "api refuses writes in dry run before curl is reached"
+echo "ALL PASS"
