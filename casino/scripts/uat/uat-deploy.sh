@@ -6,6 +6,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/uat-release.sh"
 REPO="gnovoab/online-casino"
 SIGNER="gnovoab/online-casino/.github/workflows/uat-release.yml"
+SIGNER_URI="https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main"
 HOOK_RE='^https://api\.render\.com/deploy/srv-[a-z0-9]+\?key=[A-Za-z0-9_-]+$'
 REV_LABEL="org.opencontainers.image.revision"
 # validate_inputs: both digests well formed (sha256 form) and different.
@@ -14,12 +15,12 @@ validate_inputs() {
   [ "$BACKEND_DIGEST" != "$FRONTEND_DIGEST" ] || die "backend and frontend digest are identical"
 }
 # attest_verify <backend|frontend> <digest>: F4. Prints the release run id taken from the verified attestation certificate
-# (runInvocationURI, exactly one id); never from the manifest.
+# (runInvocationURI, exactly one id) of a certificate whose buildSignerURI is exactly SIGNER_URI; never from the manifest.
 attest_verify() {
   local ref id; ref="$(image_name "$1")@$2"
   gh attestation verify "oci://$ref" --repo "$REPO" --signer-workflow "$SIGNER" --source-ref refs/heads/main --deny-self-hosted-runners \
     --format json > "$OUT_DIR/att-$1.json" 2> "$OUT_DIR/att-$1.err" || { head -c 300 "$OUT_DIR/att-$1.err" >&2; die "$1: attestation verification failed for $ref"; }
-  id="$(jq -r '[.[]?.verificationResult.signature.certificate.runInvocationURI // empty
+  id="$(jq -r --arg su "$SIGNER_URI" '[.[]?.verificationResult.signature.certificate | select(.buildSignerURI == $su) | .runInvocationURI // empty
     | select(test("^https://github\\.com/gnovoab/online-casino/actions/runs/[0-9]+/attempts/[0-9]+$")) | split("/")[7]] | unique
     | if length == 1 then .[0] else empty end' "$OUT_DIR/att-$1.json")"
   [[ "$id" =~ ^[0-9]+$ ]] || die "$1: attestation names no single release run id"
@@ -34,10 +35,14 @@ image_revision() {
   [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || die "$1: image config has no valid $REV_LABEL"
   echo "$rev"
 }
-# frontend_build_info <digest>: the baked build-info.json (gitSha, releaseRunId); read-only, no network, nginx never starts.
+# frontend_build_info <digest>: the baked build-info.json (gitSha, releaseRunId). docker create + docker cp only: no image code runs,
+# no network. The container is always removed (EXIT trap of the subshell, also on die).
 frontend_build_info() {
-  docker run --rm --network none --read-only --entrypoint cat "$(image_name frontend)@$1" /usr/share/nginx/html/build-info.json \
-    || die "frontend: cannot read build-info.json from the image"
+  (
+    cid="$(docker create "$(image_name frontend)@$1")" || die "frontend: cannot create a container from the image"
+    trap 'docker rm -f "$cid" > /dev/null 2>&1 || true' EXIT
+    docker cp "$cid:/usr/share/nginx/html/build-info.json" - | tar -xOf - || die "frontend: cannot read build-info.json from the image"
+  )
 }
 # verify_release: everything that must hold before any write. Env: BACKEND_DIGEST FRONTEND_DIGEST OUT_DIR GH_TOKEN REGISTRY_OWNER.
 # Writes $OUT_DIR/release.json {release_run_id, git_sha, images}. Binds digest, revision and run (F5), then cross-checks the
@@ -70,7 +75,7 @@ require_hooks() {
 render_deploy() {
   local ref url code id; ref="$(jq -r --arg n "$1" '.images[$n]' "$OUT_DIR/release.json")"
   url="$2&imgURL=$(jq -rn --arg v "$ref" '$v | @uri')"
-  code="$(printf 'url = "%s"\n' "$url" | curl -sS -K - -X POST --max-time 60 -o "$OUT_DIR/render-$1.json" -w '%{http_code}' 2> /dev/null)" || die "$1: Render request failed (detail withheld)"
+  code="$(printf 'url = "%s"\n' "$url" | curl -q -sS -K - -X POST --max-time 60 -o "$OUT_DIR/render-$1.json" -w '%{http_code}' 2> /dev/null)" || die "$1: Render request failed (detail withheld)"
   [[ "$code" =~ ^20[012]$ ]] || die "$1: Render answered HTTP $code"
   id="$(jq -r '.deploy.id // .id // empty' "$OUT_DIR/render-$1.json" 2> /dev/null || true)"
   [[ "$id" =~ ^dep-[a-z0-9]+$ ]] && echo "$id" || echo "not-recorded"
@@ -88,10 +93,11 @@ record() {
 }
 # plan: markdown for the job summary (nothing secret in it).
 plan() { jq -r '"- release run: \(.release_run_id)\n- revision: \(.git_sha)\n- backend: \(.images.backend)\n- frontend: \(.images.frontend)\n- order: backend first, then frontend (rollback reverses it)"' "$OUT_DIR/release.json"; }
-# deploy: after verify_release. Backend first, then frontend; a failure after the first trigger still writes a partial record.
+# deploy: after verify_release. Backend first, then frontend. require_hooks failure sends nothing and writes no record. Once the backend
+# request is sent, any failure writes a record: backend-unconfirmed (outcome unknown, both ids null) or, after the frontend fails, partial.
 deploy() {
   require_hooks
-  BACKEND_DEPLOY_ID="$(render_deploy backend "$UAT_RENDER_BACKEND_HOOK")" || exit 1
+  BACKEND_DEPLOY_ID="$(render_deploy backend "$UAT_RENDER_BACKEND_HOOK")" || { BACKEND_DEPLOY_ID=""; record backend-unconfirmed > "$OUT_DIR/record.json"; exit 1; }
   export BACKEND_DEPLOY_ID
   FRONTEND_DEPLOY_ID="$(render_deploy frontend "$UAT_RENDER_FRONTEND_HOOK")" || { record partial > "$OUT_DIR/record.json"; exit 1; }
   export FRONTEND_DEPLOY_ID

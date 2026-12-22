@@ -43,7 +43,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     env:
       GH_TOKEN: ${{ github.token }}
       DRY_RUN: ${{ inputs.dry_run }}
@@ -71,14 +70,20 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     env:
       GH_TOKEN: ${{ github.token }}
       DRY_RUN: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { ref: "${{ github.sha }}", persist-credentials: false }
-      - name: Guard again, verify again, then trigger Render by digest (backend, then frontend)
+      - name: Guard again and verify again (no hook secrets in this step)
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-deploy.sh
+          guard
+          export OUT_DIR="$RUNNER_TEMP/out"
+          verify_release
+      - name: Guard again and trigger Render by digest (backend, then frontend); only the two hook secrets
         env:
           UAT_RENDER_BACKEND_HOOK: ${{ secrets.UAT_RENDER_BACKEND_HOOK }}
           UAT_RENDER_FRONTEND_HOOK: ${{ secrets.UAT_RENDER_FRONTEND_HOOK }}
@@ -87,9 +92,9 @@ jobs:
           . casino/scripts/uat/uat-deploy.sh
           guard
           export OUT_DIR="$RUNNER_TEMP/out"
-          verify_release
           export NOW="$(date -u +%FT%TZ)"
           trap '[ -s "$OUT_DIR/record.json" ] && { echo "### UAT deploy record"; echo "\`\`\`json"; cat "$OUT_DIR/record.json"; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY"' EXIT
+          require_hooks
           deploy
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() }}

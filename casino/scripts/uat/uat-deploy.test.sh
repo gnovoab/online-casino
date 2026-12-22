@@ -28,11 +28,12 @@ pass "no expression expansion inside run steps"
 ! grep -riq 'CASINO_GUARD_TEST' "$ROOT/.github" || fail "CASINO_GUARD_TEST under .github"
 for j in verify deploy; do
   [ "$(job "$j" | grep -cE '^        run: \|' || true)" -ge 1 ] || fail "$j has no run step"
-  [ "$(job "$j" | grep -cE '^          guard$' || true)" = 1 ] || fail "$j must call guard exactly once as its own line"
+  want=1; [ "$j" = deploy ] && want=2
+  [ "$(job "$j" | grep -cE '^          guard$' || true)" = "$want" ] || fail "$j must call guard as its own line in each run step ($want)"
   job "$j" | grep -q 'set -euo pipefail' || fail "$j must set -euo pipefail"
   ! job "$j" | grep -qE 'continue-on-error' || fail "$j: continue-on-error"
 done
-[ "$(grep -c 'guard$' <<< "$NC")" = 2 ] || fail "guard must run in every job (2)"
+[ "$(grep -c 'guard$' <<< "$NC")" = 3 ] || fail "guard must run in every run step (3)"
 pass "guard runs in every job, fail-closed shell options, no continue-on-error"
 job verify | grep -qE '^    environment:' && fail "verify (dry run path) must use no environment"
 job deploy | grep -qE '^    environment: uat$' || fail "deploy must use environment uat"
@@ -41,7 +42,11 @@ job deploy | grep -qE '^    if: \$\{\{ !inputs.dry_run \}\}$' || fail "deploy mu
 [ "$(grep -c 'secrets\.' <<< "$NC")" = 2 ] && ! job verify | grep -q 'secrets\.' || fail "secrets only in the deploy job (two hooks)"
 grep -q 'secrets\.UAT_RENDER_BACKEND_HOOK' <<< "$(job deploy)" && grep -q 'secrets\.UAT_RENDER_FRONTEND_HOOK' <<< "$(job deploy)" || fail "hooks must come from secrets in deploy"
 ! has 'secrets: inherit|neon|NEON_|api\.render' || fail "unexpected hosting reference in workflow"
-pass "uat environment and secrets only in deploy; dry run has none"
+stepA="$(job deploy | awk '/- name: Guard again and trigger/{exit} {print}')"
+! grep -qE 'secrets\.|HOOK' <<< "$stepA" || fail "step A (guard + verify) must hold no hook secret"
+job deploy | awk '/- name: Guard again and trigger/{p=1} p' | grep -q '^          require_hooks$' || fail "step B must call require_hooks"
+! has 'packages:' || fail "no packages scope expected (public GHCR, no login)"
+pass "uat environment and secrets only in deploy step B; verify step and dry run have none"
 grep -q '^  group: uat-hosted-ops$' <<< "$NC" && grep -q 'cancel-in-progress: false' <<< "$NC" || fail "serialized concurrency without cancel"
 [ "$(grep -c ': write$' <<< "$NC")" = 0 ] || fail "no write scope expected"
 pass "single serialized concurrency group, no cancel, no write scope"
@@ -66,9 +71,11 @@ STUB
 cat > "$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 S="$(dirname "$0")/../s"; echo "docker $*" >> "$S/calls"
-case "$1 $2 $3" in
+case "$1 $2${3:+ $3}" in
   "buildx imagetools inspect") case "$4" in *casino-backend@*) cat "$S/cfg-backend.json";; *) cat "$S/cfg-frontend.json";; esac ;;
-  "run --rm --network") cat "$S/buildinfo.json" ;;
+  "create ghcr.io/gnovoab/casino-frontend@"*) echo cid-1 ;;
+  "cp cid-1:/usr/share/nginx/html/build-info.json -") [ ! -e "$S/cp-fail" ] || exit 1; d="$S/tarwork"; mkdir -p "$d"; cp "$S/buildinfo.json" "$d/build-info.json"; tar -cf - -C "$d" build-info.json ;;
+  "rm -f cid-1") touch "$S/removed" ;;
   *) exit 2 ;;
 esac
 STUB
@@ -81,16 +88,16 @@ while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done
 if [ "$n" = 1 ]; then echo '{"deploy":{"id":"dep-back1"}}' > "$o"; else echo '{"deploy":{"id":"dep-front1"}}' > "$o"; fi
 printf '%s' "$c"
 STUB
-chmod +x "$tmp/bin/"*
+chmod +x "$tmp/bin/"*; cp "$tmp/bin/curl" "$tmp/curl.orig"
 reset() {
-  rm -f "$tmp/s/"*
+  rm -rf "$tmp/s/"*
   for n in backend frontend; do
-    jq -n --arg u "https://github.com/gnovoab/online-casino/actions/runs/$RID/attempts/1" '[{verificationResult:{signature:{certificate:{runInvocationURI:$u}}}}]' > "$tmp/s/att-$n.json"
+    jq -n --arg u "https://github.com/gnovoab/online-casino/actions/runs/$RID/attempts/1" '[{verificationResult:{signature:{certificate:{buildSignerURI:"https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main",runInvocationURI:$u}}}}]' > "$tmp/s/att-$n.json"
     jq -n --arg s "$SHA" '{config:{Labels:{"org.opencontainers.image.revision":$s}}}' > "$tmp/s/cfg-$n.json"
   done
   jq -n --arg s "$SHA" --arg r "$RID" '{gitSha:$s,releaseRunId:$r}' > "$tmp/s/buildinfo.json"
   jq -n --arg s "$SHA" --argjson r "$RID" --arg b "$BD" --arg f "$FD" '{kind:"uat-release-manifest",dry_run:false,workflow:{run_id:$r},source:{git_sha:$s},images:{backend:{digest:$b},frontend:{digest:$f}}}' > "$tmp/s/manifest.json"
-  : > "$tmp/s/calls"; : > "$tmp/s/curl-stdin"; rm -rf "$tmp/out"
+  : > "$tmp/s/calls"; : > "$tmp/s/curl-stdin"; rm -rf "$tmp/out"; cp "$tmp/curl.orig" "$tmp/bin/curl"
 }
 # run <function...>: execute helper functions in a clean shell with the stubs first on PATH.
 run() {
@@ -123,12 +130,21 @@ reset; run verify_release > "$tmp/o" 2>&1 || { cat "$tmp/o" >&2; fail "happy pat
 jq -e --arg b "ghcr.io/gnovoab/casino-backend@$BD" '.release_run_id == 4242 and .images.backend == $b' "$tmp/out/release.json" > /dev/null || fail "release.json wrong"
 grep -c 'attestation verify' "$tmp/s/calls" | grep -qx 2 || fail "both images must be verified"
 for f in "--signer-workflow gnovoab/online-casino/.github/workflows/uat-release.yml" "--source-ref refs/heads/main" "--deny-self-hosted-runners" "oci://ghcr.io/gnovoab/casino-backend@$BD" "oci://ghcr.io/gnovoab/casino-frontend@$FD"; do grep -qF -- "$f" "$tmp/s/calls" || fail "attestation call lacks: $f"; done
-! grep -E 'imagetools|docker run' "$tmp/s/calls" | grep -qE ':[0-9a-f]{40}( |$)' || fail "a tag reference was used"
+! grep -q '^curl' "$tmp/s/calls" || fail "verify_release must never call curl"
+! grep -qE '^docker (run|exec|start)' "$tmp/s/calls" || fail "no image code may run"
+grep -q '^docker cp ' "$tmp/s/calls" && [ -e "$tmp/s/removed" ] || fail "build-info read by docker cp and container removed"
+! grep -E 'imagetools|docker create' "$tmp/s/calls" | grep -qE ':[0-9a-f]{40}( |$)' || fail "a tag reference was used"
 pass "verify_release happy path: both attestations verified with signer workflow, main ref, no self-hosted runners"
+reset; touch "$tmp/s/cp-fail"; expect_fail "unreadable build-info refused" "cannot read build-info.json" run verify_release
+[ -e "$tmp/s/removed" ] || fail "container must be removed even when the copy fails"
+pass "container removed on failure too"
 reset; touch "$tmp/s/att-fail"; expect_fail "attestation failure stops (gh reason shown, trimmed)" "attestation verification failed" run verify_release
 reset; jq -n '[{verificationResult:{signature:{certificate:{runInvocationURI:"https://evil.example/actions/runs/1/attempts/1"}}}}]' > "$tmp/s/att-backend.json"; expect_fail "foreign run URI refused" "no single release run id" run verify_release
+reset; jq --arg u "https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/dev" '.[0].verificationResult.signature.certificate.buildSignerURI = $u' "$tmp/s/att-backend.json" > "$tmp/m" && mv "$tmp/m" "$tmp/s/att-backend.json"; expect_fail "foreign buildSignerURI refused" "no single release run id" run verify_release
+reset; jq -n '[{verificationResult:{signature:{certificate:{buildSignerURI:"https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main",runInvocationURI:"https://github.com/gnovoab/online-casino/actions/runs/1/attempts/1"}}}},{verificationResult:{signature:{certificate:{buildSignerURI:"https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main",runInvocationURI:"https://github.com/gnovoab/online-casino/actions/runs/2/attempts/1"}}}}]' > "$tmp/s/att-backend.json"; expect_fail "two distinct run ids refused" "no single release run id" run verify_release
+reset; jq -n --arg s "$SHA" '{"linux/arm64":{config:{Labels:{"org.opencontainers.image.revision":$s}}}}' > "$tmp/s/cfg-backend.json"; expect_fail "index map without linux/amd64 refused" "no valid org.opencontainers.image.revision" run verify_release
 reset; echo '[]' > "$tmp/s/att-frontend.json"; expect_fail "empty attestation refused" "no single release run id" run verify_release
-reset; jq -n '[{verificationResult:{signature:{certificate:{runInvocationURI:"https://github.com/gnovoab/online-casino/actions/runs/9/attempts/1"}}}}]' > "$tmp/s/att-frontend.json"; expect_fail "different release runs refused" "different release runs" run verify_release
+reset; jq -n '[{verificationResult:{signature:{certificate:{buildSignerURI:"https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main",runInvocationURI:"https://github.com/gnovoab/online-casino/actions/runs/9/attempts/1"}}}}]' > "$tmp/s/att-frontend.json"; expect_fail "different release runs refused" "different release runs" run verify_release
 reset; jq -n '{config:{Labels:{}}}' > "$tmp/s/cfg-backend.json"; expect_fail "missing revision label refused" "no valid org.opencontainers.image.revision" run verify_release
 reset; jq -n --arg s "$(printf 'c%.0s' $(seq 40))" '{config:{Labels:{"org.opencontainers.image.revision":$s}}}' > "$tmp/s/cfg-frontend.json"; expect_fail "revision mismatch refused" "revision labels differ" run verify_release
 reset; jq -n --arg s "$SHA" '{"linux/amd64":{config:{Labels:{"org.opencontainers.image.revision":$s}}}}' > "$tmp/s/cfg-backend.json"; run verify_release > /dev/null 2>&1 && pass "platform-keyed image config read" || fail "platform-keyed config not read"
@@ -143,7 +159,7 @@ reset; jq '.dry_run = true' "$tmp/s/manifest.json" > "$tmp/m" && mv "$tmp/m" "$t
 reset; run verify_release > /dev/null 2>&1
 HB= expect_fail "missing backend hook fails closed, names it" "UAT_RENDER_BACKEND_HOOK" run deploy
 HF= expect_fail "missing frontend hook fails closed, names it" "UAT_RENDER_FRONTEND_HOOK" run deploy
-[ ! -s "$tmp/s/curl-stdin" ] || fail "no request may be sent when a hook is missing (no half deploy)"
+[ ! -s "$tmp/s/curl-stdin" ] && [ ! -e "$tmp/out/record.json" ] || fail "no request and no record when a hook is missing (nothing sent)"
 HF='http://evil.example/x' expect_fail "malformed hook refused" "UAT_RENDER_FRONTEND_HOOK" run deploy
 HB='https://api.render.com/deploy/srv-abc?key=a b' expect_fail "hook with space refused" "UAT_RENDER_BACKEND_HOOK" run deploy
 [ ! -s "$tmp/s/curl-stdin" ] || fail "request sent despite bad hook"
@@ -158,8 +174,14 @@ jq -e --arg b "ghcr.io/gnovoab/casino-backend@$BD" '.status == "triggered" and .
 ! grep -q SECRET "$tmp/out/record.json" || fail "record leaks a hook"
 pass "deploy triggers backend then frontend by digest, hooks never in argv, output or record, record written"
 reset; run verify_release > /dev/null 2>&1; echo 500 > "$tmp/s/curl-code"; expect_fail "Render error stops" "backend: Render answered HTTP 500" run deploy
-[ ! -e "$tmp/out/record.json" ] && [ "$(wc -l < "$tmp/s/curl-stdin" | tr -d ' ')" = 1 ] || fail "frontend must not be triggered after a backend failure"
+jq -e '.status == "backend-unconfirmed" and .render.backend_deploy_id == null and .render.frontend_deploy_id == null and .dry_run == false' "$tmp/out/record.json" > /dev/null || fail "backend-unconfirmed record missing or wrong (HTTP 500)"
+[ "$(wc -l < "$tmp/s/curl-stdin" | tr -d ' ')" = 1 ] && [ "$(grep -c '^curl' "$tmp/s/calls")" = 1 ] || fail "exactly one request, frontend must not be triggered after a backend failure"
+grep -q '^curl -q ' "$tmp/s/calls" || fail "curl must get -q first"
 reset; run verify_release > /dev/null 2>&1; echo fail > "$tmp/s/curl-code"; expect_fail "transport failure withholds detail" "detail withheld" run deploy
+jq -e '.status == "backend-unconfirmed" and .render.backend_deploy_id == null and .render.frontend_deploy_id == null' "$tmp/out/record.json" > /dev/null || fail "backend-unconfirmed record missing or wrong (transport)"
+[ "$(grep -c '^curl' "$tmp/s/calls")" = 1 ] || fail "transport failure: exactly one request"
+! grep -q SECRET "$tmp/out/record.json" || fail "record leaks a hook"
+pass "any failure after the backend request writes backend-unconfirmed, one request only"
 reset; run verify_release > /dev/null 2>&1; printf '%s' '#!/usr/bin/env bash
 S="$(dirname "$0")/../s"; cat >> "$S/curl-stdin"; n=$(wc -l < "$S/curl-stdin" | tr -d " "); while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done
 if [ "$n" = 1 ]; then echo "{\"deploy\":{\"id\":\"dep-b\"}}" > "$o"; printf 200; else printf 503; fi' > "$tmp/bin/curl"
