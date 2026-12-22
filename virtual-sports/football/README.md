@@ -130,11 +130,8 @@ Configuration. `bootRun` activates `dev` by default.
    (`JacocoScopeGate`) derives each module's production packages from `src/main/java` (root +
    subpackages with production Java types; `package-info.java` metadata is not a code package),
    feeding JaCoCo, `verifyJacocoScope`, and Pitest; `verifyJacocoScope` fails on any ungated,
-   zero-line, missing or vacuous package, and `verifyJacocoScopeGateTest` (in `check`) proves
-   those failing paths with fixture reports.
-
-Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%,
-`failWhenNoMutations=true`; Pitest targets use the same derived scope).
+   zero-line, missing or vacuous package, and `verifyJacocoScopeGateTest` (in `check`) proves it.
+Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%, `failWhenNoMutations=true`; same derived scope).
 ArchUnit temporary `allowEmptyShould` allowances were removed as real Slice 1 classes/tests landed
 (`archRule.failOnEmptyShould=true`). The Engine scheduler/relay default disabled for safe bare
 scaffold/test contexts; enable with `ENGINE_SCHEDULER_ENABLED=true` and
