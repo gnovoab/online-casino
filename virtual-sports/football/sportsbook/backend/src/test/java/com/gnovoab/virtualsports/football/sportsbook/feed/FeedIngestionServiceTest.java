@@ -1,6 +1,7 @@
 package com.gnovoab.virtualsports.football.sportsbook.feed;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -21,6 +22,7 @@ import com.gnovoab.virtualsports.football.sportsbook.support.MutableClock;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.UUID;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 @SuppressWarnings("NullAway")
@@ -117,6 +119,26 @@ class FeedIngestionServiceTest {
     verify(quarantine, never())
         .quarantineTrigger(
             any(), anyInt(), anyLong(), any(), any(), any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  @DisplayName("sequence gap propagates without quarantine, DLQ or a processed marker")
+  void sequenceGapPropagatesWithoutQuarantineDlqOrProcessedMarker() {
+    UUID messageId = UUID.randomUUID();
+    FixtureEvent event = fixture(messageId);
+    when(parser.parse(eq("vf-1"), any())).thenReturn(event);
+    when(processed.exists(messageId)).thenReturn(false);
+    FeedRecordContext ctx = context("vf-1");
+    when(applyService.applyLive(event, ctx)).thenThrow(new SequenceGapException("vf-1", 2, 4));
+    assertThatThrownBy(() -> service.ingest(ctx)).isInstanceOf(SequenceGapException.class);
+    verify(quarantine, never())
+        .quarantineTrigger(
+            any(), anyInt(), anyLong(), any(), any(), any(), any(), any(), any(), any(), any());
+    verify(quarantine, never())
+        .bufferEvent(any(), anyInt(), anyLong(), any(), any(), any(), any(), any(), any(), any());
+    verify(processed, never()).insertIfAbsent(any(), any(), any(), any(), any(), any());
+    verify(opsAlert, never()).error(any(), any());
+    verify(opsAlert, never()).warn(any(), any());
   }
 
   @Test
