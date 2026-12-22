@@ -111,14 +111,41 @@ build() {
   docker buildx imagetools inspect "$ref@$digest" > /dev/null || die "$name: pushed digest does not resolve"
   echo "$digest" > "$OUT_DIR/$name.digest"
 }
-# tag_digest <ref>: print the digest a tag resolves to (captured, never piped into grep -q); fails if it does not resolve.
-tag_digest() { local m; m="$(docker buildx imagetools inspect "$1" --format '{{json .Manifest}}')" && jq -r .digest <<< "$m"; }
+# tag_state <ref>: prints the digest the tag resolves to; prints nothing ONLY when the registry says the tag is absent.
+# Absent = failure output matching not found, manifest unknown (MANIFEST_UNKNOWN), name unknown or 404 (conservative allowlist: the
+# containerd resolver behind buildx prints "<ref>: not found" for a missing tag, the registry error codes are the fallback; the first
+# dry run must confirm). Any other failure (401 403 429 5xx network, empty output) or output without a digest dies. Call as
+# x="$(tag_state ref)" (a die in the substitution fails the assignment).
+tag_state() {
+  local ref="$1" ef m d e
+  ef="$(mktemp "${TMPDIR:-/tmp}/uat-lookup.XXXXXX")"
+  if m="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' 2> "$ef")"; then
+    rm -f "$ef"
+    d="$(jq -r '.digest // empty' <<< "$m" 2> /dev/null || true)"
+    [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || die "lookup of $ref returned no digest, refusing to tag blind"
+    echo "$d"
+  else
+    e="$(cat "$ef")"; rm -f "$ef"; [ -n "${e//[[:space:]]/}" ] || e=""
+    grep -qiE 'not found|manifest[_ ]unknown|name unknown|404' <<< "$e" && return 0
+    die "lookup of $ref failed, refusing to tag blind: ${e:-no output}"
+  fi
+}
+# assert_tag_free: push job, before any build or write: :SHA must not exist at ANY digest for either image. Env: REGISTRY_OWNER SHA.
+assert_tag_free() {
+  local n cur; validate_sha "${SHA:-}"
+  for n in backend frontend; do
+    cur="$(tag_state "$(image_name "$n"):$SHA")" || exit 1
+    [ -z "$cur" ] || die "$n: $(image_name "$n"):$SHA already exists at $cur; a published sha is never released again (casino/docs/uat-release-recovery.md)"
+  done
+}
 # tag_image <backend|frontend> <digest>: add the :<sha> tag to an already attested digest (no rebuild); never moves an existing tag.
 tag_image() {
   local ref cur; ref="$(image_name "$1")"; validate_sha "$SHA"; validate_digest "$2"
-  if cur="$(tag_digest "$ref:$SHA" 2> /dev/null)"; then [ "$cur" = "$2" ] || die "$1: $ref:$SHA already points to $cur, refusing to move it"; fi
+  cur="$(tag_state "$ref:$SHA")" || exit 1
+  [ -z "$cur" ] || [ "$cur" = "$2" ] || die "$1: $ref:$SHA already points to $cur, refusing to move it"
   docker buildx imagetools create --prefer-index=false -t "$ref:$SHA" "$ref@$2" || die "$1: tagging failed"
-  cur="$(tag_digest "$ref:$SHA")" && [ "$cur" = "$2" ] || die "$1: $ref:$SHA resolves to ${cur:-nothing}, not the attested $2"
+  cur="$(tag_state "$ref:$SHA")" || exit 1
+  [ "$cur" = "$2" ] || die "$1: $ref:$SHA resolves to ${cur:-nothing}, not the attested $2"
 }
 # require_attestations: both ids (BACKEND_ATTESTATION FRONTEND_ATTESTATION) non-empty; called before the first tag and for the manifest.
 require_attestations() { [ -n "${BACKEND_ATTESTATION:-}" ] && [ -n "${FRONTEND_ATTESTATION:-}" ] || die "manifest needs both attestation ids"; }
