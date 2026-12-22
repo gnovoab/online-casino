@@ -112,12 +112,15 @@ build() {
   echo "$digest" > "$OUT_DIR/$name.digest"
 }
 # tag_state <ref>: prints the digest the tag resolves to; prints nothing ONLY when the registry says the tag is absent.
-# Absent = failure output matching not found, manifest unknown (MANIFEST_UNKNOWN), name unknown or 404 (conservative allowlist: the
-# containerd resolver behind buildx prints "<ref>: not found" for a missing tag, the registry error codes are the fallback; the first
-# dry run must confirm). Any other failure (401 403 429 5xx network, empty output) or output without a digest dies. Call as
-# x="$(tag_state ref)" (a die in the substitution fails the assignment).
+# On a failed lookup the ref, its repo path and any 40+ hex run are removed from the error text first (they would otherwise put a
+# stray 404 or 503 into the match). Then a DENY list is checked first and any hit dies: denied, unauthorized, forbidden,
+# toomanyrequests, executable file, command not found, credential, timeout, dial tcp, EOF, connection (all substrings), and 401 403
+# 429 5xx as whole numbers. Only then are specific absent forms accepted (case-insensitive): a line ending in ": not found" (the
+# containerd resolver's text for a missing tag), manifest unknown / MANIFEST_UNKNOWN, name unknown / NAME_UNKNOWN, or 404 as a whole
+# token (HTTP "404 Not Found"). Text matching both lists (denied ... not found) dies. The real GHCR text is confirmed by the first publish.
+# Anything else (empty output, no digest) dies. Call as x="$(tag_state ref)" (a die in the substitution fails the assignment).
 tag_state() {
-  local ref="$1" ef m d e
+  local ref="$1" ef m d e c t r p
   ef="$(mktemp "${TMPDIR:-/tmp}/uat-lookup.XXXXXX")"
   if m="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' 2> "$ef")"; then
     rm -f "$ef"
@@ -125,9 +128,13 @@ tag_state() {
     [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || die "lookup of $ref returned no digest, refusing to tag blind"
     echo "$d"
   else
-    e="$(cat "$ef")"; rm -f "$ef"; [ -n "${e//[[:space:]]/}" ] || e=""
-    grep -qiE 'not found|manifest[_ ]unknown|name unknown|404' <<< "$e" && return 0
-    die "lookup of $ref failed, refusing to tag blind: ${e:-no output}"
+    e="$(cat "$ef")"; rm -f "$ef"
+    c="$(printf '%s' "$e" | tr '\r\n\t' '   ' | tr -d '[:cntrl:]' | cut -c1-500)"; [ -n "${c//[[:space:]]/}" ] || c=""
+    t="${e//"$ref"/}"; r="${ref%:*}"; p="${r#*/}"; t="${t//"$r"/}"; t="${t//"$p"/}"
+    t="$(printf '%s\n' "$t" | sed -E 's/[0-9a-fA-F]{40,}//g')"
+    if ! grep -qiE 'denied|unauthori[sz]ed|forbidden|toomanyrequests|timeout|dial tcp|EOF|connection|executable file|command not found|credential|(^|[^0-9a-z])(401|403|429|5[0-9][0-9])([^0-9a-z]|$)' <<< "$t" \
+      && grep -qiE ': not found[[:space:]]*$|manifest[_ ]unknown|name[_ ]unknown|(^|[^0-9a-z])404([^0-9a-z]|$)' <<< "$t"; then return 0; fi
+    die "lookup of $ref failed, refusing to tag blind: ${c:-no output}"
   fi
 }
 # assert_tag_free: push job, before any build or write: :SHA must not exist at ANY digest for either image. Env: REGISTRY_OWNER SHA.
@@ -135,7 +142,7 @@ assert_tag_free() {
   local n cur; validate_sha "${SHA:-}"
   for n in backend frontend; do
     cur="$(tag_state "$(image_name "$n"):$SHA")" || exit 1
-    [ -z "$cur" ] || die "$n: $(image_name "$n"):$SHA already exists at $cur; a published sha is never released again (casino/docs/uat-release-recovery.md)"
+    [ -z "$cur" ] || die "$n: $(image_name "$n"):$SHA already exists at $cur; a published sha is never released again; re-run failed jobs on the same run, or see casino/docs/uat-release-recovery.md"
   done
 }
 # tag_image <backend|frontend> <digest>: add the :<sha> tag to an already attested digest (no rebuild); never moves an existing tag.

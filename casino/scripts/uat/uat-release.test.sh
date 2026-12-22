@@ -248,6 +248,33 @@ run_free() { env STUB_LOG="$tmp/log" STUB_TAGFILE="$tmp/tag" PATH="$tmp/bin:$PAT
 printf '%s' "$FD" > "$tmp/tag"; expect_fail "assert_tag_free: existing :sha at any digest dies" "already exists at $FD" run_free
 : > "$tmp/tag"; expect_fail "assert_tag_free: lookup error dies" "refusing to tag blind: denied" run_free STUB_INSPECT_ERR="denied: 403"
 expect_fail "assert_tag_free: bad sha" "40 lowercase hex" env SHA=x bash -c ". '$LIB'; assert_tag_free"
+# a sha containing 404, with error text that repeats the ref and the manifest URL: the 404 in them must never read as "absent"
+S0="$S"; S=0123a404b56789abcdef0123456789abcdef0123; R4="ghcr.io/gnovoab/casino-backend:$S"; U4="https://ghcr.io/v2/gnovoab/casino-backend/manifests/$S"
+for st in "denied: 403 Forbidden" "unauthorized: 401" "429 Too Many Requests" "500 Internal Server Error" "503 Service Unavailable" "i/o timeout" "dial tcp 1.2.3.4:443: connection refused" "unexpected EOF" "denied: requested access to the resource is denied, not found"; do
+  err="ERROR: $R4: $st (GET $U4 digest sha256:$(printf '4%.0s' $(seq 1 64)))"
+  for have in "" "$FD"; do
+    printf '%s' "$have" > "$tmp/tag"; : > "$tmp/log"
+    expect_fail "tag_image: 404-sha, ref repeated, '${st:0:18}' dies (tag $([ -n "$have" ] && echo exists || echo absent))" "refusing to tag blind" tagenv STUB_INSPECT_ERR="$err"
+    ! grep -q "imagetools create" "$tmp/log" || fail "nothing may be created after a lookup error (404 sha)"
+  done
+  : > "$tmp/tag"; : > "$tmp/log"; expect_fail "assert_tag_free: 404-sha, ref repeated, '${st:0:18}' dies" "refusing to tag blind" run_free STUB_INSPECT_ERR="$err"
+  ! grep -q "imagetools create" "$tmp/log" || fail "assert_tag_free must create nothing"
+done
+: > "$tmp/tag"; expect_fail "tag_image: combined 'denied ... not found' dies" "refusing to tag blind" tagenv STUB_INSPECT_ERR="denied: $R4: not found"
+for err in "ERROR: $R4: NOT FOUND" "Manifest_Unknown: manifest unknown" "NAME_UNKNOWN: repository name not known" "name unknown" "unexpected status from HEAD $U4: 404 Not Found"; do
+  : > "$tmp/tag"; expect_ok "tag_image: 404-sha, '${err:0:24}' reads as absent and tags" tagenv STUB_ABSENT_MSG="$err"
+  : > "$tmp/tag"; expect_ok "assert_tag_free: 404-sha, '${err:0:24}' reads as absent" run_free STUB_ABSENT_MSG="$err"
+done
+: > "$tmp/tag"; err="$(printf 'denied: x\n::error::injected\n::set-output name=a::b\n%0600d' 0)"
+tagenv STUB_INSPECT_ERR="$err" > "$tmp/o" 2>&1 && fail "multi-line error unexpectedly passed"
+[ "$(wc -l < "$tmp/o" | tr -d ' ')" = 1 ] && ! grep -q '^::' "$tmp/o" && [ "$(wc -c < "$tmp/o")" -lt 700 ] || { cat "$tmp/o" >&2; fail "die message must be one line, no leading ::, capped"; }
+pass "die message: registry text collapsed to one line and capped"
+# the ref itself is stripped from the text: an owner containing 404 must not read as absent, one containing 502 must not hide an absent tag
+OR="ghcr.io/team-404/casino-backend:$S"
+: > "$tmp/tag"; expect_fail "tag_image: owner with 404 in the ref, unclassified failure dies" "refusing to tag blind" tagenv REGISTRY_OWNER=team-404 STUB_INSPECT_ERR="Bad Gateway for $OR"
+: > "$tmp/tag"; expect_fail "assert_tag_free: owner with 404 in the ref, unclassified failure dies" "refusing to tag blind" run_free REGISTRY_OWNER=team-404 STUB_INSPECT_ERR="Bad Gateway for $OR"
+: > "$tmp/tag"; expect_ok "tag_image: owner with 502 in the ref, absent tag still proceeds" tagenv REGISTRY_OWNER=team-502 STUB_ABSENT_MSG="ERROR: ghcr.io/team-502/casino-backend:$S: not found"
+S="$S0"
 expect_fail "require_attestations: both ids needed before the first tag" "attestation ids" env BACKEND_ATTESTATION=1 FRONTEND_ATTESTATION= bash -c ". '$LIB'; require_attestations"
 expect_ok "require_attestations: both present" env BACKEND_ATTESTATION=1 FRONTEND_ATTESTATION=2 bash -c ". '$LIB'; require_attestations"
 pass "tag step: prefer-index=false, digest read back, existing tag not moved, attestation ids first"
