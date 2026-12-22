@@ -1,6 +1,6 @@
 # UAT rollback
 
-Applies to `.github/workflows/uat-rollback.yml` (ai-task-board#240 step 3, #317; ADR-008 s6 and s7.3). It puts the hosted UAT back on an EARLIER pair of digests that `uat-release` published and attested. It never builds, never selects by tag, and never touches the database. Stacked on `uat-deploy` (PR #121): it reuses `casino/scripts/uat/uat-deploy.sh` (guard, attestation and revision binding, hook check, Render trigger).
+Applies to `.github/workflows/uat-rollback.yml` (ai-task-board#240 step 3, #317; ADR-008 s6 and s7.3). It puts the hosted UAT back on an EARLIER pair of digests that `uat-release` published and attested. It never builds, never selects by tag, and never touches the database. It reuses `casino/scripts/uat/uat-deploy.sh` (guard, attestation and revision binding, hook check, Render trigger).
 
 ## When
 

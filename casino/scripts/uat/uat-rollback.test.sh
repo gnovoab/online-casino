@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline tests for the uat-rollback workflow and helper (ai-task-board#240 step 3, #317). No network, no Docker, no credential:
 # gh, docker and curl are stubs on PATH driven by files in $tmp/s. The workflow itself has never run when this lands.
-# Needs casino/scripts/uat/uat-deploy.sh (PR #121): the verify_release / render_deploy behaviour is tested there, here only the reuse and the rollback parts.
+# Needs casino/scripts/uat/uat-deploy.sh (on main since PR #121): the verify_release / render_deploy behaviour is tested there, here only the reuse and the rollback parts.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 WF="$ROOT/.github/workflows/uat-rollback.yml"; LIB="$ROOT/casino/scripts/uat/uat-rollback.sh"

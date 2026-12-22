@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # uat-rollback helpers (ai-task-board#240 step 3 rollback, ADR-008 s6 and 7.3) for .github/workflows/uat-rollback.yml, tested offline by
-# uat-rollback.test.sh. STACKED on uat-deploy.sh (PR #121): reuses guard, validate_inputs, verify_release, require_hooks and render_deploy,
+# uat-rollback.test.sh. Reuses uat-deploy.sh (merged, PR #121): guard, validate_inputs, verify_release, require_hooks and render_deploy,
 # copies none. Rolls back BY DIGEST ONLY. Holds no key: the Render hooks come from environment secrets of `uat` and are never printed.
 # Never touches the database (Flyway is forward-only, ADR-008 s6 rollback limit). Bash 3.2 compatible.
 . "$(dirname "${BASH_SOURCE[0]}")/uat-deploy.sh"

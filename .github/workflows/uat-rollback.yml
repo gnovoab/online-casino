@@ -1,7 +1,7 @@
 # ai-task-board#240 step 3 (ADR-008 s6, #317): roll the hosted UAT back to an EARLIER published digest pair, never rebuild, never by tag.
 # Runs only after the owner decides (a failed smoke rolls back only after owner approval, #240 decision 2). Dry run (default) is read-only:
 # no environment, no secret, no Render. Database rollback is out of scope (Flyway forward-only, ADR-008 s6 rollback limit, open item 3).
-# STACKED on uat-deploy (PR #121): uses casino/scripts/uat/uat-deploy.sh.
+# Reuses (merged, PR #121) casino/scripts/uat/uat-deploy.sh.
 name: UAT Rollback
 
 on:
