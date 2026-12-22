@@ -18,7 +18,6 @@ barrier, `WAGER_UNKNOWN` read-only-lookup sweeper, rate-paced `settlement_outbox
 ```text
 virtual-sports/football/
 ├── settings.gradle.kts / build.gradle.kts      # multi-project Gradle root (:engine, :sportsbook)
-├── buildSrc/                                   # JacocoScopeGate: derived JaCoCo/Pitest package scope
 ├── gradle/libs.versions.toml / gradle wrapper  # pinned versions + wrapper
 ├── config/checkstyle/                          # shared Checkstyle rules
 ├── docker-compose.yml                          # PostgreSQL 16 + Kafka (KRaft) + topic init
