@@ -39,3 +39,8 @@ casino:
       allow-dev-default: false
     internal-services:
       enabled: false
+  rate-limit:
+    # Owner decision 2026-12-21 (board #282, ADR-008 4.4): per-IP refresh and logout only; the
+    # other limits (login, register, per-account) stay inherited from the base application.yml.
+    refresh-per-minute: 60
+    logout-per-minute: 60
