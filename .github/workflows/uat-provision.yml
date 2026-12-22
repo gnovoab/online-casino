@@ -1,6 +1,7 @@
-# ai-task-board#240, ADR-008 s7.4 (amended): create the Neon project and the two Render services IF MISSING, by the providers' public APIs (curl only,
-# no downloaded CLI). Every action runs in the job bound to environment `uat`: the owner approves each run there (identity-bound gate).
-# Provider keys NEON_API_KEY and RENDER_API_KEY exist only as environment secrets of `uat`. plan and verify make no write call.
+# ai-task-board#240, ADR-008 s7.4 and s7.4.1: create the Neon project and the two Render services IF MISSING, by the providers' public APIs (curl only,
+# no downloaded CLI). Job 1 (verify) is read-only and runs before any approval: guard, input shape, environment protection check (fail closed),
+# attestation and revision checks. Job 2 (provision) is bound to environment `uat-provision`: the owner approves each run there (identity-bound gate).
+# Provider keys NEON_API_KEY and RENDER_API_KEY exist only as environment secrets of `uat-provision`. plan and verify make no write call.
 # Nothing here prints a key, a connection string or a response body; it never deletes, never changes a plan, never chooses a paid plan.
 name: UAT Provision
 
@@ -32,29 +33,33 @@ env:
   ACTION: ${{ inputs.action }}
   BACKEND_DIGEST: ${{ inputs.backend_digest }}
   FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
-# One serialized group for hosted operations (ADR-008 7.1); a running job is never cancelled.
+# Only apply joins the serialized group for hosted operations (ADR-008 7.1); a running job is never cancelled. plan and verify get a group of their own
+# per run, so a read-only run neither waits behind nor blocks a deploy. A run waiting for the owner's approval still holds the group: see docs/uat-provision.md.
 concurrency:
-  group: uat-hosted-ops
+  group: ${{ inputs.action == 'apply' && 'uat-hosted-ops' || format('uat-provision-read-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
-  provision:
+  # Read-only on every dispatch, before the owner is asked to approve anything: no environment, no provider key.
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    environment: uat
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { ref: "${{ github.sha }}", persist-credentials: false }
-      - name: Guard and validate inputs (no provider key in this step)
+      - name: Guard, validate inputs and check the protection of the environment (fail closed; no provider key in this job)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           . casino/scripts/uat/uat-provision.sh
           guard
           validate_prov_inputs
-      - name: Verify the image digests when given (attestation, revision, run; no provider key in this step)
+          check_env_protection
+      - name: Verify the image digests when given (attestation, revision, run; no provider key in this job)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,13 +68,33 @@ jobs:
           guard
           export OUT_DIR="$RUNNER_TEMP/out"
           if has_digests; then verify_release; else echo "no digests given: Render services are not created in this run"; fi
+  # The owner approves on `uat-provision` before any step of this job runs. Everything is checked again after the approval delay.
+  provision:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: uat-provision
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard again, check the protection again and verify the digests again (no provider key in this step)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-provision.sh
+          guard
+          check_env_protection
+          export OUT_DIR="$RUNNER_TEMP/out"
+          if has_digests; then verify_release; else echo "no digests given: Render services are not created in this run"; fi
       - name: Guard again and run the action (the only step that holds the two provider keys)
         env:
           GH_TOKEN: ${{ github.token }}
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-          HAS_UAT_RENDER_BACKEND_HOOK: ${{ secrets.UAT_RENDER_BACKEND_HOOK != '' }}
-          HAS_UAT_RENDER_FRONTEND_HOOK: ${{ secrets.UAT_RENDER_FRONTEND_HOOK != '' }}
         run: |
           set -euo pipefail
           . casino/scripts/uat/uat-provision.sh
