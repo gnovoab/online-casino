@@ -32,7 +32,7 @@ instance_id_for() {
   printf '%s' "$1" | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print substr($1,1,16)}'
 }
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/preview-test.XXXXXX")"
 TEST_PREVIEW_DIR="$TMP/preview"
 UNTRACKED_FILE=""
 export PREVIEW_DIR="$TEST_PREVIEW_DIR"
@@ -185,6 +185,131 @@ set -e
 contains "$loose_out" "expected 600; refusing to continue" "loose secret mode refusal"
 rm -f "$TEST_PREVIEW_DIR/seed-mode.txt" "$TEST_PREVIEW_DIR/seed-env.txt" "$TEST_PREVIEW_DIR/state/dataset.json"
 pass "seed/reset hook contract, dataset metadata, secret file modes and non-leak"
+
+# 4b. Real seed hook (board #200): guards fail closed, no secret/credential leakage, hosted config isolation,
+# and (when loopback ports can be bound) idempotent seeding against a fake API that enforces compliance.
+SEED_HOOK_REAL="$PROJECT_ROOT/casino/scripts/preview-seed.sh"
+bash -n "$SEED_HOOK_REAL" || fail "preview-seed.sh syntax"
+[ -x "$SEED_HOOK_REAL" ] || fail "preview-seed.sh must be executable"
+if grep -nE 'set -[a-zA-Z]*x' "$SEED_HOOK_REAL" >/dev/null; then fail "preview-seed.sh must not enable shell tracing"; fi
+if command -v shellcheck >/dev/null 2>&1; then shellcheck -x "$SEED_HOOK_REAL" || fail "shellcheck preview-seed.sh"; else printf 'SKIP: shellcheck not installed\n'; fi
+if grep -nE 'psql[^|]*-c[^|]*(INSERT|UPDATE|DELETE)|COPY ' "$SEED_HOOK_REAL" >/dev/null; then fail "seed hook must not write rows with SQL (public API path only)"; fi
+if grep -nE 'info ".*(PASSWORD|TOKEN|PEPPER|SECRET)' "$SEED_HOOK_REAL" >/dev/null; then fail "seed hook must not log credential variables"; fi
+demo_password="$(sed -n "s/^DEMO_PASSWORD='\([^']*\)'.*/\1/p" "$SEED_HOOK_REAL")"
+[ -n "$demo_password" ] || fail "could not read demo password constant"
+contains "$(cat "$PROJECT_ROOT/casino/preview/README.md")" "$demo_password" "demo credentials documented as local-only"
+for hosted in "$PROJECT_ROOT/.github" "$PROJECT_ROOT/casino/scripts/uat" "$PROJECT_ROOT/casino/backend/src/main/resources/application-uat.yml" \
+  "$PROJECT_ROOT/casino/adr-008-hosted-uat-topology.md" "$PROJECT_ROOT/casino/docker-compose.yml"; do
+  if grep -rFq -e "$demo_password" -e "preview-seed" "$hosted" 2>/dev/null; then fail "hosted/UAT config must not reference the preview demo credentials or seed hook ($hosted)"; fi
+done
+
+SEED_DIR="$TMP/seedtest"
+mkdir -p "$SEED_DIR/state"; chmod 700 "$SEED_DIR" "$SEED_DIR/state"
+seed_env() {
+  env -i PATH="$PATH" HOME="$HOME" CASINO_PREVIEW_ENABLED=true CASINO_PREVIEW_LOCAL_ONLY=true SPRING_PROFILES_ACTIVE=preview \
+    PREVIEW_DIR="$SEED_DIR" PREVIEW_DATASET_METADATA_FILE="$SEED_DIR/state/dataset.json" PREVIEW_API_URL=http://127.0.0.1:18080 \
+    PREVIEW_WEB_URL=http://127.0.0.1:14173 DB_URL=jdbc:postgresql://127.0.0.1:55432/casino "$@"
+}
+expect_refusal() { # label expected-substring env-assignments...
+  local label="$1" needle="$2" out code; shift 2
+  set +e; out="$(seed_env "$@" "$SEED_HOOK_REAL" seed 2>&1)"; code=$?; set -e
+  [ "$code" = "2" ] || fail "seed hook must refuse $label with exit 2 (got $code)"
+  contains "$out" "$needle" "seed hook refusal message for $label"
+  [ ! -f "$SEED_DIR/state/dataset.json" ] || fail "refused seed must not write dataset metadata ($label)"
+}
+expect_refusal "preview flag off" "CASINO_PREVIEW_ENABLED" CASINO_PREVIEW_ENABLED=false
+expect_refusal "local-only flag off" "CASINO_PREVIEW_LOCAL_ONLY" CASINO_PREVIEW_LOCAL_ONLY=false
+expect_refusal "dev profile" "profile must be exactly" SPRING_PROFILES_ACTIVE=dev
+expect_refusal "combined profile" "profile must be exactly" SPRING_PROFILES_ACTIVE=preview,dev
+expect_refusal "uat profile" "profile must be exactly" SPRING_PROFILES_ACTIVE=uat
+# Datasource check is independent of the local-only flag, which stays true in every case below.
+expect_refusal "remote datasource" "not the loopback preview database" DB_URL=jdbc:postgresql://ep-demo-123.aws.neon.tech/casino?sslmode=verify-full
+expect_refusal "other loopback port" "not the loopback preview database" DB_URL=jdbc:postgresql://127.0.0.1:5432/casino
+expect_refusal "localhost alias" "not the loopback preview database" DB_URL=jdbc:postgresql://localhost:55432/casino
+expect_refusal "userinfo in datasource" "not the loopback preview database" DB_URL=jdbc:postgresql://evil@127.0.0.1:55432/casino
+expect_refusal "remote API" "not the loopback preview API" PREVIEW_API_URL=https://uat.example.com
+expect_refusal "ambient JWT key" "ambient JWT key material" JWT_PRIVATE_KEY_PEM=x
+expect_refusal "dataset path outside state" "dataset metadata path" PREVIEW_DATASET_METADATA_FILE="$TMP/elsewhere.json"
+set +e; usage_out="$(seed_env "$SEED_HOOK_REAL" bogus 2>&1)"; usage_code=$?; set -e
+[ "$usage_code" = "2" ] || fail "seed hook unknown mode must exit 2"
+contains "$usage_out" "usage:" "seed hook usage"
+set +e; env -i PATH="$PATH" "$SEED_HOOK_REAL" seed >/dev/null 2>&1; bare_code=$?; set -e
+[ "$bare_code" = "2" ] || fail "seed hook without harness environment must exit 2 (got $bare_code)"
+pass "seed hook guards fail closed (flags, profile, loopback datasource, API URL, JWT, paths) and hosted isolation"
+
+FAKE_API="$TMP/fake-api.js"
+cat >"$FAKE_API" <<'JS'
+const http = require("http"), net = require("net");
+const players = new Map(); let registerAttempts = 0;
+const send = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj ?? {})); };
+http.createServer((req, res) => {
+  let raw = ""; req.on("data", (c) => (raw += c)); req.on("end", () => {
+    const body = raw ? JSON.parse(raw) : {}, url = new URL(req.url, "http://x");
+    const auth = (req.headers.authorization || "").replace("Bearer tok-", "");
+    const p = players.get(auth);
+    if (url.pathname === "/actuator/health") return send(res, 200, { status: "UP" });
+    if (url.pathname === "/__stats") return send(res, 200, { players: players.size, registerAttempts, ledger: Object.fromEntries([...players].map(([k, v]) => [k, v.ledger.length])), balances: Object.fromEntries([...players].map(([k, v]) => [k, v.balance])), excluded: [...players].filter(([, v]) => v.excluded).map(([k]) => k) });
+    if (url.pathname === "/v1/auth/register") {
+      registerAttempts++;
+      if (String(body.email).startsWith("gamstop-excluded")) return send(res, 403);
+      if (new Date(body.dateOfBirth) > new Date(Date.now() - 18 * 365.25 * 864e5)) return send(res, 422);
+      if (players.has(body.username)) return send(res, 409);
+      players.set(body.username, { pw: body.password, balance: 0, ledger: [], keys: new Set(), excluded: false });
+      return send(res, 201);
+    }
+    if (url.pathname === "/v1/auth/login") {
+      const q = players.get(body.identifier);
+      if (!q || q.pw !== body.password) return send(res, 401);
+      if (q.excluded) return send(res, 403);
+      return send(res, 200, { accessToken: "tok-" + body.identifier, tokenType: "Bearer" });
+    }
+    if (!p) return send(res, 401);
+    if (url.pathname === "/v1/wallets/me/transactions") return send(res, 200, { items: [], totalItems: p.ledger.length });
+    const m = url.pathname.match(/^\/v1\/wallets\/me\/(deposits|withdrawals)$/);
+    if (m) {
+      const key = req.headers["idempotency-key"] || "";
+      if (key.length < 8) return send(res, 400);
+      if (!p.keys.has(key)) { p.keys.add(key); p.ledger.push(m[1]); p.balance += (m[1] === "deposits" ? 1 : -1) * Number(body.amount); }
+      return send(res, 200, {});
+    }
+    if (url.pathname === "/v1/players/me/self-exclusions") {
+      if (body.currentPassword !== p.pw) return send(res, 401);
+      p.excluded = true; return send(res, 201, {});
+    }
+    send(res, 404);
+  });
+}).listen(18080, "127.0.0.1");
+net.createServer((s) => s.end()).listen(55432, "127.0.0.1");
+JS
+if command -v node >/dev/null 2>&1 && ! lsof -nP -iTCP:18080 -iTCP:55432 -sTCP:LISTEN >/dev/null 2>&1; then
+  node "$FAKE_API" >"$TMP/fake-api.log" 2>&1 &
+  FAKE_API_PID=$!
+  for _ in $(seq 1 50); do curl -fsS --max-time 1 -o /dev/null http://127.0.0.1:18080/actuator/health 2>/dev/null && break; sleep 0.1; done
+  if curl -fsS --max-time 1 -o /dev/null http://127.0.0.1:18080/actuator/health 2>/dev/null; then
+    first_seed="$(seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed 2>&1)" || { kill "$FAKE_API_PID" 2>/dev/null || true; fail "seed against fake API failed: $first_seed"; }
+    stats1="$(curl -fsS http://127.0.0.1:18080/__stats)"
+    seed_env PREVIEW_SEED_RATE_LIMIT_SLEEP=0 "$SEED_HOOK_REAL" seed >"$TMP/second-seed.out" 2>&1 || { kill "$FAKE_API_PID" 2>/dev/null || true; fail "second seed failed: $(cat "$TMP/second-seed.out")"; }
+    stats2="$(curl -fsS http://127.0.0.1:18080/__stats)"
+    kill "$FAKE_API_PID" 2>/dev/null || true
+    wait "$FAKE_API_PID" 2>/dev/null || true
+    contains "$stats1" '"players":3' "seed creates exactly three demo players (probes create none)"
+    contains "$stats1" '"excluded":["preview_excluded"]' "one demo player is self-excluded"
+    contains "$stats1" '"preview_history":4' "history player has ledger entries"
+    [ "$(printf '%s' "$stats1" | sed 's/"registerAttempts":[0-9]*,//')" = "$(printf '%s' "$stats2" | sed 's/"registerAttempts":[0-9]*,//')" ] \
+      || fail "seed must be idempotent (state changed on second run: $stats1 vs $stats2)"
+    contains "$(cat "$SEED_DIR/state/dataset.json")" '"datasetVersion":"preview-demo-v1"' "dataset.json written"
+    [ "$(file_mode "$SEED_DIR/state/dataset.json")" = "600" ] || fail "dataset.json must be mode 600"
+    if printf '%s\n%s' "$first_seed" "$(cat "$TMP/second-seed.out")" | grep -Fq -e "$demo_password" -e 'tok-'; then fail "seed output must not print credentials or tokens"; fi
+    if grep -rFq -e "$demo_password" "$SEED_DIR" 2>/dev/null; then fail "demo password must not be written to preview state"; fi
+    ls "$SEED_DIR/state" | grep -q '^\.seed\.' && fail "seed work directory must be removed"
+    pass "seed hook against fake API: compliance probes, idempotent re-run, dataset metadata, no credential output"
+  else
+    kill "$FAKE_API_PID" 2>/dev/null || true
+    printf 'SKIP: fake API could not bind loopback ports; end-to-end seed test not run\n'
+  fi
+else
+  printf 'SKIP: loopback ports 18080/55432 busy or node missing; end-to-end seed test not run\n'
+fi
 
 # 5. Preview resource-name allowlist and unlabelled Docker resource refusal (fake docker, no daemon).
 for bad_name in "casino-preview-postgres;touch" "other-preview-postgres" "Casino-preview-postgres"; do
