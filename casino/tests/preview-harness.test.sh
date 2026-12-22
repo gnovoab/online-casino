@@ -32,7 +32,7 @@ instance_id_for() {
   printf '%s' "$1" | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print substr($1,1,16)}'
 }
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/preview-test.XXXXXX")"
+TMP="$(mktemp -d)"
 TEST_PREVIEW_DIR="$TMP/preview"
 UNTRACKED_FILE=""
 export PREVIEW_DIR="$TEST_PREVIEW_DIR"
