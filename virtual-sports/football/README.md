@@ -126,11 +126,10 @@ Configuration. `bootRun` activates `dev` by default.
      runtime role cannot `CREATE TABLE`.
    - `KafkaTopicProvisioningIntegrationTest` — Testcontainers Kafka + expected topic
      partitions/cleanup/retention.
-5. **JaCoCo** — 85% line / 80% branch per package with a mechanical scope gate: `buildSrc`
-   (`JacocoScopeGate`) derives each module's production packages from `src/main/java` (root +
-   subpackages with production Java types; `package-info.java` metadata is not a code package),
-   feeding JaCoCo, `verifyJacocoScope`, and Pitest; `verifyJacocoScope` fails on any ungated,
-   zero-line, missing or vacuous package, and `verifyJacocoScopeGateTest` (in `check`) proves it.
+5. **JaCoCo** — 85% line / 80% branch; `buildSrc` (`JacocoScopeGate`) derives each module's
+   production packages from `src/main/java` (root + subpackages; metadata-only `package-info.java`
+   excluded) for JaCoCo, Pitest and `verifyJacocoScope` (fails on ungated, zero-line, missing or
+   vacuous scope); `verifyJacocoScopeGateTest` (in `check`) proves the failing paths.
 Mutation testing: `./gradlew :engine:pitest :sportsbook:pitest` (threshold 80%, `failWhenNoMutations=true`; same derived scope).
 ArchUnit temporary `allowEmptyShould` allowances were removed as real Slice 1 classes/tests landed
 (`archRule.failOnEmptyShould=true`). The Engine scheduler/relay default disabled for safe bare
