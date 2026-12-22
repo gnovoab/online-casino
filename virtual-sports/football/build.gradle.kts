@@ -1,4 +1,5 @@
 import com.diffplug.gradle.spotless.SpotlessExtension
+import com.gnovoab.virtualsports.football.gate.JacocoScopeGate
 import info.solidsoft.gradle.pitest.PitestPluginExtension
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.api.plugins.JavaPluginExtension
@@ -163,81 +164,51 @@ subprojects {
         }
     }
 
-    val gatedPackageIncludes =
-        // Both modules gate their root bootstrap class plus every production package/subpackage.
-        listOf("$basePackage", "$basePackage.*")
+    // Canonical gate scope: derived from src/main/java production packages for JaCoCo and Pitest.
+    val productionSourceDir = layout.projectDirectory.dir("src/main/java").asFile
+    val productionSourceFiles =
+        fileTree(productionSourceDir) { include("**/*.java") }.files
+    val productionPackages =
+        JacocoScopeGate.deriveProductionPackages(
+            productionSourceFiles, productionSourceDir, basePackage)
+    val gatedPackageIncludes = productionPackages
 
     val verifyJacocoScope = tasks.register("verifyJacocoScope") {
         group = "verification"
-        description = "Fails if any jacocoTestCoverageVerification include matches no measured lines"
+        description =
+            "Fails if any production package is ungated, unmatched or has zero measured JaCoCo lines"
         val report: Provider<RegularFile> =
             tasks.named<JacocoReport>("jacocoTestReport").map {
                 it.reports.xml.outputLocation.get()
             }
         val includes = gatedPackageIncludes
+        val sourceDir = productionSourceDir
         inputs.file(report)
+        inputs.dir(sourceDir)
         dependsOn(tasks.named("jacocoTestReport"))
         doLast {
-            val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
-            factory.setFeature(
-                "http://apache.org/xml/features/nonvalidating/load-external-dtd",
-                false)
-            val root = factory.newDocumentBuilder().parse(report.get().asFile).documentElement
-            val totalLines = mutableMapOf<String, Int>()
-            val matchedPackageLines = mutableMapOf<String, Int>()
-            val modulePackages = mutableListOf<String>()
-            val matchers =
-                includes.associateWith { pattern ->
-                    Regex(
-                            pattern
-                                .split(Regex("(?<=[*?])|(?=[*?])"))
-                                .joinToString("") {
-                                    when (it) {
-                                        "*" -> ".*"
-                                        "?" -> "."
-                                        else -> Regex.escape(it)
-                                    }
-                                })
-                }
-            val packages = root.getElementsByTagName("package")
-            for (i in 0 until packages.length) {
-                val pkg = packages.item(i) as org.w3c.dom.Element
-                val name = pkg.getAttribute("name").replace('/', '.')
-                if (name == basePackage || name.startsWith("$basePackage.")) {
-                    modulePackages.add(name)
-                }
-                val counters = pkg.childNodes
-                var packageTotal = 0
-                for (j in 0 until counters.length) {
-                    val node = counters.item(j)
-                    if (
-                        node is org.w3c.dom.Element &&
-                            node.tagName == "counter" &&
-                            node.getAttribute("type") == "LINE"
-                    ) {
-                        packageTotal =
-                            node.getAttribute("missed").toInt() +
-                                node.getAttribute("covered").toInt()
-                        val matched = matchers.filter { it.value.matches(name) }
-                        matched.forEach {
-                            totalLines.merge(it.key, packageTotal, Int::plus)
-                            matchedPackageLines.merge(name, packageTotal, Int::plus)
-                        }
-                    }
-                }
-            }
-            val empty = includes.filter { (totalLines[it] ?: 0) == 0 }
-            check(empty.isEmpty()) {
-                "JaCoCo report measures no lines for includes $empty; the coverage gate would be vacuous"
-            }
-            val zeroLinePackages = matchedPackageLines.filterValues { it == 0 }.keys
-            check(zeroLinePackages.isEmpty()) {
-                "JaCoCo report measures no lines for gated packages $zeroLinePackages; coverage would be vacuous"
-            }
-            val ungatedPackages = modulePackages.filter { it !in matchedPackageLines.keys }
-            check(ungatedPackages.isEmpty()) {
-                "JaCoCo report contains production packages outside gated includes: $ungatedPackages"
-            }
+            // Rescan production sources at execution time so a new package cannot be masked by a
+            // stale configuration-cache value; stale includes fail as an ungated package.
+            val currentProductionPackages =
+                JacocoScopeGate.deriveProductionPackages(sourceDir, basePackage)
+            JacocoScopeGate.enforce(
+                report.get().asFile, currentProductionPackages, includes, basePackage)
+            logger.lifecycle(
+                "verifyJacocoScope PASS for $basePackage: ${currentProductionPackages.size} production packages gated and measured")
+        }
+    }
+
+    val verifyJacocoScopeGateTest = tasks.register("verifyJacocoScopeGateTest") {
+        group = "verification"
+        description =
+            "Negative gate test: proves verifyJacocoScope rejects ungated, zero-line and vacuous scopes"
+        val fixtureDir = layout.buildDirectory.dir("jacoco-scope-gate-test")
+        mustRunAfter(tasks.named("clean"))
+        doLast {
+            val dir = fixtureDir.get().asFile
+            dir.deleteRecursively()
+            dir.mkdirs()
+            logger.lifecycle(JacocoScopeGate.negativeGateSelfTest(dir, basePackage))
         }
     }
 
@@ -262,33 +233,14 @@ subprojects {
     }
 
     tasks.named("check") {
-        dependsOn(tasks.named("jacocoTestCoverageVerification"))
+        dependsOn(tasks.named("jacocoTestCoverageVerification"), verifyJacocoScopeGateTest)
     }
 
     extensions.configure<PitestPluginExtension> {
         junit5PluginVersion.set("1.2.1")
-        // Engine mutates every production package; Sportsbook Slice 1 targets contain real
-        // code and both modules enforce non-vacuous mutation gates.
-        val pitestTargets =
-            if (name == "engine") {
-                listOf("$basePackage.*")
-            } else {
-                listOf(
-                    "$basePackage.league.*",
-                    "$basePackage.match.*",
-                    "$basePackage.odds.*",
-                    "$basePackage.outbox.*",
-                    "$basePackage.feed.*",
-                    "$basePackage.readmodel.*",
-                    "$basePackage.quarantine.*",
-                    "$basePackage.bet.*",
-                    "$basePackage.settlement.*",
-                    "$basePackage.walletclient.*",
-                    "$basePackage.auth.*",
-                    "$basePackage.simulation.*",
-                )
-            }
-        targetClasses.set(pitestTargets)
+        // Same canonical derived scope as JaCoCo: mutate every production package (root +
+        // subpackages) for both modules; failWhenNoMutations keeps the gate non-vacuous.
+        targetClasses.set(productionPackages.map { "$it.*" })
         excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
         mutationThreshold.set(80)
         failWhenNoMutations.set(true)
