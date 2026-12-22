@@ -40,6 +40,10 @@ again). Afterwards confirm both `:<sha>` tags resolve to the manifest digests an
 
 GHCR may answer `denied` for a package that does not exist yet, so `assert_tag_free` can stop the very first publish
 before anything is written. Record the exact GHCR message on ai-task-board#321 (the real text for a missing package or
-tag has not been seen yet; do not retry blind), then re-dispatch once with `first_publish=true`. That input skips only
-`assert_tag_free`; the guard, scans, attestation and the rule that tagging never moves an existing tag are unchanged.
-Use it only while neither package exists; leave it false for every later release.
+tag has not been seen yet; do not retry blind), then re-dispatch with `first_publish=true`. That input skips only
+`assert_tag_free`; in its place the push job looks up the `:<sha>` tag of each image and stops before any push if any
+lookup succeeds (a denied or not-found lookup is tolerated). The guard, scans, attestation and the rule that tagging
+never moves an existing tag are unchanged, and the run prints a warning and a step-summary line.
+Use it only while EITHER package does not yet exist (a partial first publish, where only one package was created,
+needs it again). Never use it on a later publish, when both packages exist: leave it false. After the first
+successful publish, the follow-up is to remove the `first_publish` input from the workflow.

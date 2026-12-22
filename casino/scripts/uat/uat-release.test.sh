@@ -88,9 +88,9 @@ done
 jhas verify '^          guard$' || fail "verify must run guard"
 pass "guard (window and main ref) runs before any write in every job"
 # push is digest-only, tag is last
-! jhas push 'imagetools|tag_image|--push| -t ' || fail "push job must not tag"
+! jhas push 'imagetools (create|import)|tag_image|--push| -t ' || fail "push job must not tag"
 [ "$(count 'tag_image ')" = 2 ] && jhas tag-and-manifest 'tag_image backend' || fail "tag_image only in tag-and-manifest"
-[ "$(count 'docker buildx imagetools')" = 0 ] || fail "imagetools only through the helper"
+[ "$(count 'docker buildx imagetools')" = 1 ] && jhas push 'docker buildx imagetools inspect ' || fail "imagetools only through the helper, except the one read-only inspect in push (first_publish lookup)"
 pass "push is digest-only; the sha tag is added last, in the last job"
 # trivy: pinned binary version, same bar as CI (no ignore-unfixed)
 [ "$(count 'version: "v0\.70\.0"')" = 2 ] && ! has 'ignore-unfixed' && [ "$(count 'exit-code: "1"')" = 2 ] || fail "trivy version pin, exit code or ignore-unfixed"
@@ -103,8 +103,13 @@ PINRE='--driver docker-container --driver-opt image=moby/buildkit:v[0-9]+\.[0-9]
 jhas push 'buildx create ' && jhas dry-run 'buildx create ' || fail "builder must be created in push and dry-run"
 pass "BuildKit builder image pinned by tag and sha256 digest in push and dry-run"
 # the :sha existence check runs in push after login and before the first build (a second dispatch must fail before any write)
-job push | awk '!l && /docker login/ {l = NR} !a && /^          \[ "\$FIRST_PUBLISH" = true \] \|\| assert_tag_free$/ {a = NR} !b && /build (backend|frontend) / {b = NR} END {exit !(l && a && b && l < a && a < b)}' || fail "push: assert_tag_free must follow login and precede the first build"
-[ "$(count 'assert_tag_free')" = 1 ] && [ "$(count '^          \[ "\$FIRST_PUBLISH" = true \] \|\| assert_tag_free$')" = 1 ] || fail "assert_tag_free must appear exactly once, in push, skipped only by FIRST_PUBLISH=true"
+job push | awk '!l && /docker login/ {l = NR} !a && /^            assert_tag_free$/ {a = NR} !b && /build (backend|frontend) / {b = NR} END {exit !(l && a && b && l < a && a < b)}' || fail "push: assert_tag_free must follow login and precede the first build"
+[ "$(count '^            assert_tag_free$')" = 1 ] && [ "$(count '^          else$')" = 1 ] || fail "assert_tag_free call must appear exactly once, in the else branch of the FIRST_PUBLISH test"
+# first_publish: exact-match test, then lookup-and-die on any successful :sha inspect (a failed lookup is tolerated), before login-after builds
+[ "$(count '^          if \[ "\$\{FIRST_PUBLISH:-false\}" = true \]; then$')" = 1 ] || fail "push: FIRST_PUBLISH must be tested by exact match = true"
+job push | awk '!i && /^          if \[ "\$\{FIRST_PUBLISH:-false\}" = true \]; then$/ {i = NR} !w && /^            echo "::warning::first_publish=true: assert_tag_free skipped; remove this input after the first successful publish"$/ {w = NR} !s && /^            echo "first_publish=true: assert_tag_free skipped; remove this input after the first successful publish" >> "\$GITHUB_STEP_SUMMARY"$/ {s = NR} !d && /^              if docker buildx imagetools inspect "\$\(image_name "\$n"\):\$SHA" >\/dev\/null 2>&1; then die "\$n:\$SHA exists; first_publish must not be used"; fi$/ {d = NR} !b && /build (backend|frontend) / {b = NR} END {exit !(i && w && s && d && i < w && w < s && s < d && d < b)}' || fail "first_publish: warning, step summary and :sha lookup-and-die must precede the first build"
+! jhas push 'inspect .*\|\| *true|inspect .*\|\| *:' || fail "the :sha lookup must not swallow a successful inspect"
+pass "first_publish: exact-match skip, warning and summary line, :sha lookup dies on any successful inspect before any push"
 # first_publish: optional boolean, default false, read once into the push step env (never interpolated into run:)
 grep -qE '^      first_publish:$' <<< "$onblock" && [ "$(sed -n '/^      first_publish:/,/^permissions:/p' <<< "$NC" | grep -cE '^        default: false$')" = 1 ] || fail "first_publish input must exist with default false"
 [ "$(count 'inputs\.first_publish')" = 1 ] && jhas push '^          FIRST_PUBLISH: \$\{\{ inputs\.first_publish \}\}$' || fail "inputs.first_publish must be read once, into push env FIRST_PUBLISH"
