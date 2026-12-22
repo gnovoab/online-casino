@@ -1,0 +1,115 @@
+# ai-task-board#240 (ADR-008 s4.5): client-IP probes P1 to P3 from two GitHub-hosted runners instead of an owner network. P4 stays in UAT Smoke.
+# Same pins as uat-smoke: dispatch only, no environment, no secret, read-only token, fail-closed guard in every job, https and host allow-lists, dry_run default true.
+# Only a proven same-bucket (P1) or a proven forged-X-Forwarded-For bypass (P2) fails a job. P3 is informational. Nothing is rolled back by this workflow.
+# Two runners can share one egress IP: that is reported INCONCLUSIVE (warning), never a pass.
+name: UAT Probes
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "https://<service>.onrender.com of the UAT FRONTEND (allow-list in casino/docs/uat-smoke.md)"
+        required: true
+        type: string
+      backend_url:
+        description: "https://<service>.onrender.com of the UAT BACKEND direct URL (allow-list in casino/docs/uat-smoke.md)"
+        required: true
+        type: string
+      dry_run:
+        description: "true: validate the inputs and the guard, run the offline tests, probe nothing (default). false: run P1 to P3"
+        required: true
+        type: boolean
+        default: true
+permissions:
+  contents: read
+env:
+  UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+  UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  UAT_FRONTEND_HOST: ${{ vars.UAT_FRONTEND_HOST }}
+  UAT_BACKEND_HOST: ${{ vars.UAT_BACKEND_HOST }}
+  FRONTEND_URL: ${{ inputs.base_url }}
+  BACKEND_URL: ${{ inputs.backend_url }}
+concurrency:
+  group: uat-probes
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      start_at: ${{ steps.plan.outputs.start_at }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard, validate both URLs, publish the common start time
+        id: plan
+        run: bash casino/scripts/uat/uat-probes.sh run plan
+      - name: Offline tests
+        run: bash casino/scripts/uat/uat-probes.test.sh
+  # Two independent jobs, so two separate runners. Each waits for start_at, then makes 3 refresh calls (no cookie) on the backend direct URL and 3 on the frontend path.
+  probe-a:
+    needs: plan
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.sample.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Sample from runner A (guard first)
+        id: sample
+        env:
+          START_AT: ${{ needs.plan.outputs.start_at }}
+        run: bash casino/scripts/uat/uat-probes.sh run sample A
+  probe-b:
+    needs: plan
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.sample.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Sample from runner B (guard first)
+        id: sample
+        env:
+          START_AT: ${{ needs.plan.outputs.start_at }}
+        run: bash casino/scripts/uat/uat-probes.sh run sample B
+  # P1 (fails only on a proven shared bucket) and P3 (informational). Makes no request.
+  compare:
+    needs: [plan, probe-a, probe-b]
+    if: ${{ always() && needs.plan.result == 'success' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Compare P1 and P3 (guard first)
+        env:
+          A_RESULT: ${{ needs.probe-a.outputs.result }}
+          B_RESULT: ${{ needs.probe-b.outputs.result }}
+        run: bash casino/scripts/uat/uat-probes.sh run compare
+  # P2 runs after the comparison so its five calls do not overlap the P1 draws on the same backend bucket.
+  probe-p2:
+    needs: [plan, compare]
+    if: ${{ always() && needs.plan.result == 'success' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Probe P2 (guard first)
+        run: bash casino/scripts/uat/uat-probes.sh run p2

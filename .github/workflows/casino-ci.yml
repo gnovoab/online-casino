@@ -338,6 +338,7 @@ jobs:
           bash casino/scripts/uat/uat-setup-check.test.sh
           bash casino/scripts/uat/uat-deploy.test.sh
           bash casino/scripts/uat/uat-rollback.test.sh
+          bash casino/scripts/uat/uat-probes.test.sh
       - name: Verify the pinned base-image digests resolve
         run: |
           digests="$(grep -hE '^FROM .*@sha256:[0-9a-f]{64}' casino/frontend/Dockerfile casino/backend/Dockerfile | awk '{print $2}')"
