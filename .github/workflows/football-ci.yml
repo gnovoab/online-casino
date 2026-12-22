@@ -3,6 +3,20 @@ name: Football Slice 1 CI
 on:
   pull_request:
     branches: [main]
+    # Football jobs are not required checks. A PR skips this workflow only when EVERY
+    # changed file matches one of these paths (UAT, frontend, preview, docs). A PR that
+    # touches any other path (virtual-sports, casino/backend, casino/openapi-*, casino/specs,
+    # scripts/ci, either workflow file) runs everything. Required checks live in
+    # casino-ci.yml and are unaffected. Do not make a Football job required without first
+    # replacing this filter with an in-job change detector (see detect-slot-engine-changes.sh).
+    paths-ignore:
+      - "casino/frontend/**"
+      - "casino/scripts/uat/**"
+      - "casino/preview/**"
+      - "casino/docs/**"
+      - "casino-games/**"
+      - ".github/workflows/uat-*.yml"
+      - "**/*.md"
   push:
     branches: [main]
 
