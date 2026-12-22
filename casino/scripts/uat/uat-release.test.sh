@@ -96,6 +96,24 @@ pass "push is digest-only; the sha tag is added last, in the last job"
 [ "$(count 'version: "v0\.70\.0"')" = 2 ] && ! has 'ignore-unfixed' && [ "$(count 'exit-code: "1"')" = 2 ] || fail "trivy version pin, exit code or ignore-unfixed"
 [ "$(count ': > "\$RUNNER_TEMP/backend\.log"')" = 2 ] || fail "partial backend log must be truncated on failure"
 pass "trivy pinned to v0.70.0, no ignore-unfixed; partial log truncated"
+# BuildKit builder image is digest-pinned, identically, in both jobs that create a builder (push holds the write token)
+PINRE='--driver docker-container --driver-opt image=moby/buildkit:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64} --use$'
+[ "$(count 'buildx create ')" = 2 ] && [ "$(count "buildx create --name uat $PINRE")" = 2 ] || fail "every buildx create must use the digest-pinned docker-container builder image"
+[ "$(grep -oE 'image=moby/buildkit[^ ]*' <<< "$NC" | sort -u | wc -l | tr -d ' ')" = 1 ] || fail "builder image pins differ"
+jhas push 'buildx create ' && jhas dry-run 'buildx create ' || fail "builder must be created in push and dry-run"
+pass "BuildKit builder image pinned by tag and sha256 digest in push and dry-run"
+# the attestation ids are checked before the first tag
+job tag-and-manifest | awk '!r && /require_attestations/ {r = NR} !t && /tag_image / {t = NR} END {exit !(r && r < t)}' || fail "require_attestations must precede the first tag_image"
+pass "attestation ids checked before tagging"
+# guard cannot be neutralised: exact guard lines, no continue-on-error, no step-level if but the logout, no guard || true
+G='\. tools/casino/scripts/uat/uat-release\.sh && guard'
+for j in dry-run push tag-and-manifest; do [ "$(job "$j" | grep -cE "^        run: $G\$")" = 1 ] || fail "$j: exactly one exact guard step line"; done
+for j in scan attest; do [ "$(job "$j" | grep -cE "^        run: $G && resolve\$")" = 1 ] || fail "$j: exactly one exact guard-and-resolve step line"; done
+[ "$(job verify | grep -cE '^          guard$')" = 1 ] && [ "$(count 'guard')" = 6 ] || fail "guard must appear on exactly six lines (one per job)"
+! has 'continue-on-error' || fail "continue-on-error present"
+[ "$(count '^ +(- )?if:')" = 6 ] && [ "$(count '^        if: ')" = 1 ] && ! has '[{,] *if:' || fail "step-level if other than the logout always()"
+! has 'guard *(\|\||;)|\|\| *(true|:)|set \+e' || fail "guard neutralised (|| true, ;, pipe, set +e)"
+pass "guard lines exact per job; no continue-on-error, no step-level if but logout, guard not neutralised"
 
 # ---- logic: input validation, dates, window, guard ----
 S=0123456789abcdef0123456789abcdef01234567
@@ -167,7 +185,12 @@ mkdir -p "$tmp/bin" "$tmp/out"
 cat > "$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
-[ "${1:-}" = buildx ] && [ "${2:-}" = imagetools ] && exit "${STUB_INSPECT_RC:-0}"
+if [ "${1:-}" = buildx ] && [ "${2:-}" = imagetools ]; then
+  case "${3:-}" in
+    inspect) if [[ " $* " == *" --format "* ]]; then [ -s "$STUB_TAGFILE" ] || exit 1; printf '{"mediaType":"x","digest":"%s"}' "$(cat "$STUB_TAGFILE")"; exit 0; fi; exit "${STUB_INSPECT_RC:-0}" ;;
+    create) [ "${STUB_INSPECT_RC:-0}" = 0 ] || exit 1; printf '%s' "${STUB_CREATE_DIGEST:-${!###*@}}" > "$STUB_TAGFILE"; exit 0 ;;
+  esac
+fi
 meta=""; while [ $# -gt 0 ]; do [ "$1" = --metadata-file ] && meta="$2"; shift; done
 [ -z "$meta" ] || printf '{"containerimage.digest":"%s"}' "${STUB_DIGEST:-sha256:$(printf 'b%.0s' $(seq 1 64))}" > "$meta"
 STUB
@@ -175,21 +198,32 @@ chmod +x "$tmp/bin/docker"
 run_build() { STUB_LOG="$tmp/log" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" RUN_ID=42 OUT_DIR="$tmp/out" bash -c ". '$LIB'; build $*"; }
 BD="sha256:$(printf 'b%.0s' $(seq 1 64))"; FD="sha256:$(printf 'c%.0s' $(seq 1 64))"
 : > "$tmp/log"; expect_ok "build backend push" run_build backend ctx push
-grep -q -- "push-by-digest=true,name-canonical=true,push=true" "$tmp/log" && grep -q -- "name=ghcr.io/gnovoab/casino-backend," "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" || fail "backend push args: $(cat "$tmp/log")"
+grep -q -- "--provenance=mode=min" "$tmp/log" && grep -q -- "push-by-digest=true,name-canonical=true,push=true" "$tmp/log" && grep -q -- "name=ghcr.io/gnovoab/casino-backend," "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" || fail "backend push args: $(cat "$tmp/log")"
 ! grep -qE -- "--push| -t |:$S" "$tmp/log" || fail "push mode must not tag: $(cat "$tmp/log")"
 grep -q -- "imagetools inspect ghcr.io/gnovoab/casino-backend@$BD" "$tmp/log" || fail "pushed digest not resolved"
 [ "$(cat "$tmp/out/backend.digest")" = "$BD" ] || fail "digest not captured"
 pass "build: digest-only push (no tag), lowercase owner, digest captured from metadata and resolved"
 : > "$tmp/log"; expect_ok "build frontend local" run_build frontend ctx local
-grep -q -- "--load" "$tmp/log" && ! grep -q -- "push" "$tmp/log" && grep -q "GIT_SHA=$S" "$tmp/log" && ! grep -q "imagetools" "$tmp/log" || fail "local mode must not push or inspect: $(cat "$tmp/log")"
-pass "build: local mode never pushes"
+grep -q -- "-o type=image,name=ghcr.io/gnovoab/casino-frontend:$S,push=false" "$tmp/log" && ! grep -qE -- "push=true|--push|--load" "$tmp/log" && grep -q "GIT_SHA=$S" "$tmp/log" && ! grep -q "imagetools" "$tmp/log" || fail "local mode must not push or inspect: $(cat "$tmp/log")"
+pass "build: local mode never pushes (type=image push=false, as the publish build shape)"
+grep -q -- "--provenance=mode=min" "$tmp/log" || fail "provenance mode must be explicit in local mode"
 expect_fail "build: malformed digest" "malformed" env STUB_DIGEST=sha256:short bash -c "$(declare -f run_build); tmp='$tmp' LIB='$LIB' S=$S; run_build backend ctx push"
 expect_fail "build: digest does not resolve" "does not resolve" env STUB_INSPECT_RC=1 bash -c "$(declare -f run_build); tmp='$tmp' LIB='$LIB' S=$S; run_build backend ctx push"
-run_tag() { STUB_LOG="$tmp/log" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" bash -c ". '$LIB'; tag_image $*"; }
-: > "$tmp/log"; expect_ok "tag_image" run_tag backend "$BD"
-grep -q -- "buildx imagetools create -t ghcr.io/gnovoab/casino-backend:$S ghcr.io/gnovoab/casino-backend@$BD" "$tmp/log" || fail "tag args: $(cat "$tmp/log")"
-expect_fail "tag_image: bad digest" "malformed" run_tag backend sha256:zz
-expect_fail "tag_image: registry failure" "tagging failed" env STUB_INSPECT_RC=1 bash -c "$(declare -f run_tag); tmp='$tmp' LIB='$LIB' S=$S BD=$BD; run_tag backend $BD"
+run_tag() { STUB_LOG="$tmp/log" STUB_TAGFILE="$tmp/tag" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" bash -c ". '$LIB'; tag_image $*"; }
+tagenv() { env STUB_LOG="$tmp/log" STUB_TAGFILE="$tmp/tag" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" "$@" bash -c ". '$LIB'; tag_image backend $BD"; }
+: > "$tmp/log"; : > "$tmp/tag"; expect_ok "tag_image" run_tag backend "$BD"
+grep -q -- "buildx imagetools create --prefer-index=false -t ghcr.io/gnovoab/casino-backend:$S ghcr.io/gnovoab/casino-backend@$BD" "$tmp/log" || fail "tag args: $(cat "$tmp/log")"
+grep -q -- "imagetools inspect ghcr.io/gnovoab/casino-backend:$S --format {{json .Manifest}}" "$tmp/log" || fail "post-tag digest not read back: $(cat "$tmp/log")"
+[ "$(cat "$tmp/tag")" = "$BD" ] || fail "stub did not record the tag"
+printf '%s' "$BD" > "$tmp/tag"; expect_ok "tag_image: idempotent when :sha already equals the digest" run_tag backend "$BD"
+printf '%s' "$FD" > "$tmp/tag"; : > "$tmp/log"; expect_fail "tag_image: existing :sha at another digest is not moved" "refusing to move" run_tag backend "$BD"
+! grep -q "imagetools create" "$tmp/log" || fail "existing tag must not be rewritten"
+: > "$tmp/tag"; expect_fail "tag_image: :sha resolves to another digest after tagging" "not the attested" tagenv STUB_CREATE_DIGEST="$FD"
+: > "$tmp/tag"; expect_fail "tag_image: bad digest" "malformed" run_tag backend sha256:zz
+: > "$tmp/tag"; expect_fail "tag_image: registry failure" "tagging failed" tagenv STUB_INSPECT_RC=1
+expect_fail "require_attestations: both ids needed before the first tag" "attestation ids" env BACKEND_ATTESTATION=1 FRONTEND_ATTESTATION= bash -c ". '$LIB'; require_attestations"
+expect_ok "require_attestations: both present" env BACKEND_ATTESTATION=1 FRONTEND_ATTESTATION=2 bash -c ". '$LIB'; require_attestations"
+pass "tag step: prefer-index=false, digest read back, existing tag not moved, attestation ids first"
 run_resolve() { GITHUB_OUTPUT="$tmp/gho" REGISTRY_OWNER=GnovoAB BACKEND_DIGEST="$1" FRONTEND_DIGEST="$2" bash -c ". '$LIB'; resolve"; }
 : > "$tmp/gho"; expect_ok "resolve" run_resolve "$BD" "$FD"
 grep -qx "frontend_ref=ghcr.io/gnovoab/casino-frontend@$FD" "$tmp/gho" && grep -qx "backend_name=ghcr.io/gnovoab/casino-backend" "$tmp/gho" || fail "resolve outputs: $(cat "$tmp/gho")"

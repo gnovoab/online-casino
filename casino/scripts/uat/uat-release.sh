@@ -92,18 +92,18 @@ gradle_outcome() {
 }
 # image_name <backend|frontend>: ghcr.io/<lowercase owner>/casino-<name> (no tag, no digest). Env: REGISTRY_OWNER.
 image_name() { echo "ghcr.io/$(printf '%s' "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')/casino-$1"; }
-# build <backend|frontend> <context> <push|local>: push mode pushes BY DIGEST, no tag (tag_image adds :sha last), local loads.
+# build <backend|frontend> <context> <push|local>: push mode pushes BY DIGEST, no tag (tag_image adds :sha last); local builds, pushes nothing.
 # Env: REGISTRY_OWNER SHA RUN_ID OUT_DIR. Writes $OUT_DIR/<name>.digest; push mode checks the digest resolves.
 build() {
   local name="$1" ctx="$2" mode="$3" ref meta digest
   validate_sha "$SHA"; [[ "$RUN_ID" =~ ^[0-9]+$ ]] || die "bad RUN_ID"
   ref="$(image_name "$name")"
   meta="$OUT_DIR/build-$name.json"
-  set -- buildx build --progress=plain --metadata-file "$meta" \
+  set -- buildx build --progress=plain --provenance=mode=min --metadata-file "$meta" \
     --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.source=https://github.com/gnovoab/online-casino"
   [ "$name" != frontend ] || set -- "$@" --build-arg "GIT_SHA=$SHA" --build-arg "RELEASE_RUN_ID=$RUN_ID"
   [ "$name" != backend ] || set -- "$@" --target runtime
-  if [ "$mode" = push ]; then set -- "$@" -o "type=image,name=$ref,push-by-digest=true,name-canonical=true,push=true"; else set -- "$@" -t "$ref:$SHA" --load; fi
+  if [ "$mode" = push ]; then set -- "$@" -o "type=image,name=$ref,push-by-digest=true,name-canonical=true,push=true"; else set -- "$@" -o "type=image,name=$ref:$SHA,push=false"; fi
   docker "$@" "$ctx" || die "$name: docker build failed"
   [ "$mode" = push ] || { echo "local-only" > "$OUT_DIR/$name.digest"; return 0; }
   digest="$(jq -r '."containerimage.digest" // empty' "$meta")"
@@ -111,11 +111,17 @@ build() {
   docker buildx imagetools inspect "$ref@$digest" > /dev/null || die "$name: pushed digest does not resolve"
   echo "$digest" > "$OUT_DIR/$name.digest"
 }
-# tag_image <backend|frontend> <digest>: add the :<sha> tag to an already attested digest (no rebuild). Env: REGISTRY_OWNER SHA.
+# tag_digest <ref>: print the digest a tag resolves to (captured, never piped into grep -q); fails if it does not resolve.
+tag_digest() { local m; m="$(docker buildx imagetools inspect "$1" --format '{{json .Manifest}}')" && jq -r .digest <<< "$m"; }
+# tag_image <backend|frontend> <digest>: add the :<sha> tag to an already attested digest (no rebuild); never moves an existing tag.
 tag_image() {
-  local ref; ref="$(image_name "$1")"; validate_sha "$SHA"; validate_digest "$2"
-  docker buildx imagetools create -t "$ref:$SHA" "$ref@$2" || die "$1: tagging failed"
+  local ref cur; ref="$(image_name "$1")"; validate_sha "$SHA"; validate_digest "$2"
+  if cur="$(tag_digest "$ref:$SHA" 2> /dev/null)"; then [ "$cur" = "$2" ] || die "$1: $ref:$SHA already points to $cur, refusing to move it"; fi
+  docker buildx imagetools create --prefer-index=false -t "$ref:$SHA" "$ref@$2" || die "$1: tagging failed"
+  cur="$(tag_digest "$ref:$SHA")" && [ "$cur" = "$2" ] || die "$1: $ref:$SHA resolves to ${cur:-nothing}, not the attested $2"
 }
+# require_attestations: both ids (BACKEND_ATTESTATION FRONTEND_ATTESTATION) non-empty; called before the first tag and for the manifest.
+require_attestations() { [ -n "${BACKEND_ATTESTATION:-}" ] && [ -n "${FRONTEND_ATTESTATION:-}" ] || die "manifest needs both attestation ids"; }
 # manifest: JSON on stdout. Env: SHA RUN_ID RUN_ATTEMPT DRY_RUN GATES_JSON REGISTRY_OWNER NOW
 # WORKFLOW_SHA BACKEND_DIGEST FRONTEND_DIGEST (empty on dry run) BACKEND_ATTESTATION FRONTEND_ATTESTATION (both required unless dry run).
 manifest() {
@@ -123,7 +129,7 @@ manifest() {
   validate_sha "$SHA"; validate_sha "${WORKFLOW_SHA:-}"
   if [ "$DRY_RUN" = false ]; then
     validate_digest "${BACKEND_DIGEST:-}"; validate_digest "${FRONTEND_DIGEST:-}"
-    [ -n "${BACKEND_ATTESTATION:-}" ] && [ -n "${FRONTEND_ATTESTATION:-}" ] || die "manifest needs both attestation ids"
+    require_attestations
   fi
   jq -n --arg sha "$SHA" --arg run "$RUN_ID" --arg att "$RUN_ATTEMPT" --argjson dry "$DRY_RUN" --arg own "$own" --arg now "$NOW" --arg wsha "$WORKFLOW_SHA" \
     --arg bd "${BACKEND_DIGEST:-}" --arg fd "${FRONTEND_DIGEST:-}" --arg ba "${BACKEND_ATTESTATION:-}" --arg fa "${FRONTEND_ATTESTATION:-}" \

@@ -98,13 +98,15 @@ jobs:
           export OUT_DIR="$RUNNER_TEMP/out"; mkdir -p "$OUT_DIR"
           check_pins src/casino/backend/Dockerfile 2
           check_pins src/casino/frontend/Dockerfile 2
+          docker buildx create --name uat --driver docker-container --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --use
           build backend src/casino/backend local
           build frontend src/casino/frontend local
           NOW="$(date -u +%FT%TZ)" manifest > "$RUNNER_TEMP/manifest.json"
           { echo '### UAT release manifest (dry run, nothing pushed)'; echo '```json'; cat "$RUNNER_TEMP/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: uat-release-manifest-dry-run, path: "${{ runner.temp }}/manifest.json", if-no-files-found: error, retention-days: 7 }
-  # Publish 1/4: approval before any write; pushes by digest only, nothing tagged.
+  # Publish 1/4: approval before any write ONLY once the owner configures required reviewers on uat-release (GitHub auto-creates
+  # a missing environment unprotected). Pushes by digest only, nothing tagged.
   push:
     needs: verify
     if: ${{ !inputs.dry_run }}
@@ -138,7 +140,7 @@ jobs:
           export OUT_DIR="$RUNNER_TEMP/out"; mkdir -p "$OUT_DIR"
           check_pins src/casino/backend/Dockerfile 2
           check_pins src/casino/frontend/Dockerfile 2
-          docker buildx create --name uat --driver docker-container --use
+          docker buildx create --name uat --driver docker-container --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --use
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
           build backend src/casino/backend push
@@ -239,6 +241,7 @@ jobs:
           . tools/casino/scripts/uat/uat-release.sh
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
+          require_attestations
           tag_image backend "$BACKEND_DIGEST"
           tag_image frontend "$FRONTEND_DIGEST"
           NOW="$(date -u +%FT%TZ)" manifest > "$RUNNER_TEMP/manifest.json"
