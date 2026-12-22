@@ -76,6 +76,9 @@ test_static() {
   refute "HSTS has no preload or includeSubDomains" has 'Strict-Transport-Security.*(preload|includeSubDomains)' "$SNIP"
   [ "$(grep -c ' always;' "$SNIP")" = "$(grep -c '^add_header' "$SNIP")" ] && ok "every snippet header uses always" || bad "snippet header without always"
   check "Dockerfile: base images pinned by digest" test "$(grep -cE '^FROM .*@sha256:[0-9a-f]{64}' "$FE/Dockerfile")" = 2
+  local BE="$FE/../backend"
+  check "backend Dockerfile: exactly 2 external FROMs, both pinned image:tag@sha256" bash -c "[ \"\$(grep -cE '^FROM ' '$BE/Dockerfile')\" = 4 ] && [ \"\$(grep -cE '^FROM [a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64} AS ' '$BE/Dockerfile')\" = 2 ]"
+  check "backend gradle wrapper: distributionSha256Sum is set" has '^distributionSha256Sum=[0-9a-f]{64}$' "$BE/gradle/wrapper/gradle-wrapper.properties"
   check "Dockerfile: guard COPY --chmod=0555 under 05-" has 'COPY --chmod=0555 nginx/05-casino-guard.sh /docker-entrypoint.d/05-casino-guard.sh' "$FE/Dockerfile"
   check "Dockerfile: filter equals the exact variable list" has 'NGINX_ENVSUBST_FILTER="\^\(BACKEND_HOST\|CASINO_ALLOWED_ORIGIN\|NGINX_LOCAL_RESOLVERS\)\\\$"' "$FE/Dockerfile"
   check "Dockerfile: non-root user and port 8080" bash -c "grep -q '^USER 101' '$FE/Dockerfile' && grep -q '^EXPOSE 8080' '$FE/Dockerfile'"
