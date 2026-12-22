@@ -24,6 +24,10 @@ repositories {
     mavenCentral()
 }
 
+// CVE-2026-118028 (tomcat-embed-core RewriteValve, CRITICAL): fixed in 11.0.29; Boot 4.2.0 manages 11.0.27.
+// Remove when the Spring Boot BOM manages >= 11.0.29 (Boot 4.2.1 manages 11.0.30).
+extra["tomcat.version"] = "11.0.29"
+
 dependencyLocking {
     lockAllConfigurations()
 }
