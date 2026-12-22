@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # uat-setup-check (ai-task-board#240, #317): read-only, credential-free check of the UAT environment and variables.
 # Decision logic is offline (tested by uat-setup-check.test.sh on fixture JSON); `run` only fetches the two public
-# API replies. Sets nothing, holds no secret. Reuses valid_date from uat-release.sh. Bash 3.2 compatible.
+# API replies. Uses only the built-in read-only job token (contents: read); no secret, PAT or App. Sets nothing.
+# Reuses valid_date from uat-release.sh. Bash 3.2 compatible.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=uat-release.sh
 . "$HERE/uat-release.sh"
 OWNER_LOGIN="gnovoab"; OWNER_ID="6390215"; ENV_NAME="uat-release"; BACKSTOP="2027-01-31"; WARN_DAYS=5
-NOT_CHECKED="branch protection details (strict, enforce_admins, required checks), secrets, rulesets bypass details"
+NOT_CHECKED="branch protection details (strict, enforce_admins, required checks), secrets, rulesets bypass details, environment-scoped variables (would override for the publish job)"
 # san <text>: printable, table-safe, at most 80 characters (API text is data, never markup).
 san() { printf '%s' "$1" | tr -c '[:alnum:] ._()@:/,+=-' '?' | cut -c1-80; }
 # daynum <YYYY-MM-DD>: days since a fixed epoch (valid dates only).
@@ -18,7 +19,11 @@ daynum() {
   echo $(( era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy ))
 }
 # blocked <why>: the check itself could not read the settings; fails closed.
-blocked() { printf 'BLOCKED: UAT setup check could not read the settings\nNothing needed from you.\n%s\nNot checked: everything (no reliable reply).\n' "$(san "$1")"; exit 1; }
+blocked() {
+  printf 'BLOCKED: UAT setup check could not read the settings\nNothing needed from you.\n\nDetails\nReason: %s\n' "$(san "$1")"
+  [ -z "${FETCH_CAUSE:-}" ] || printf 'Cause: %s\n' "$(san "$FETCH_CAUSE")"
+  printf 'Re-run once; if it repeats, DevOps looks.\nNot checked: everything (no reliable reply).\n'; exit 1
+}
 # row <fail|warn> <setting> <expected> <actual> <change>
 row() {
   ROWS="$ROWS| $2 | $3 | $(san "$4") | $5 |"$'\n'
@@ -29,7 +34,7 @@ check() {
   local envf="$1" rsf="$2" e rev psr pol left ex rs
   ROWS=""; FAILS=0; WARNS=0; left=""
   jq -e '.environments | type == "array"' "$envf" > /dev/null 2>&1 || blocked "environments reply is empty, not JSON, or has no environments list"
-  jq -e 'type == "array"' "$rsf" > /dev/null 2>&1 || blocked "rulesets reply is empty, not JSON, or not a list"
+  jq -e 'type == "array" and all(.[]; type == "object")' "$rsf" > /dev/null 2>&1 || blocked "rulesets reply is empty, not JSON, or not a list of objects"
   valid_date "${TODAY:-}" || blocked "TODAY is not a real date"
   e="$(jq -c '[.environments[] | select(.name == "'"$ENV_NAME"'")] | first // empty' "$envf")"
   if [ -z "$e" ]; then
@@ -59,7 +64,7 @@ check() {
       *) blocked "deployment_branch_policy has unexpected fields" ;;
     esac
   fi
-  [ "${UAT_ENABLED:-}" = true ] || row fail "UAT_ENABLED" true "${UAT_ENABLED:-not set} (kill switch, publish is off)" "Variables, UAT_ENABLED = true when you want UAT open"
+  [ "${UAT_ENABLED:-}" = true ] || row fail "UAT_ENABLED" true "${UAT_ENABLED:-not set} (not exactly true)" "Variables, UAT_ENABLED = true when you want UAT open"
   ex="${UAT_EXPIRES_ON:-}"
   if ! valid_date "$ex"; then
     row fail "UAT_EXPIRES_ON" "real YYYY-MM-DD, UTC" "${ex:-not set}" "Variables, UAT_EXPIRES_ON = a date such as 2027-01-20"
@@ -81,22 +86,34 @@ report() {
   local what="change the settings in the table" where="GitHub repo Settings (Environments, Secrets and variables, Rules)"
   if (( FAILS > 0 )); then echo "WAITING ON YOU: UAT setup has $FAILS setting(s) to fix"
   elif (( WARNS > 0 )); then echo "WAITING ON YOU: UAT window ends in ${1} day(s)"; what="renew UAT_EXPIRES_ON"; where="GitHub repo Settings, Secrets and variables, Actions, Variables"
-  else echo "DONE: UAT setup is correct"; fi
+  else echo "DONE: the checked UAT settings are correct (see Not checked)"; fi
+  if (( WARNS > 0 )); then echo "::warning::UAT window ends soon"; fi
   if (( FAILS + WARNS > 0 )); then echo "Action: $what | Where: $where | Paste: nothing"; printf '\n| Setting | Expected | Actual | What to change |\n| --- | --- | --- | --- |\n%s' "$ROWS"; else echo "Nothing needed from you."; fi
   printf '\nDetails\n'
   [ -z "$1" ] || echo "Days remaining: $1 (UTC, backstop $BACKSTOP)"
-  echo "Accepted setting: deployment branches = protected_branches; equivalent to main only only while main is protected; branch protection details not checked."
+  echo "Accepted setting: deployment branches = protected_branches; equivalent to main only, and only while main is protected; branch protection details not checked."
+  echo "Accepted setting: prevent self-review = off until the agent dispatch identity (#276) exists."
+  echo "Run: ref $(san "${GITHUB_REF:-unset}"), sha $(san "${GITHUB_SHA:-unset}") (printed only; a dispatch from a ref other than refs/heads/main is not flagged)."
   echo "Not checked: $NOT_CHECKED."
+  echo "Not checked: main being the only protected branch (scope extension awaiting an owner decision)."
   if (( FAILS + WARNS > 0 )); then printf '\nAsk: %s in %s.\n' "$what" "$where"; fi
   (( FAILS == 0 ))
 }
-# run: fetch the two public replies (built-in token read, no secret) and check. Env: GH_TOKEN GITHUB_REPOSITORY UAT_ENABLED UAT_EXPIRES_ON.
+# fetch <api path> <out file> <label>: on failure empty the file and keep only the sanitised first stderr line (never the body).
+fetch() {
+  local c
+  gh api "$1" > "$2" 2> "$2.err" && return 0
+  : > "$2"; c="$(head -n1 "$2.err" 2> /dev/null || true)"
+  FETCH_CAUSE="${FETCH_CAUSE:+$FETCH_CAUSE, }$(san "$3: $c")"
+}
+# run: fetch the two replies (built-in read-only job token, no secret) and check in a child bash so set -e applies as in the tests.
+# Env: GH_TOKEN GITHUB_REPOSITORY UAT_ENABLED UAT_EXPIRES_ON.
 run() {
-  local d out rc=0; d="$(mktemp -d "${TMPDIR:-/tmp}/uat-setup.XXXXXX")"
-  gh api "repos/$GITHUB_REPOSITORY/environments?per_page=100" > "$d/env.json" 2> /dev/null || : > "$d/env.json"
-  gh api "repos/$GITHUB_REPOSITORY/rulesets" > "$d/rs.json" 2> /dev/null || : > "$d/rs.json"
-  TODAY="$(date -u +%F)"; export TODAY
-  out="$(check "$d/env.json" "$d/rs.json")" || rc=$?
+  local d out rc=0; d="$(mktemp -d "${TMPDIR:-/tmp}/uat-setup.XXXXXX")"; FETCH_CAUSE=""
+  fetch "repos/$GITHUB_REPOSITORY/environments?per_page=100" "$d/env.json" environments
+  fetch "repos/$GITHUB_REPOSITORY/rulesets" "$d/rs.json" rulesets
+  TODAY="$(date -u +%F)"; export TODAY FETCH_CAUSE
+  out="$(bash "${BASH_SOURCE[0]}" check "$d/env.json" "$d/rs.json")" || rc=$?
   rm -rf "$d"; echo "$out"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$out" >> "$GITHUB_STEP_SUMMARY"
   return "$rc"

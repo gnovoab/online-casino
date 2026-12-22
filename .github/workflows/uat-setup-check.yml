@@ -1,5 +1,5 @@
 # ai-task-board#240, #317: read-only, credential-free check of the UAT environment and variables. No secret, no
-# environment: key (a missing environment would be auto-created unprotected), built-in token read at most. Changes nothing.
+# environment: key (a missing environment would be auto-created unprotected), only the built-in read-only job token (contents: read). Changes nothing.
 name: UAT Setup Check
 
 on:
