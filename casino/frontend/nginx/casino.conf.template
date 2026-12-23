@@ -19,6 +19,13 @@ server {
   include /etc/nginx/snippets/security-headers.conf;
   error_page 502 504 /_upstream_error;
 
+  # Reject path parameters (semicolon) before location selection, fail closed. Tomcat strips
+  # ";" path parameters and resolves "..;" so `/v1/internal;...` must not fall through to /v1/
+  # and `/v1/bets/..;/...` must not enter the Sportsbook locations. $uri is the normalized path
+  # (percent-decoded, dot-segments resolved); also catch semicolons percent-encoded once or
+  # repeatedly ("%3B", "%253B", ...). Query strings are not inspected (#439, Security #446).
+  if ($uri ~* ";|%(25)*3b") { return 404; }
+
   location = /healthz {
     access_log off;
     include /etc/nginx/snippets/security-headers.conf;
@@ -50,7 +57,9 @@ server {
   # Edge deny for the CASINO internal service endpoints (ADR-007, ADR-008 s5, ai-task-board#439).
   # Exact and prefix on the normalized path; takes precedence over the /v1/ proxy below. This deny
   # covers the frontend path only: the backend's public *.onrender.com URL is still reachable
-  # directly and relies on the backend's own service-JWT authentication (ADR-008 s2).
+  # directly (ADR-008 s2). In UAT internal services are initially disabled/deny-all
+  # (casino.security.internal-services.enabled=false); enabling them is a separate
+  # owner-risk-accepted change with backend service-JWT controls, not a claim made here.
   location = /v1/internal {
     include /etc/nginx/snippets/security-headers.conf;
     return 404;
@@ -96,6 +105,16 @@ server {
     proxy_set_header X-Forwarded-Port "";
     proxy_set_header X-Forwarded-Prefix "";
     proxy_set_header X-Forwarded-Ssl "";
+    proxy_set_header X-Forwarded-Server "";
+    proxy_set_header X-Forwarded-By "";
+    proxy_set_header X-Forwarded-User "";
+    proxy_set_header By "";
+    proxy_set_header X-Original-URL "";
+    proxy_set_header X-Original-URI "";
+    proxy_set_header X-Original-Host "";
+    proxy_set_header X-Original-Proto "";
+    proxy_set_header X-Original-For "";
+    proxy_set_header X-Original-Remote-Addr "";
     proxy_connect_timeout 5s;
     proxy_read_timeout 120s;
     proxy_next_upstream_tries 2;

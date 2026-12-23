@@ -94,7 +94,8 @@ test_static() {
   check "log_format logs the query-free path variable" bash -c "grep -E '^[[:space:]]*log_format' '$FE/nginx/nginx.conf' | grep -qF '\$request_method \$casino_log_path'"
   check "casino_log_path map cuts the query string off \$request_uri" has 'map \$request_uri \$casino_log_path \{ "~\^\(\?<casino_req_path>\[\^\?\]\*\)" \$casino_req_path; \}' "$FE/nginx/nginx.conf"
   local fh
-  for fh in X-Forwarded-Port X-Forwarded-Prefix X-Forwarded-Ssl X-Forwarded-Host X-Forwarded-Proto Forwarded; do check "/v1/ clears $fh" has "proxy_set_header $fh \"\";" "$TPL"; done
+  for fh in X-Forwarded-Port X-Forwarded-Prefix X-Forwarded-Ssl X-Forwarded-Host X-Forwarded-Proto X-Forwarded-Server X-Forwarded-By X-Forwarded-User Forwarded By X-Original-URL X-Original-URI X-Original-Host X-Original-Proto X-Original-For X-Original-Remote-Addr; do check "/v1/ clears $fh" has "proxy_set_header $fh \"\";" "$TPL"; done
+  refute "/v1/ keeps cookies and Set-Cookie for auth refresh" has 'proxy_hide_header +Set-Cookie' "$TPL"
   check "guard pins the template dir and suffix" bash -c "grep -q 'NGINX_ENVSUBST_TEMPLATE_DIR' '$GUARD' && grep -q 'NGINX_ENVSUBST_TEMPLATE_SUFFIX' '$GUARD'"
   check "guard removes a stale rendered casino.conf" has 'rm -f "\$CONF_DIR/casino.conf"' "$GUARD"
   check "Dockerfile: marker count is whitespace-trimmed" has "dist/index.html \| wc -l \| tr -d ' '" "$FE/Dockerfile"
@@ -166,17 +167,26 @@ test_static() {
       && ok "location $floc includes football-proxy and security-headers" || bad "location $floc is missing an include"
   done
   local fd
-  for fd in 'if \(\$casino_origin_ok = 0\) \{ return 403; \}' 'client_max_body_size 16k;' 'set \$football_upstream https://\$football_backend_host;' 'proxy_pass \$football_upstream;' 'proxy_set_header Host \$football_backend_host;' 'proxy_set_header Cookie "";' 'proxy_ssl_verify on;' 'proxy_ssl_verify_depth 3;' 'proxy_ssl_name \$football_backend_host;' 'proxy_ssl_server_name on;' 'proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;' 'proxy_ssl_protocols TLSv1.2 TLSv1.3;' 'proxy_read_timeout 120s;' 'proxy_next_upstream_timeout 130s;' 'proxy_set_header X-Forwarded-For "";' 'proxy_set_header X-Real-IP "";' 'proxy_set_header Forwarded "";' 'proxy_set_header X-Forwarded-Host "";' 'proxy_set_header X-Forwarded-Proto "";' 'proxy_set_header X-Forwarded-Port "";' 'proxy_set_header X-Forwarded-Prefix "";' 'proxy_set_header X-Forwarded-Ssl "";' 'proxy_hide_header Content-Security-Policy;' 'proxy_hide_header Strict-Transport-Security;' 'proxy_hide_header X-Content-Type-Options;' 'proxy_hide_header Referrer-Policy;' 'proxy_hide_header Cross-Origin-Opener-Policy;' 'proxy_hide_header Permissions-Policy;' 'proxy_hide_header X-Robots-Tag;'; do
+  for fd in 'if \(\$casino_origin_ok = 0\) \{ return 403; \}' 'if \(\$football_backend_host = ""\) \{ return 502; \}' 'client_max_body_size 16k;' 'set \$football_upstream https://\$football_backend_host;' 'proxy_pass \$football_upstream;' 'proxy_set_header Host \$football_backend_host;' 'proxy_set_header Cookie "";' 'proxy_ssl_verify on;' 'proxy_ssl_verify_depth 3;' 'proxy_ssl_name \$football_backend_host;' 'proxy_ssl_server_name on;' 'proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;' 'proxy_ssl_protocols TLSv1.2 TLSv1.3;' 'proxy_read_timeout 120s;' 'proxy_next_upstream_timeout 130s;' 'proxy_set_header X-Forwarded-For "";' 'proxy_set_header X-Real-IP "";' 'proxy_set_header Forwarded "";' 'proxy_set_header X-Forwarded-Host "";' 'proxy_set_header X-Forwarded-Proto "";' 'proxy_set_header X-Forwarded-Port "";' 'proxy_set_header X-Forwarded-Prefix "";' 'proxy_set_header X-Forwarded-Ssl "";' 'proxy_set_header X-Forwarded-Server "";' 'proxy_set_header X-Forwarded-By "";' 'proxy_set_header X-Forwarded-User "";' 'proxy_set_header By "";' 'proxy_set_header X-Original-URL "";' 'proxy_set_header X-Original-URI "";' 'proxy_set_header X-Original-Host "";' 'proxy_set_header X-Original-Proto "";' 'proxy_set_header X-Original-For "";' 'proxy_set_header X-Original-Remote-Addr "";' 'proxy_hide_header Content-Security-Policy;' 'proxy_hide_header Strict-Transport-Security;' 'proxy_hide_header X-Content-Type-Options;' 'proxy_hide_header Referrer-Policy;' 'proxy_hide_header Cross-Origin-Opener-Policy;' 'proxy_hide_header Permissions-Policy;' 'proxy_hide_header X-Robots-Tag;' 'proxy_hide_header Set-Cookie;'; do
     check "football proxy has: $fd" has "$fd" "$FPROXY"
   done
   refute "football proxy never hides backend Cache-Control" has 'proxy_hide_header +Cache-Control' "$FPROXY"
+  refute "football proxy keeps Authorization forwardable" has 'proxy_set_header Authorization' "$FPROXY"
+  refute "football proxy keeps Idempotency-Key forwardable" has 'proxy_set_header Idempotency-Key' "$FPROXY"
   refute "football proxy_pass has no URI part" has 'proxy_pass [^;]*\$[a-z_]+/' "$FPROXY"
   refute "football proxy has no proxy_cache" has 'proxy_cache ' "$FPROXY"
   refute "football proxy adds no CORS header" has 'add_header[[:space:]]+Access-Control' "$FPROXY"
   refute "template/snippet add no CORS header" bash -c "grep -E 'add_header[[:space:]]+Access-Control' '$TPL' '$SNIP' '$FPROXY'"
   check "template has exact /v1/internal deny returning 404" bash -c "awk '/^[[:space:]]*location = \\/v1\\/internal \\{/{f=1;next} f&&/^[[:space:]]*}/{exit} f{print}' '$TPL' | grep -q 'return 404;'"
   check "template has ^~ /v1/internal/ deny returning 404" bash -c "awk '/^[[:space:]]*location \\^~ \\/v1\\/internal\\/ \\{/{f=1;next} f&&/^[[:space:]]*}/{exit} f{print}' '$TPL' | grep -q 'return 404;'"
-  check "guard pins the four-variable filter" has "NGINX_ENVSUBST_FILTER.*FOOTBALL_BACKEND_HOST" "$GUARD"
+  check "template rejects path parameters on the normalized URI at server level" has 'if \(\$uri ~\* ";|%\(25\)\*3b"\) \{ return 404; \}' "$TPL"
+  local pl fl
+  pl="$(grep -nF 'if ($uri ~* ";|%(25)*3b") { return 404; }' "$TPL" | head -1 | cut -d: -f1)"
+  fl="$(grep -nE '^[[:space:]]*location ' "$TPL" | head -1 | cut -d: -f1)"
+  [ -n "$pl" ] && [ -n "$fl" ] && [ "$pl" -lt "$fl" ] && ok "path-parameter rejection appears before the first location" || bad "path-parameter rejection is not server-level before locations"
+  check "template comments no longer claim service-JWT protects the direct path" bash -c "! grep -q 'service-JWT authentication' '$TPL'"
+  check "README documents internal services disabled/deny-all initially" has 'internal-services\.enabled=false' "$FE/nginx/README.md"
+  check "README documents non-UAT empty football host fails closed" has 'fail closed with `502`' "$FE/nginx/README.md"
   check "guard validates FOOTBALL_BACKEND_HOST shape" has 'FOOTBALL_BACKEND_HOST is not an allowed onrender\.com host' "$GUARD"
   check "guard requires FOOTBALL_BACKEND_HOST in uat" has 'FOOTBALL_BACKEND_HOST is required when CASINO_ENVIRONMENT is uat' "$GUARD"
   check "verify checks the football backend host line" has 'football_backend_host' "$VERIFY"
@@ -311,6 +321,14 @@ assert_headers() { # label, response
   grep -qE 'nginx/[0-9]' <<<"$sv" && bad "$label: Server leaks version" || ok "$label: no server version"
   grep -q "stub" <<<"$csp" && bad "$label: backend CSP leaked" || ok "$label: CSP is ours"
 }
+assert_forwarding_cleared() { # label, response: all enumerated forwarding headers must be empty on the wire
+  local label="$1" r="$2" seen tags tag missing=""
+  seen="$(hdr_val "$r" X-Stub-Seen)"
+  for tag in 'xff=[]' 'xri=[]' 'fwd=[]' 'xfh=[]' 'xfp=[]' 'xfport=[]' 'xfprefix=[]' 'xfsl=[]' 'xfs=[]' 'xfby=[]' 'xfu=[]' 'by=[]' 'xou=[]' 'xouri=[]' 'xoh=[]' 'xop=[]' 'xof=[]' 'xora=[]'; do
+    grep -qF "$tag" <<<"$seen" || missing="$missing $tag"
+  done
+  if [ -z "$missing" ] && ! grep -q 'forged' <<<"$seen"; then ok "$label: all enumerated forwarding headers empty on the wire"; else bad "$label: forwarding header leak:$missing seen=[$seen]"; fi
+}
 
 test_container() {
   IMG="$1"; WORK="$(mktemp -d "${TMPDIR:-/tmp}/casino-t.XXXXXX")"; NET="casino-t-$$"; trap cleanup EXIT
@@ -387,7 +405,7 @@ server {
   ssl_certificate /certs/s.crt;
   ssl_certificate_key /certs/s.key;
   location / {
-    add_header X-Stub-Seen "xff=[$http_x_forwarded_for] xri=[$http_x_real_ip] host=[$host] origin=[$http_origin] cookie=[$http_cookie] client=[$http_x_casino_client] method=[$request_method]" always;
+    add_header X-Stub-Seen "xff=[$http_x_forwarded_for] xri=[$http_x_real_ip] host=[$host] origin=[$http_origin] cookie=[$http_cookie] client=[$http_x_casino_client] method=[$request_method] auth=[$http_authorization] idem=[$http_idempotency_key] fwd=[$http_forwarded] xfh=[$http_x_forwarded_host] xfp=[$http_x_forwarded_proto] xfport=[$http_x_forwarded_port] xfprefix=[$http_x_forwarded_prefix] xfsl=[$http_x_forwarded_ssl] xfs=[$http_x_forwarded_server] xfby=[$http_x_forwarded_by] xfu=[$http_x_forwarded_user] by=[$http_by] xou=[$http_x_original_url] xouri=[$http_x_original_uri] xoh=[$http_x_original_host] xop=[$http_x_original_proto] xof=[$http_x_original_for] xora=[$http_x_original_remote_addr]" always;
     add_header Cache-Control "no-store" always;
     add_header Server "stub" always;
     add_header Set-Cookie "rt=abc; Path=/; HttpOnly; Secure; SameSite=Strict" always;
@@ -444,16 +462,49 @@ CONF
   grep -qi '^Set-Cookie: rt=abc; Path=/; HttpOnly; Secure; SameSite=Strict' <<<"$r" && ok "proxy: Set-Cookie returns unchanged" || bad "proxy Set-Cookie changed"
   # --- Football same-origin proxy (ai-task-board#439): Sportsbook exact routes, cleared headers/cookie
   local u="http://127.0.0.1:$PORT"
+  local forged=(
+    -H 'X-Forwarded-For: forged'
+    -H 'X-Forwarded-Host: forged'
+    -H 'X-Forwarded-Proto: forged'
+    -H 'X-Forwarded-Port: forged'
+    -H 'X-Forwarded-Prefix: forged'
+    -H 'X-Forwarded-Ssl: forged'
+    -H 'X-Forwarded-Server: forged'
+    -H 'X-Forwarded-By: forged'
+    -H 'X-Forwarded-User: forged'
+    -H 'X-Real-IP: forged'
+    -H 'Forwarded: forged'
+    -H 'By: forged'
+    -H 'X-Original-URL: forged'
+    -H 'X-Original-URI: forged'
+    -H 'X-Original-Host: forged'
+    -H 'X-Original-Proto: forged'
+    -H 'X-Original-For: forged'
+    -H 'X-Original-Remote-Addr: forged'
+  )
   r="$(req "$u/v1/matches" -H 'X-Forwarded-For: 6.6.6.6' -H 'X-Real-IP: 7.7.7.7' -H "Origin: $me" -H 'Cookie: __Secure-casino_rt=secret')"
   head -1 <<<"$r" | grep -q ' 200 ' && ok "football proxy: GET /v1/matches 200 from the Sportsbook stub over verified TLS" || bad "football /v1/matches: $(head -1 <<<"$r")"
   assert_headers "football GET /v1/matches" "$r"
   grep -q "xff=\[\] xri=\[\] host=\[$fhost\] origin=\[$me\] cookie=\[\]" <<<"$r" && ok "football /v1/matches: Host is the Sportsbook host, Cookie and forwarding headers cleared, Origin forwarded" || bad "football /v1/matches forwarding: $(hdr_val "$r" X-Stub-Seen)"
+  grep -qi '^Set-Cookie:' <<<"$r" && bad "football /v1/matches: upstream Set-Cookie reached the client" || ok "football /v1/matches: upstream Set-Cookie hidden"
   hdr_val "$r" Cache-Control | grep -q '^no-store$' && ok "football: backend Cache-Control passes through" || bad "football cache-control stripped"
   grep -qi 'stub-hdr' <<<"$(grep -vi '^X-Stub-Seen:' <<<"$r")" && bad "a backend security header reached the client on football" || ok "football: none of the seven backend security headers reaches the client"
   r="$(req -X POST -d '{}' -H "Origin: $me" -H 'Cookie: rt=abc123' -H 'X-Casino-Client: web' "$u/v1/bets")"
   head -1 <<<"$r" | grep -q ' 200 ' && ok "football proxy: POST /v1/bets 200 from the Sportsbook stub" || bad "football POST /v1/bets: $(head -1 <<<"$r")"
   assert_headers "football POST /v1/bets" "$r"
   grep -q "xff=\[\] xri=\[\] host=\[$fhost\] origin=\[$me\] cookie=\[\] client=\[web\] method=\[POST\]" <<<"$r" && ok "football /v1/bets: POST reaches Sportsbook with Host=football, Cookie cleared, Origin/X-Casino-Client kept, method kept" || bad "football POST /v1/bets forwarding: $(hdr_val "$r" X-Stub-Seen)"
+  grep -qi '^Set-Cookie:' <<<"$r" && bad "football /v1/bets: upstream Set-Cookie reached the client" || ok "football /v1/bets: upstream Set-Cookie hidden"
+  # Security #446: Authorization/Idempotency-Key reach the Sportsbook; all enumerated forwarding headers are empty on the wire
+  r="$(req -X POST -d '{}' -H "Origin: $me" -H 'Authorization: Bearer sportsbook-token' -H 'Idempotency-Key: sb-idem-1' "${forged[@]}" "$u/v1/bets")"
+  expect "football POST /v1/bets with forged forwarding headers reaches Sportsbook" "$r" 200 yes
+  assert_forwarding_cleared "football /v1/bets" "$r"
+  local seen; seen="$(hdr_val "$r" X-Stub-Seen)"
+  grep -qF 'auth=[Bearer sportsbook-token]' <<<"$seen" && grep -qF 'idem=[sb-idem-1]' <<<"$seen" && grep -qF "host=[$fhost]" <<<"$seen" && ok "football /v1/bets: Authorization and Idempotency-Key reach Sportsbook only" || bad "football auth/idempotency forwarding: $seen"
+  r="$(req "$u/v1/ping" -H "Origin: $me" -H 'Authorization: Bearer casino-token' "${forged[@]}")"
+  expect "casino /v1/ping with forged forwarding headers reaches the casino backend" "$r" 200 yes
+  assert_forwarding_cleared "casino /v1/ping" "$r"
+  seen="$(hdr_val "$r" X-Stub-Seen)"
+  grep -qF "host=[$host]" <<<"$seen" && ! grep -qF "$fhost" <<<"$seen" && ok "casino /v1/ping stays on BACKEND_HOST (not Sportsbook)" || bad "casino /v1/ping host: $seen"
   for p in '/v1/bets?page=0&pageSize=20' '/v1/bets/bet-123' '/v1/bets/'; do
     r="$(req "$u$p" -H "Origin: $me" -H 'Cookie: rt=abc123')"
     expect "football proxy: GET $p reaches Sportsbook" "$r" 200 yes
@@ -483,6 +534,34 @@ CONF
     expect "edge denies normalized internal path $p with 404" "$r" 404 no; assert_headers "internal normalized 404" "$r"
   done
   expect "internal deny ignores a foreign Origin (still 404, not proxied)" "$(req -X POST -d '{}' -H 'Origin: https://evil.example' "$u/v1/internal/wallets/player-1/wagers")" 404 no
+  # --- Path parameters and encoded/traversal variants must be denied at the edge before any upstream (#446)
+  for p in \
+    '/v1/internal;foo/wallets/player-1/wagers' \
+    '/v1/internal%3Bfoo/wallets/player-1/wagers' \
+    '/v1/internal%3bfoo/wallets/player-1/wagers' \
+    '/v1/internal%253Bfoo/wallets/player-1/wagers' \
+    '/v1/internal%2Fwallets/player-1/wagers' \
+    '/v1/internal%2fwallets/player-1/wagers' \
+    '/v1/%2e%2e/v1/internal' \
+    '/v1/%2E%2E/v1/internal' \
+    '/v1/internal/..;/wallets/player-1/wagers' \
+    '/v1/bets/..;/matches/active' \
+    '/v1/bets/..;/..;/matches/active' \
+    '/v1/bets/..%3B/matches/active' \
+    '/v1/bets/..;/matches' \
+    '/v1/bets;foo' \
+    '/v1/matches;foo' \
+    '/v1/matches/..;/active' \
+    '/v1/ping;foo'; do
+    r="$(req --path-as-is -X POST -d '{}' -H "Origin: $me" "$u$p")"
+    expect "edge denies path-parameter/traversal variant $p with 404" "$r" 404 no
+    assert_headers "path-parameter deny $p" "$r"
+  done
+  expect "path-parameter deny applies with a foreign Origin too (404, no upstream)" "$(req --path-as-is -X POST -d '{}' -H 'Origin: https://evil.example' "$u/v1/bets/..;/matches/active")" 404 no
+  r="$(req "$u/v1/matches?filter=a;b" -H "Origin: $me")"
+  expect "semicolon in the query string is not rejected (legitimate route)" "$r" 200 yes
+  seen="$(hdr_val "$r" X-Stub-Seen)"
+  grep -qF "host=[$fhost]" <<<"$seen" && ok "query-string semicolon still reaches Sportsbook /v1/matches" || bad "query-string semicolon routing: $seen"
   # --- Origin edge rule (built for ALL methods; the owner decision on safe methods is pending)
   local m o
   expect "no Origin GET /v1/x" "$(req "$u/v1/x")" 200 yes
@@ -536,6 +615,14 @@ CONF
     grep -qF '<meta name="casino-environment" content="" />' <<<"$r" && ! grep -qF '<meta name="casino-environment" content="uat"' <<<"$r" && ok "marker off: $p keeps the empty marker" || bad "marker off: $p (status $(status_of "$r"), empty marker present: $(grep -cF '<meta name="casino-environment" content="" />' <<<"$r"), uat present: $(grep -c 'content="uat"' <<<"$r"), meta lines: $(grep -o '<meta name="casino-environment"[^>]*>' <<<"$r" | head -2 | tr '\n' '|'))"
   done
   check "marker off: runtime copy identical to the built one" docker exec casino-off-$$ cmp /opt/casino/index.html /tmp/casino-web/index.html
+  # --- non-UAT with the image-default empty FOOTBALL_BACKEND_HOST: football routes fail closed, /v1/ still works
+  r="$(req -X POST -d '{}' -H "Origin: $me" "http://127.0.0.1:$PORT/v1/matches")"
+  expect "non-UAT empty FOOTBALL_BACKEND_HOST: GET /v1/matches fails closed with no upstream" "$r" 502 no
+  assert_headers "non-UAT empty-host /v1/matches 502" "$r"
+  r="$(req -X POST -d '{}' -H "Origin: $me" "http://127.0.0.1:$PORT/v1/bets")"
+  expect "non-UAT empty FOOTBALL_BACKEND_HOST: POST /v1/bets fails closed with no upstream" "$r" 502 no
+  r="$(req "http://127.0.0.1:$PORT/v1/ping" -H "Origin: $me")"
+  expect "non-UAT empty FOOTBALL_BACKEND_HOST: /v1/ still reaches BACKEND_HOST" "$r" 200 yes
   # --- verify on: the system CA bundle does not trust the test CA, so the TLS handshake fails and the
   # error_page serves the 502 (there is no unresolvable host here: the stub resolves and answers).
   fe_start casino-502-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me || { bad "start system-CA container"; return; }
