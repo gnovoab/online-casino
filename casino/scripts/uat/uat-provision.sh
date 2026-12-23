@@ -283,6 +283,21 @@ deploy_digest() {
   }
   printf -v "${pfx}_DEP" '%s' "$o"
 }
+# deploy_state <backend|frontend>: DRY RUN ONLY, read only. Reads the newest deploy of an EXISTING service with the already allowlisted GET /services/<resolved id>/deploys?limit=1
+# (reply shape per the Render OpenAPI: a list of {deploy: {id, status, trigger, image: {ref, sha}}}) and notes its id, status, trigger and whether the image carries the dispatched digest.
+# It shows the NEWEST deploy only: a failed newest deploy leaves the previous one serving, so "failed" here is not "down". Never stops the run on an unreadable reply and never prints one.
+deploy_state() {
+  local id dig name code dep st tr img
+  if [ "$1" = backend ]; then id="$B_ID"; dig="$BACKEND_DIGEST"; name="$BACKEND_NAME"; else id="$F_ID"; dig="$FRONTEND_DIGEST"; name="$FRONTEND_NAME"; fi
+  [ -n "$id" ] || return 0
+  code="$(api render GET "/services/$id/deploys?limit=1" "$W/ds.json")"
+  [[ "$code" =~ ^2[0-9][0-9]$ ]] || { note "Render $name: newest deploy not readable (HTTP $code); read the Render dashboard"; return 0; }
+  ds() { jq -r "[.[0]? | (.deploy? // .) | $1 | strings] | (.[0] // \"\")" "$W/ds.json" 2> /dev/null || true; }
+  dep="$(ds .id?)"; st="$(ds .status?)"; tr="$(ds .trigger?)"; img="$(ds .image.ref?) $(ds .image.sha?)"
+  if [ -z "$dep" ]; then note "Render $name: no deploy listed (or the reply is unreadable): state unknown, read the Render dashboard"; return 0; fi
+  [[ "$dep" =~ ^dep-[a-z0-9]+$ && "$st" =~ ^[a-z_]+$ && "${tr:-none}" =~ ^[a-z_]+$ ]] || { note "Render $name: newest deploy reply has an unexpected shape; read the Render dashboard"; return 0; }
+  note "Render $name: newest deploy $dep is $st (trigger ${tr:-not returned}); image $([ "$img" = " " ] && echo "reference not returned (Proxy)" || { [[ "$img" == *"$dig"* ]] && echo "carries the dispatched digest" || echo "does NOT carry the dispatched digest"; })"
+}
 # provision: env DRY_RUN FORCE_ROTATE (booleans) BACKEND_DIGEST FRONTEND_DIGEST REGISTRY_OWNER RENDER_API_KEY NEON_API_KEY RUNNER_TEMP.
 provision() {
   local keyre='^[A-Za-z0-9_.-]{20,200}$' s15 deploy_stage fstage n0="" b0="" f0=""
@@ -309,6 +324,7 @@ provision() {
   elif [ "$FORCE_ROTATE" = true ]; then note "Render $BACKEND_NAME: present, would re-read DB credentials, regenerate the JWT key pair and pepper (single-key writes, private key then public key) and redeploy $BACKEND_DIGEST"
   else note "Render $BACKEND_NAME: present, left untouched (secrets are never written again without force_rotate)"; fi
   if [ -z "$F_ID" ]; then note "Render $FRONTEND_NAME (free, $RENDER_REGION): absent, would create from $(image_name frontend)@$FRONTEND_DIGEST"; else note "Render $FRONTEND_NAME: present, left untouched"; fi
+  [ "$DRY_RUN" != true ] || { deploy_state backend; deploy_state frontend; }
   if [ "$DRY_RUN" = true ]; then note "dry run: GET calls only, nothing created, no secret generated"
   else
     n0="$NEON_ID"; b0="$B_ID"; f0="$F_ID"

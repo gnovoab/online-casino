@@ -106,6 +106,21 @@ pass "dry run: GET only (organisations, projects, owners, two service lookups), 
 reset; present; run || { cat "$tmp/o" >&2; fail "dry run (present) failed"; }; only_get || fail "dry run wrote"; noleak "dry run present"
 grep -qF -- "- Neon project casino-uat: present, kept" "$tmp/o" && grep -qF -- "casino-uat-backend: present, left untouched" "$tmp/o" || fail "present plan"
 pass "dry run on an existing setup: exact-name match only (casino-uat-old ignored), everything left untouched"
+# dry run status read of EXISTING services: the newest deploy only, GET only, nothing written, odd replies never echoed
+BL="/services/srv-bk1/deploys?limit=1"; FL="/services/srv-fk1/deploys?limit=1"
+reset; present; fx GET "$BL" 200 "[{\"deploy\":{\"id\":\"dep-b9\",\"status\":\"live\",\"trigger\":\"api\",\"image\":{\"ref\":\"ghcr.io/gnovoab/casino-backend@$BD\",\"sha\":\"$BD\"}},\"cursor\":\"c\"}]"
+fx GET "$FL" 200 "[{\"deploy\":{\"id\":\"dep-f9\",\"status\":\"build_failed\",\"trigger\":\"api\",\"image\":{\"ref\":\"ghcr.io/gnovoab/casino-frontend@sha256:$(printf 'a%.0s' $(seq 64))\"}}}]"
+run || { cat "$tmp/o" >&2; fail "dry run with deploy state failed"; }; only_get || fail "deploy state read must be GET only"; noleak "dry deploy state"
+grep -qF -- "- Render casino-uat-backend: newest deploy dep-b9 is live (trigger api); image carries the dispatched digest" "$tmp/o" && grep -qF -- "- Render casino-uat-frontend: newest deploy dep-f9 is build_failed (trigger api); image does NOT carry the dispatched digest" "$tmp/o" || { cat "$tmp/o"; fail "deploy state lines"; }
+grep -qxF "GET $BL" "$S/reqs" && grep -qxF "GET $FL" "$S/reqs" && ! grep -qE '^GET /services/srv-[a-z0-9]+/deploys/dep-' "$S/reqs" || fail "only the two list calls, no deploy-by-id read"
+reset; present; run || fail "empty list dry run failed"; grep -qF -- "- Render casino-uat-backend: no deploy listed (or the reply is unreadable): state unknown" "$tmp/o" || fail "empty list is unknown, not live"
+reset; present; fx GET "$BL" 200 'not json'; run || fail "unreadable list must not stop a dry run"; grep -qF -- "no deploy listed (or the reply is unreadable)" "$tmp/o" && ! grep -q BODYSENTINEL "$tmp/o" || fail "unreadable list"
+reset; present; fx GET "$BL" 404 '{"message":"BODYSENTINEL"}'; run || fail "404 must not stop a dry run"; grep -qF -- "- Render casino-uat-backend: newest deploy not readable (HTTP 404)" "$tmp/o" && ! grep -q BODYSENTINEL "$tmp/o" || fail "404 text"
+reset; present; fx GET "$BL" 200 '[{"deploy":{"id":"dep-b9","status":"::stop-commands::x"}}]'; run || fail "odd status must not stop a dry run"; ! grep -qF -- 'stop-commands' "$tmp/o" && grep -qF -- "unexpected shape; read the Render dashboard" "$tmp/o" || fail "odd status echoed"
+reset; present; fx GET "$BL" 200 '[{"deploy":{"id":"dep-b9","status":"live"}}]'; run || fail "no image field failed"; grep -qF -- "dep-b9 is live (trigger not returned); image reference not returned (Proxy)" "$tmp/o" || fail "image not returned text"
+reset; run || fail "absent dry run failed"; ! grep -q "deploys" "$S/reqs" || fail "absent services: no deploy read"
+reset; present; DRY=false run || fail "real run on present setup failed"; ! grep -q "newest deploy" "$tmp/o" || fail "the status read is dry run only"
+pass "dry run deploy state: newest deploy of an existing service read by the two already allowlisted list calls; live, failed, unknown and digest match reported; unreadable replies never stop or leak; real runs unchanged"
 
 # ---- real run, all absent ----
 keyof() { printf '%s' "$1" | tr -c 'A-Za-z0-9' _; }
