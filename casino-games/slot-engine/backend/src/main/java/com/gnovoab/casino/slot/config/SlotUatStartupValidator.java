@@ -104,7 +104,7 @@ public class SlotUatStartupValidator
 
   private static void checkWalletSwitch(Environment env, List<String> violations) {
     String wallet = get(env, "slot.wallet.enabled");
-    if (!("true".equals(wallet) || "false".equals(wallet))) {
+    if (wallet == null || !("true".equals(wallet) || "false".equals(wallet))) {
       violations.add("slot.wallet.enabled must be true or false");
     } else if (!wallet.equals(get(env, "slot.sweeper.enabled"))) {
       violations.add("slot.sweeper.enabled must equal slot.wallet.enabled");
