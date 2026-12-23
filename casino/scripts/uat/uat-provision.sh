@@ -214,7 +214,8 @@ url_check() {
 # poll_budget: sets POLLS from WAIT_POLLS (at most 3 digits). poll_status <srv id> <deploy id>: sets ST to the validated status of one deploy (GET of that deploy only).
 poll_budget() { POLLS="${WAIT_POLLS:-60}"; [[ "$POLLS" =~ ^[0-9]{1,3}$ ]] || die "WAIT_POLLS must be a number of at most 3 digits"; }
 poll_status() {
-  call render GET "/services/$1/deploys/$2" "$W/wd.json" > "$W/wd.log"; ST="$(jq -r '.status // "unknown" | strings' "$W/wd.json")"
+  call render GET "/services/$1/deploys/$2" "$W/wd.json" > "$W/wd.log"
+  ST="$(jq -r '.status // "unknown" | strings' "$W/wd.json" 2> /dev/null)" || die "deploy $2: the status reply could not be read (detail withheld)"
   [[ "$ST" =~ ^[a-z_]+$ ]] || die "deploy $2: the status has an unexpected shape (detail withheld)"
 }
 # newest_deploy <srv id>: the one read-only list call (limit 1, resolved service only). Sets NEWEST to the newest deploy id, "" when the list is empty.
@@ -228,8 +229,9 @@ newest_deploy() {
 # poll budget, and CONTINUE whatever the end state (a first deploy of a backend without secrets is expected to fail); the deploy by digest that follows is the one confirmed.
 settle_first() {
   local i last=""; poll_budget
-  [ -n "$FIRST" ] || { newest_deploy "$1"; FIRST="$NEWEST"; }
-  [ -n "$FIRST" ] || { echo "  no create-time deploy found: nothing to wait for"; return 0; }
+  # a listing right after the create may still be empty: three listings, a nap between (a list reply of the wrong shape stops the run, as in deploy_digest)
+  for i in 1 2 3; do [ -n "$FIRST" ] && break; newest_deploy "$1"; FIRST="$NEWEST"; [ -n "$FIRST" ] || [ "$i" = 3 ] || nap; done
+  [ -n "$FIRST" ] || { echo "  no create-time deploy found after three listings: nothing to wait for"; return 0; }
   for i in $(seq 1 "$POLLS"); do
     poll_status "$1" "$FIRST"; [ "$ST" = "$last" ] || { echo "  first deploy $FIRST: $ST"; last="$ST"; }
     case "$ST" in live | build_failed | update_failed | pre_deploy_failed | canceled | deactivated) echo "  first deploy $FIRST ended as $ST: continuing"; return 0 ;; esac
@@ -283,14 +285,14 @@ deploy_digest() {
 }
 # provision: env DRY_RUN FORCE_ROTATE (booleans) BACKEND_DIGEST FRONTEND_DIGEST REGISTRY_OWNER RENDER_API_KEY NEON_API_KEY RUNNER_TEMP.
 provision() {
-  local keyre='^[A-Za-z0-9_.-]{20,200}$' s15 deploy_stage fstage
+  local keyre='^[A-Za-z0-9_.-]{20,200}$' s15 deploy_stage fstage n0="" b0="" f0=""
   s15="backend created but its secrets are NOT complete: a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision (sessions end, identity hashes break)"
-  deploy_stage="backend secrets written, deploy by digest not confirmed: a re-run does not redeploy; redeploy through uat-deploy once the hooks are on uat"
+  deploy_stage="backend secrets written, deploy by digest not confirmed: a re-run does not redeploy the backend (it creates only a missing frontend); redeploy through uat-deploy once the hooks are on uat"
   fstage="frontend step not confirmed: a re-run creates only a missing frontend, writes no secret and redeploys nothing; read both deploy states in the Render dashboard, and redeploy through uat-deploy (hooks on uat) any service that is not live"
   guard; refuse_debug; bool dry_run "${DRY_RUN:-}"; bool force_rotate "${FORCE_ROTATE:-}"; validate_inputs
   [[ "${RENDER_API_KEY:-}" =~ $keyre && "${NEON_API_KEY:-}" =~ $keyre ]] || die "environment secrets RENDER_API_KEY and NEON_API_KEY are missing or malformed (owner creates them on environment uat-provision)"
   printf '::add-mask::%s\n' "$RENDER_API_KEY" "$NEON_API_KEY"
-  [[ "${DEADLINE_SECONDS:-2400}" =~ ^[0-9]{1,5}$ ]] || die "DEADLINE_SECONDS must be a number"; DEADLINE_AT=$((SECONDS + ${DEADLINE_SECONDS:-2400}))
+  [[ "${DEADLINE_SECONDS:-2400}" =~ ^[0-9]{1,5}$ ]] || die "DEADLINE_SECONDS must be a number"; DEADLINE_AT=$((SECONDS + 10#${DEADLINE_SECONDS:-2400}))
   umask 077; W="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/uat-provision.XXXXXX")"; S="$W/secrets"; mkdir "$S"; : > "$W/plan.md"
   trap 'rc=$?; [ "$rc" = 0 ] || [ -z "$STAGE" ] || echo "uat-provision: $STAGE" >&2; rm -rf "$W"; unset RENDER_API_KEY NEON_API_KEY' EXIT
   echo "UAT provision (dry_run=$DRY_RUN, force_rotate=$FORCE_ROTATE) at $(date -u +%FT%TZ)"
@@ -309,6 +311,7 @@ provision() {
   if [ -z "$F_ID" ]; then note "Render $FRONTEND_NAME (free, $RENDER_REGION): absent, would create from $(image_name frontend)@$FRONTEND_DIGEST"; else note "Render $FRONTEND_NAME: present, left untouched"; fi
   if [ "$DRY_RUN" = true ]; then note "dry run: GET calls only, nothing created, no secret generated"
   else
+    n0="$NEON_ID"; b0="$B_ID"; f0="$F_ID"
     if [ -z "$B_ID" ] || [ "$FORCE_ROTATE" = true ]; then neon_ensure; gen_secrets; fi
     B_DEP=""; F_DEP=""
     if [ -z "$B_ID" ]; then
@@ -322,6 +325,10 @@ provision() {
     [ -z "$B_DEP" ] || { STAGE="$deploy_stage"; wait_deploy "$B_ID" "$B_DEP" "$BACKEND_DIGEST"; }
     [ -z "$F_DEP" ] || { STAGE="$fstage"; wait_deploy "$F_ID" "$F_DEP" "$FRONTEND_DIGEST"; }
     STAGE=""
+    { echo "Done in this run (the lines above describe what was found at the start):"
+      echo "- Neon project $NEON_PROJECT: $([ -n "$n0" ] && echo "present, kept" || { [ -n "$NEON_ID" ] && echo created || echo "absent, not created"; })"
+      echo "- Render $BACKEND_NAME: $([ -z "$b0" ] && echo "created, secrets written, deploy $B_DEP by digest confirmed live" || { [ -n "$B_DEP" ] && echo "present, rotated, deploy $B_DEP by digest confirmed live" || echo "present, left untouched"; })"
+      echo "- Render $FRONTEND_NAME: $([ -z "$f0" ] && echo "created, deploy $F_DEP by digest confirmed live" || echo "present, left untouched")"; } >> "$W/plan.md"
     note "result: frontend $F_URL (give it to uat-smoke as base_url), backend $B_URL"
   fi
   cat "$W/plan.md"; { echo "### UAT provision (dry_run=$DRY_RUN)"; cat "$W/plan.md"; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
