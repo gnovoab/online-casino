@@ -9,8 +9,6 @@
 
 Evidence labels follow `docs/metrics.md` in the framework repository and the convention already used by ADR-008: **Verified** (checked in this repository at PR base or recorded on the linked issue/PR), **Proxy** (indirect evidence, vendor documentation, or design not yet built), **Unavailable** (cannot be known until accounts, a hosted deploy or a probe exist). Statements about Render, Neon or Redpanda behaviour are Proxy or Unavailable until the first hosted deployment.
 
----
-
 ## 1. Context and Problem
 
 ### 1.1 Owner decision
@@ -42,8 +40,6 @@ All platform guardrails and governance in ADR-008 are unchanged and apply to eve
 - **Synthetic-account rules:** ADR-008 §7.5 unchanged: `example.invalid` emails, generated fields, no real personal data, `casino-uat` target only, at most about 10 registrations per run, paced, accounts left in place until teardown, no secrets in workflow.
 - **Smoke stays read-only:** existing smoke semantics unchanged; Football checks are added without mutating data.
 - **Teardown:** owner-only, order from ADR-008 §7.3 extended for Football resources in §12 below.
-
----
 
 ## 2. Decision — Topology, Images, Release and Rollback
 
@@ -89,8 +85,6 @@ All platform guardrails and governance in ADR-008 are unchanged and apply to eve
 | Neon `casino-uat` | Cold-start latency up to configured timeouts; pool pressure | Services fail closed; retry after warm-up | Flyway validate at start; no partial writes |
 | Snapshot API (disabled) | Not called | Not called | Any sequence gap is fail-closed and needs operator recovery (§5) |
 
----
-
 ## 3. Database Decision
 
 - **Project:** same Neon project `casino-uat`. No second project.
@@ -103,8 +97,6 @@ All platform guardrails and governance in ADR-008 are unchanged and apply to eve
 - **Least-privilege grants** mirror `virtual-sports/football/db/init/01-roles-and-databases.sql`: revoke database/schema `PUBLIC` privileges; grant `CONNECT` only to the matching pair; Flyway role owns schema objects; runtime role gets `USAGE` on schema plus default `SELECT/INSERT/UPDATE/DELETE` on tables and `USAGE, SELECT` on sequences, with no DDL. The repository init script is for local Compose; the hosted SQL for Neon is executed once by the owner under the provisioning runbook in §9.2, with passwords generated and entered directly into Render service env vars (owner-only), never committed or logged.
 - **Connection contract:** direct non-pooler Neon endpoint; JDBC URLs carry `sslmode=verify-full` and `sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`; no `spring.flyway.url` (Flyway uses `spring.datasource.url` with `FLYWAY_USER`/`FLYWAY_PASSWORD`). The per-service UAT startup guard enforces direct host shape, allowed parameters and absence of unsupported DB keys (§8). `application-uat.yml` for each service sets Hikari cold-start timeouts analogous to the casino UAT profile (long initialisation/connection timeouts, small pool).
 - **Teardown:** deleting Neon project `casino-uat` removes both databases and all four roles in addition to the casino data. No automated role/database delete call is added; teardown remains owner-only.
-
----
 
 ## 4. Kafka Architecture Decision
 
@@ -140,8 +132,6 @@ Kafka is mandatory; no alternative transport is selected or permitted for the Fo
 - The services bind Spring Kafka SASL/TLS settings from environment placeholders (`KAFKA_BOOTSTRAP_SERVERS`; security protocol `SASL_SSL`; mechanism `SCRAM-SHA-256`; JAAS/username+password per service; hostname verification enabled) via new `application-uat.yml` configuration. An `ApplicationContextRunner` binding test proves the placeholders bind to Spring Kafka properties and that the UAT guard rejects an empty credential, a plaintext protocol, or a disabled hostname check (implementation in the Football PR).
 - **Rotation/revocation:** owner revokes and re-creates the affected Redpanda credential and updates the Render env var; no automatic key management.
 
----
-
 ## 5. Snapshot Recovery Decision (Disabled for First Playable UAT)
 
 - For the first playable UAT, snapshot recovery is **off** on both sides:
@@ -155,8 +145,6 @@ Consequences:
 1. **Bootstrap from Kafka earliest.** A fresh Sportsbook DB (or a Sportsbook restart after downtime within retention) bootstraps by consuming `vs.soccer.match-events.v1` from the earliest retained offset (`auto-offset-reset=earliest`, group `virtual-football-sportsbook-v1`), applying snapshot-equivalent `FIXTURE`/`ODDS`/`RESULT` events in `sequenceNumber` order. Topic retention is 7 days; UAT matches are 5 minutes and the feed is synthetic, so all events in the first UAT window are expected to fit within retention. If the consumer starts after the topic has been trimmed before a match's `FIXTURE` (retention-vs-gap), the first observed sequence number for that match is greater than the local `last_applied_sequence + 1`.
 2. **Sequence gap is fail-closed.** Per ADR-FB-05 / architecture §5.5 and §6.1, when the consumer sees `sequenceNumber > last_applied_sequence + 1` it does not apply out of order and does not commit the gap offset; the partition pauses and raises an alert. With snapshot recovery disabled there is **no automatic gap-closing path**. Recovery requires an operator action (documented runbook: diagnose retention/cause; either wait/restart with a fresh synthetic read model or clear the affected synthetic Sportsbook read-model state under owner/DevOps change control, never edit `bets`/`selection_results`/money rows). This limitation is accepted for the first playable UAT with synthetic data and recorded as residual risk in §12.
 3. **Not enabled:** reader Service JWT minting (Engine reader public key, Sportsbook private key/kid, per-request short-TTL JWT, rotation and config) is deferred follow-up work. Static token support is not added.
-
----
 
 ## 6. Routing and UI Integration Decision
 
@@ -175,8 +163,6 @@ Consequences:
 - **No CORS change and no CSP change:** routes are same-origin; `connect-src 'self'` already allows them; no frontend origin is added to casino CORS.
 - **No React change:** the existing Football page already calls relative `/v1/matches` and `/v1/bets` paths (routed at `/football` and `/virtual-sports/football`). Backend, frontend and contract code remain unchanged for routing; only the nginx config/template, startup guard, verify script, Dockerfile filter and their tests change, producing a **new frontend digest**.
 - Because `FOOTBALL_BACKEND_HOST` is an image start-up requirement, the owner sets it on `casino-uat-frontend` **before** triggering the deploy of the new frontend digest (documented in the runbook and checked by the deploy preflight/runbook). The deploy order in §2.3 already places frontend last.
-
----
 
 ## 7. Internal Wallet Integration in UAT (Conditional)
 
@@ -219,8 +205,6 @@ In `casino`'s `application-uat.yml` only:
 - **Threat boundary:** direct calls to `https://casino-uat-backend.onrender.com/v1/internal/**` bypass the frontend edge (no Origin/edge deny there). Protection is: RS256 Service JWT with short TTL, exact single-client allowlist, exact `allowed-game-ids`, caps, 600/min per-service rate limits, 60% HikariCP bulkhead, `Cache-Control: no-store`, CORS not allowing browser origins on internal routes, synthetic data only, and a short UAT window. Residual risk R1 is stated in §12 and requires owner acceptance.
 - **Kill switch:** set `UAT_ENABLED=false` (blocks all guarded ops), and/or owner sets `casino.security.internal-services.enabled=false` and redeploys the backend (instant deny-all on `/v1/internal/**` through existing `SecurityConfig`), and/or owner deletes the Render services during teardown. Revoking the key pair is done by deleting the Render service env vars / generating a replacement pair through the owner runbook.
 - **Testing:** exact-allowlist positive/negative validator and filter tests; integration test proving only `virtual-football` Service JWT on its game id is accepted and all other clients/games/keys are rejected; smoke negative control that the frontend path returns 403 for `/v1/internal/**` and direct internal call without a Service JWT returns 401 (once enabled; while disabled direct call remains 401/403 deny-all).
-
----
 
 ## 8. Football Runtime Configuration Decision
 
@@ -269,8 +253,6 @@ In `casino`'s `application-uat.yml` only:
 - **UAT-specific match durations** are permitted by the owner decision. The 90-minute single-league schedule and single-writer lease requirement (`REQ-FB-005`, ADR-FB-02) remain the production/default behaviour and are covered by Football CI tests (deterministic golden replay and scheduler/lease tests), **not** by hosted UAT. No production default is changed by this ADR.
 - **Dockerfiles:** both Football Dockerfiles pin their JDK/JRE base images by digest (tag informational), run non-root, add OCI `revision`/`source` labels from the build SHA, and are built/pushed by digest through the generalised release path. `check_pins` in the release script must verify them.
 
----
-
 ## 9. Pipeline and Provisioning Decision
 
 ### 9.1 Four-service catalogue (DevOps / CI-CD, #438)
@@ -295,8 +277,6 @@ Because no additional spend and no credential expansion are authorised, the firs
 - The existing `uat-provision` API workflow and its allowlist/keys are **not** extended; the owner's Render/Neon account keys are not added to any new environment; `uat-provision` remains scoped to the original two casino services and its documented key-lifetime rules.
 - The runbook includes a dry-run/checklist step, least-privilege verification of roles/ACLs, and a teardown checklist extension (§12).
 
----
-
 ## 10. Ownership and Coordination
 
 | Area | Files / artefacts | Owner | Coordination |
@@ -312,8 +292,6 @@ Because no additional spend and no credential expansion are authorised, the firs
 - No concurrent edits to shared files across the CASINO, Slots and Football lanes; no competing deployments. The shared `uat-hosted-ops` group serialises all deploy, rollback and provisioning work.
 - The Slots PR #152 already touches `casino/adr-008-hosted-uat-topology.md`; this ADR deliberately avoids that file so the CASINO lane's ownership and Slots' amendment do not collide.
 - Football work items create or modify only `virtual-sports/football/**` and this ADR. They do not edit shared UAT files (`.github/workflows/uat-*.yml`, `casino/scripts/uat/*`, shared runbooks) or CASINO backend/frontend files.
-
----
 
 ## 11. Estimation Challenge and Deferred Scope
 
@@ -339,8 +317,6 @@ The owner asked to challenge the proposed 7–17 engineer-day estimate and find 
 
 Snapshot reader Service JWT minting and snapshot bootstrap/gap recovery; `uat-provision` API extension and allowlist/key expansion; automated seed/reset; backoffice control plane or replay endpoint; live in-play odds (Slice 2); extra React UI work beyond existing Football page; per-product workflows/environments/schedules; weekly journey schedule; mTLS; automated key rotation.
 
----
-
 ## 12. Security Boundaries, Residual Risks and Teardown Additions
 
 | Risk / item | Posture / mitigation | Label | Acceptance / owner |
@@ -355,8 +331,6 @@ Snapshot reader Service JWT minting and snapshot bootstrap/gap recovery; `uat-pr
 | UAT window expiry 2027-01-05 | Existing `UAT_ENABLED`/`UAT_EXPIRES_ON` guard and backstop 2027-01-31 unchanged; Redpanda trial may expire independently; pull-based renewal; no schedule | Verified (guard policy) / Unavailable (trial date) | Owner renews in writing or lets expire; coordinator raises at ≤5 days |
 | **Teardown additions** | In addition to ADR-008 §7.3: delete 2 new Render services; delete Neon project (which removes `football_engine`, `football_sportsbook` and 4 roles); delete Redpanda cluster/account/topics; delete 2 deploy hooks and related env values; owner may delete/hide GHCR `football-engine`/`football-sportsbook` packages and their attestations; Sigstore transparency-log attestations are permanent and cannot be deleted | Proxy (runbook) / Verified (attestation permanence, ADR-008 §7.3) | Owner-only teardown; checklist extended in implementation runbook |
 | Shared UAT component collision with Slots/CASINO | One shared platform change at a time; ADR-008 untouched by this ADR; Slots §12 remains in PR #152 | Verified (PR metadata) | DevOps/CI-CD owns shared files; coordinator sequences |
-
----
 
 ## 13. Evidence Ledger and Alternatives
 
@@ -394,8 +368,6 @@ Snapshot reader Service JWT minting and snapshot bootstrap/gap recovery; `uat-pr
 | Expand `uat-provision` API allowlist/keys for Football | No credential expansion is authorised; owner-manual one-off runbook preserves least privilege and existing key-lifetime rules |
 | Enable internal wallet for `slot-engine` or multiple clients in UAT | Not authorised by owner decision or Slots D1–D4; per-client `enabled` flag with `slot-engine` disabled and strict validator keeps the allowlist to `virtual-football` only |
 
----
-
 ## 14. Open Conditions and Owner-Only Actions
 
 None of the following is decided or claimed complete by this ADR:
@@ -411,8 +383,6 @@ None of the following is decided or claimed complete by this ADR:
 9. **Slots coordination.** PR #152 (§12) remains the Slots lane's amendment; the shared four-service catalogue must be generalised without editing that file; owner merges each in its own lane.
 10. **Deferred scope** in §11.2 is not approved by this ADR and would require separate tasks/decisions.
 11. **Existing open ADR-008 items** (P3 probe outcome, rollback-limit wording, weekly journey schedule) are unaffected and remain for the Code Owner; no schedule is introduced here.
-
----
 
 ## 15. Supersession
 
