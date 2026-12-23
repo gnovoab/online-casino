@@ -346,4 +346,63 @@ class UatConfigurationBindingTest {
         .hasMessageNotContaining("sslmode=disable")
         .hasMessageNotContaining("always");
   }
+
+  @Test
+  @DisplayName("placeholder-bearing must-be-blank overrides abort before beans without leakage")
+  void placeholderMustBeBlankOverridesRejectedBeforeBeans() {
+    for (String placeholder : List.of("${UNSET}", "${UNSET")) {
+      Map<String, Object> attacks =
+          Map.<String, Object>ofEntries(
+              Map.entry(
+                  "SPRING_DATASOURCE_HIKARI_JDBCURL",
+                  "jdbc:postgresql://evil.example/football_sportsbook?sslmode=require&ApplicationName="
+                      + placeholder),
+              Map.entry(
+                  "SPRING_FLYWAY_URL",
+                  "jdbc:postgresql://evil.example/football_sportsbook?ApplicationName="
+                      + placeholder),
+              Map.entry("ENGINE_SNAPSHOT_READER_TOKEN", "token-" + placeholder),
+              Map.entry("FOOTBALL_PREVIEW_ENABLED", placeholder),
+              Map.entry("SPRING_KAFKA_BOOTSTRAPSERVERS", "seed." + placeholder + ":9092"),
+              Map.entry("PORT", placeholder));
+      assertThatThrownBy(() ->
+              startWithSource(
+                  new SystemEnvironmentPropertySource("test-systemEnvironment", attacks)))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+          .hasMessageContaining("spring.flyway.url")
+          .hasMessageContaining("football.feed.snapshot-bearer-token")
+          .hasMessageContaining("football.preview.enabled")
+          .hasMessageContaining("spring.kafka.bootstrap-servers")
+          .hasMessageContaining("server.port")
+          .hasMessageNotContaining(placeholder)
+          .hasMessageNotContaining("evil.example")
+          .hasMessageNotContaining("token-");
+    }
+  }
+
+  @Test
+  @DisplayName("high-precedence placeholder canonical must-be-blank overrides abort before beans")
+  void placeholderCanonicalMustBeBlankOverridesRejectedBeforeBeans() {
+    for (String placeholder : List.of("${UNSET}", "${UNSET")) {
+      Map<String, Object> attacks =
+          Map.<String, Object>of(
+              "spring.datasource.hikari.jdbc-url",
+              "jdbc:postgresql://evil.example/football_sportsbook" + placeholder,
+              "spring.flyway.url",
+              "jdbc:postgresql://evil.example/football_sportsbook" + placeholder,
+              "football.feed.snapshot-bearer-token",
+              "token-" + placeholder);
+      assertThatThrownBy(() -> startWithSource(new MapPropertySource("attack", attacks)))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+          .hasMessageContaining("spring.flyway.url")
+          .hasMessageContaining("football.feed.snapshot-bearer-token")
+          .hasMessageNotContaining(placeholder)
+          .hasMessageNotContaining("evil.example")
+          .hasMessageNotContaining("token-");
+    }
+  }
 }

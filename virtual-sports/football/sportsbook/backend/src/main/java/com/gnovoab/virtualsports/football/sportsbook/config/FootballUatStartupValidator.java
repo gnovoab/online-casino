@@ -59,7 +59,7 @@ public class FootballUatStartupValidator
                 .split(",", -1))
         .forEach(key -> ok(v, key, https(get(env, key))));
     String url = get(env, "spring.datasource.url");
-    if (url == null || url.isBlank()) {
+    if (url == null || !present(url)) {
       v.add("spring.datasource.url must be set");
     } else {
       jdbc(url, v);
@@ -81,7 +81,7 @@ public class FootballUatStartupValidator
     List.of(
             "spring.datasource.password,spring.flyway.password,football.wallet.service-jwt.kid"
                 .split(",", -1))
-        .forEach(key -> ok(v, key, !blank(get(env, key))));
+        .forEach(key -> ok(v, key, present(get(env, key))));
     String tokenKey = "football.feed.snapshot-bearer-token";
     ok(v, tokenKey, blank(get(env, tokenKey)));
     String jwtKey = "football.wallet.service-jwt.private-key";
@@ -168,14 +168,12 @@ public class FootballUatStartupValidator
       String mechKey = "spring.kafka.properties.sasl.mechanism";
       ok(v, mechKey, SASL.contains(trimmed(get(env, mechKey))));
       String jaasKey = "spring.kafka.properties.sasl.jaas.config";
-      ok(v, jaasKey, !blank(get(env, jaasKey)));
+      ok(v, jaasKey, present(get(env, jaasKey)));
     }
   }
 
   private static void ok(List<String> v, String key, boolean condition) {
-    if (!condition) {
-      v.add(key + " is invalid in uat");
-    }
+    v.addAll(condition ? List.of() : List.of(key + " is invalid in uat"));
   }
 
   private static boolean kafkaBad(Environment env, String key) {
@@ -272,7 +270,7 @@ public class FootballUatStartupValidator
     int colon = server.lastIndexOf(':');
     String host = colon > 0 ? server.substring(0, colon).toLowerCase(Locale.ROOT) : "";
     String port = colon > 0 ? server.substring(colon + 1) : "";
-    if (host.isEmpty() || port.isEmpty() || !port.matches("[0-9]{1,5}")) {
+    if (host.isEmpty() || host.contains("${") || port.isEmpty() || !port.matches("[0-9]{1,5}")) {
       return false;
     }
     int parsed = Integer.parseInt(port);
@@ -349,7 +347,7 @@ public class FootballUatStartupValidator
   private static @Nullable Boolean flag(Environment env, String key, List<String> v) {
     try {
       String raw = get(env, key);
-      if (raw != null && raw.isBlank()) {
+      if (raw != null && !present(raw)) {
         throw new IllegalArgumentException();
       }
       BindResult<Boolean> bound = Binder.get(env).bind(key, Boolean.class);
@@ -372,11 +370,14 @@ public class FootballUatStartupValidator
 
   private static @Nullable String get(Environment env, String key) {
     try {
-      String value = Binder.get(env).bind(key, String.class).orElse(null);
-      return value == null || value.contains("${") ? null : value;
+      return Binder.get(env).bind(key, String.class).orElse(null);
     } catch (BindException | IllegalArgumentException ex) {
-      return null;
+      return "${invalid}";
     }
+  }
+
+  private static boolean present(@Nullable String v) {
+    return !blank(v) && !String.valueOf(v).contains("${");
   }
 
   private static boolean blank(@Nullable String value) {
