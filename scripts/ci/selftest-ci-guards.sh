@@ -60,6 +60,49 @@ out="$(cd "$tmp" && EVENT_NAME=pull_request PR_BASE_SHA="$base" bash "$CI/detect
 preview_check() { (cd "$repo" && git checkout -q "$1" && EVENT_NAME=pull_request PR_BASE_SHA="$base" bash "$CI/detect-preview-changes.sh"); }
 out="$(preview_check slot)"; [[ "$out" == *"required: false"* ]] || fail "slot-only preview scope: $out"; pass "slot-only change skips preview lifecycle"
 out="$(preview_check small)"; [[ "$out" == *"required: true (preview_or_unknown_paths_changed)"* ]] || fail "unknown path preview scope: $out"; pass "unknown path runs preview lifecycle"
+preview_scope() { (cd "$repo" && git checkout -q "$1" && EVENT_NAME="$2" PR_BASE_SHA="$3" bash "$CI/detect-preview-changes.sh"); }
+expect_scope() { local name="$1" want="$2" out; shift 2; out="$(preview_scope "$@")"; [[ "$out" == *"required: $want"* ]] || fail "$name: $out"; pass "$name"; }
+expect_scope "push runs preview lifecycle" true slot push ""
+expect_scope "missing base runs preview lifecycle" true slot pull_request ""
+expect_scope "unresolvable base runs preview lifecycle" true slot pull_request 0000000000000000000000000000000000000000
+expect_scope "non-ASCII unrelated path skips preview lifecycle" false unicode_slot pull_request "$base"
+branch_commit unicode_preview "casino/frontend/ü.ts:x" >/dev/null
+expect_scope "non-ASCII preview path runs preview lifecycle" true unicode_preview pull_request "$base"
+branch_commit root_docs "casino/notes.md:x" "casino/specs/a.md:x" >/dev/null
+expect_scope "documentation markdown skips preview lifecycle" false root_docs pull_request "$base"
+branch_commit nested_md "casino/frontend/src/content.md:x" >/dev/null
+expect_scope "markdown inside sources runs preview lifecycle" true nested_md pull_request "$base"
+preview_base="$(branch_commit preview_base "casino/scripts/tool.sh:x")"
+git -C "$repo" checkout -qb preview_rename_out "$preview_base"
+git -C "$repo" mv casino/scripts/tool.sh casino-games/tool.sh; git -C "$repo" commit -qm preview_rename_out
+expect_scope "rename out of preview path runs preview lifecycle" true preview_rename_out pull_request "$preview_base"
+# Preview CI helpers: redaction, failure log tails, leak scan, seed version and fail-closed checks.
+. "$CI/preview-ci-lib.sh"
+lib="$tmp/lib"; mkdir -p "$lib/preview/logs" "$lib/preview/state" "$lib/bin"
+token="$(printf 'eyJ%s.eyJ%s.%s' header claims signature)" # assembled: no token literal in the repository
+printf 'PREVIEW_DB_PASSWORD=selftest-secret\n' >"$lib/preview/state/preview.env"
+: >"$lib/secrets"; collect_secrets "$lib/secrets" "$lib/preview/state/preview.env" "$lib/absent.env"
+printf 'compile error selftest-secret %s\n' "$token" >"$lib/preview/logs/build-backend.log"
+out="$(print_log_tails "$lib/secrets" "$lib" 5)"
+[[ "$out" == *"compile error [redacted] [redacted]"* && "$out" != *selftest-secret* && "$out" != *eyJ* ]] || fail "log tails: $out"
+pass "failure log tails are printed redacted"
+expect_fail "leak scan rejects a secret" logs_are_clean "$lib/secrets" "$lib/preview/logs"
+printf '%s\n' "$token" >"$lib/preview/logs/build-backend.log"
+expect_fail "leak scan rejects a token" logs_are_clean "$lib/secrets" "$lib/preview/logs"
+expect_fail "leak scan fails when it cannot read" logs_are_clean "$lib/secrets" "$lib/absent"
+echo clean >"$lib/preview/logs/build-backend.log"
+logs_are_clean "$lib/secrets" "$lib/preview/logs" || fail "clean logs rejected"; pass "leak scan accepts clean logs"
+for bad in unseeded invalid unknown ""; do
+  printf '[preview] dataset version: %s\n' "$bad" >"$lib/out"
+  expect_fail "seed version '$bad' rejected" seeded_version "$lib/out"
+done
+printf '[preview] dataset version: preview-demo-v1\n' >"$lib/out"
+[[ "$(seeded_version "$lib/out")" == preview-demo-v1 ]] || fail "real seed version"; pass "real seed version accepted"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$lib/bin/docker"; chmod +x "$lib/bin/docker"
+PATH="$lib/bin:$PATH" expect_fail "docker error is not read as absent" docker_absent x ps
+printf '#!/usr/bin/env bash\necho x\n' >"$lib/bin/docker"
+PATH="$lib/bin:$PATH" expect_fail "listed docker resource is present" docker_absent x ps
+PATH="$lib/bin:$PATH" docker_absent y ps || fail "absent docker resource"; pass "unlisted docker resource is absent"
 size_cmd() { (cd "$repo" && bash "$CI/check-pr-size.sh" --base "$base" --head "$1" --author "$2" --comments "$3" --approvers gnovoab); }
 git -C "$repo" checkout -q small
 size_cmd "$(git -C "$repo" rev-parse HEAD)" dev "" >/dev/null && pass "under/at-ceiling PR passes size gate"
