@@ -57,10 +57,11 @@ public class FootballUatStartupValidator
     String components = get(env, compKey);
     ok(v, compKey, components == null || "never".equalsIgnoreCase(trimmed(components)));
     for (Map.Entry<String, String> e : map(env, "management.endpoint.health.group", v).entrySet()) {
+      String name = e.getKey().replace("-", "").toLowerCase(Locale.ROOT);
       ok(
           v,
           "management.endpoint.health.group." + e.getKey(),
-          !e.getKey().matches(".*\\.show-(?:details|components)$")
+          !name.matches("(?:.*\\.)?show(?:details|components)")
               || "never".equalsIgnoreCase(trimmed(e.getValue())));
     }
     String errorKey = "football.errors.problem-type-base-uri";
@@ -371,8 +372,9 @@ public class FootballUatStartupValidator
 
   private static @Nullable String get(Environment env, String key) {
     try {
-      return env.getProperty(key);
-    } catch (IllegalArgumentException ex) {
+      String value = Binder.get(env).bind(key, String.class).orElse(null);
+      return value == null || value.contains("${") ? null : value;
+    } catch (BindException | IllegalArgumentException ex) {
       return null;
     }
   }

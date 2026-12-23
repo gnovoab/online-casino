@@ -19,7 +19,9 @@ import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 @DisplayName("Engine UAT profile config-data & Kafka binding (board #441)")
 class UatConfigurationBindingTest {
@@ -64,6 +66,17 @@ class UatConfigurationBindingTest {
         .web(WebApplicationType.NONE)
         .profiles("uat")
         .properties(props)
+        .run();
+  }
+
+  private static ConfigurableApplicationContext startWithSource(PropertySource<?> source) {
+    StandardEnvironment environment = new StandardEnvironment();
+    environment.getPropertySources().addFirst(source);
+    return new SpringApplicationBuilder(UatTestConfig.class)
+        .web(WebApplicationType.NONE)
+        .profiles("uat")
+        .environment(environment)
+        .properties(uatEnvironment())
         .run();
   }
 
@@ -239,5 +252,98 @@ class UatConfigurationBindingTest {
           .hasMessageContaining(attack.getKey().replace('-', '.'))
           .hasMessageNotContaining(attack.getValue());
     }
+  }
+
+  @Test
+  @DisplayName("dash-less env aliases for guarded scalar properties abort before beans")
+  void dashlessEnvironmentScalarAliasesRejectedBeforeBeans() {
+    Map<String, Object> attacks =
+        Map.<String, Object>ofEntries(
+            Map.entry(
+                "SPRING_DATASOURCE_HIKARI_JDBCURL",
+                "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=disable"),
+            Map.entry("SPRING_DATASOURCE_HIKARI_DRIVERCLASSNAME", "org.postgresql.Driver"),
+            Map.entry(
+                "SPRING_DATASOURCE_HIKARI_DATASOURCECLASSNAME",
+                "org.postgresql.ds.PGSimpleDataSource"),
+            Map.entry("SPRING_DATASOURCE_HIKARI_DATASOURCEJNDI", "java:comp/env/jdbc/uat"),
+            Map.entry("SPRING_DATASOURCE_JNDINAME", "java:comp/env/jdbc/uat"),
+            Map.entry("SPRING_DATASOURCE_HIKARI_CONNECTIONINITSQL", "SET lock_timeout = '0ms'"),
+            Map.entry("MANAGEMENT_ENDPOINT_HEALTH_SHOWDETAILS", "always"),
+            Map.entry("MANAGEMENT_ENDPOINT_HEALTH_SHOWCOMPONENTS", "always"),
+            Map.entry("FOOTBALL_ERRORS_PROBLEMTYPEBASEURI", "http://localhost/errors"),
+            Map.entry("ENGINE_SCHEDULER_REPLICAID", "engine-local"));
+    assertThatThrownBy(() ->
+            startWithSource(new SystemEnvironmentPropertySource("test-systemEnvironment", attacks)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+        .hasMessageContaining("spring.datasource.hikari.driver-class-name")
+        .hasMessageContaining("spring.datasource.hikari.data-source-class-name")
+        .hasMessageContaining("spring.datasource.hikari.data-source-j-n-d-i")
+        .hasMessageContaining("spring.datasource.jndi-name")
+        .hasMessageContaining("spring.datasource.hikari.connection-init-sql")
+        .hasMessageContaining("management.endpoint.health.show-details")
+        .hasMessageContaining("management.endpoint.health.show-components")
+        .hasMessageContaining("football.errors.problem-type-base-uri")
+        .hasMessageContaining("engine.scheduler.replica-id")
+        .hasMessageNotContaining("sslmode=disable")
+        .hasMessageNotContaining("always");
+  }
+
+  @Test
+  @DisplayName("dash-less health group aliases for show-details/show-components abort before beans")
+  void dashlessHealthGroupAliasesRejectedBeforeBeans() {
+    for (String key :
+        List.of(
+            "MANAGEMENT_ENDPOINT_HEALTH_GROUP_LIVENESS_SHOWDETAILS",
+            "MANAGEMENT_ENDPOINT_HEALTH_GROUP_LIVENESS_SHOWCOMPONENTS")) {
+      assertThatThrownBy(() ->
+              startWithSource(
+                  new SystemEnvironmentPropertySource(
+                      "test-systemEnvironment", Map.<String, Object>of(key, "always"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("management.endpoint.health.group.liveness")
+          .hasMessageNotContaining("always");
+    }
+  }
+
+  @Test
+  @DisplayName("high-precedence camelCase scalar aliases abort before beans")
+  void camelCaseScalarAliasesRejectedBeforeBeans() {
+    Map<String, Object> attacks =
+        Map.<String, Object>ofEntries(
+            Map.entry(
+                "spring.datasource.hikari.jdbcUrl",
+                "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=disable"),
+            Map.entry("spring.datasource.hikari.driverClassName", "org.postgresql.Driver"),
+            Map.entry(
+                "spring.datasource.hikari.dataSourceClassName",
+                "org.postgresql.ds.PGSimpleDataSource"),
+            Map.entry("spring.datasource.hikari.dataSourceJndi", "java:comp/env/jdbc/uat"),
+            Map.entry("spring.datasource.jndiName", "java:comp/env/jdbc/uat"),
+            Map.entry("spring.datasource.hikari.connectionInitSql", "SET lock_timeout = '0ms'"),
+            Map.entry("management.endpoint.health.showDetails", "always"),
+            Map.entry("management.endpoint.health.showComponents", "always"),
+            Map.entry("football.errors.problemTypeBaseUri", "http://localhost/errors"),
+            Map.entry("engine.scheduler.replicaId", "engine-local"),
+            Map.entry("management.endpoint.health.group.liveness.showDetails", "always"));
+    assertThatThrownBy(() -> startWithSource(new MapPropertySource("attack", attacks)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+        .hasMessageContaining("spring.datasource.hikari.driver-class-name")
+        .hasMessageContaining("spring.datasource.hikari.data-source-class-name")
+        .hasMessageContaining("spring.datasource.hikari.data-source-j-n-d-i")
+        .hasMessageContaining("spring.datasource.jndi-name")
+        .hasMessageContaining("spring.datasource.hikari.connection-init-sql")
+        .hasMessageContaining("management.endpoint.health.show-details")
+        .hasMessageContaining("management.endpoint.health.show-components")
+        .hasMessageContaining("football.errors.problem-type-base-uri")
+        .hasMessageContaining("engine.scheduler.replica-id")
+        .hasMessageContaining("management.endpoint.health.group.liveness")
+        .hasMessageNotContaining("sslmode=disable")
+        .hasMessageNotContaining("always");
   }
 }
