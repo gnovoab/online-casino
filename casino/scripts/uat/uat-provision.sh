@@ -17,7 +17,7 @@ UAT_ISSUER="casino-uat"; UAT_AUDIENCE="casino-uat-api"
 # The only env var keys this tool may set on Render (create body and single-key PUT).
 ENV_KEYS=" PORT SPRING_PROFILES_ACTIVE DB_URL DB_USER DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER CASINO_UAT_JWT_ISSUER CASINO_UAT_JWT_AUDIENCE CASINO_ALLOWED_ORIGIN BACKEND_HOST CASINO_ENVIRONMENT "
 CREATE_PUT_KEYS="DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER"; FORCE_PUT_KEYS="DB_URL DB_USER $CREATE_PUT_KEYS"
-STAGE=""; B_ID=""; F_ID=""; NEON_ID=""; OWNER_ID=""
+STAGE=""; B_ID=""; F_ID=""; NEON_ID=""; OWNER_ID=""; ORG_ID=""; ORG_CAND=""
 nap() { sleep "${NAP_SECONDS:-5}"; }
 # pinned <srv-id>: the id is one of the two services this run resolved (or just created).
 pinned() { [ -n "${1:-}" ] && { [ "$1" = "${B_ID:-}" ] || [ "$1" = "${F_ID:-}" ]; }; }
@@ -34,7 +34,8 @@ allowed() {
       re='^/services/(srv-[a-z0-9]+)/deploys$'; [[ "$p" =~ $re ]] && pinned "${BASH_REMATCH[1]}"; return ;;
     "render PUT") re='^/services/(srv-[a-z0-9]+)/env-vars/([A-Z_]+)$'; [[ "$p" =~ $re ]] && [ "${BASH_REMATCH[1]}" = "${B_ID:-}" ] && [[ "$ENV_KEYS" == *" ${BASH_REMATCH[2]} "* ]]; return ;;
     "neon GET")
-      [ "$p" = "/projects?search=$NEON_PROJECT&limit=100" ] && return 0
+      [ "$p" = /users/me/organizations ] && return 0
+      re='^/projects\?org_id=([a-z0-9-]+)&search=casino-uat&limit=100$'; [[ "$p" =~ $re ]] && { [[ "${ORG_CAND:-}" == *" ${BASH_REMATCH[1]} "* ]]; return; }
       re='^/projects/([a-z0-9-]+)/(endpoints|connection_uri\?database_name=neondb&role_name=neondb_owner&pooled=false)$'
       [[ "$p" =~ $re ]] && [ -n "${NEON_ID:-}" ] && [ "${BASH_REMATCH[1]}" = "$NEON_ID" ]; return ;;
     "neon POST") [ "$p" = /projects ] ;;
@@ -47,6 +48,7 @@ api() { # the -w output is the only status source: it is 000 on a transport fail
   local svc="$1" m="$2" p="$3" out="$4" body="${5:-}" base key code
   allowed "$svc" "$m" "$p" || die "call refused by the allowlist: $svc $m ${p%%\?*}"
   [ "$DRY_RUN" = false ] || [ "$m" = GET ] || die "dry run sends GET only: refused $svc $m"
+  [ "$svc $m $p" != "neon POST /projects" ] || [ -z "$body" ] || jq -e --arg o "${ORG_ID:-}" '$o != "" and .project.org_id == $o' "$body" > /dev/null || die "create refused: org_id is not the pinned Neon organisation"
   [ "$svc $m $p" != "render POST /services" ] || jq -e --arg o "${OWNER_ID:-}" '.ownerId == $o and .image.ownerId == $o' "$body" > /dev/null || die "create refused: ownerId is not the pinned Render owner"
   case "$svc" in render) base="$RENDER_BASE"; key="$RENDER_API_KEY" ;; *) base="$NEON_BASE"; key="$NEON_API_KEY" ;; esac
   if [ -n "$body" ]; then
@@ -61,7 +63,18 @@ api() { # the -w output is the only status source: it is 000 on a transport fail
 # call <svc> <method> <path> <outfile> [bodyfile]: api that must answer 2xx; logs "svc METHOD path-without-query -> status".
 call() {
   local code; code="$(api "$@")"; echo "  $1 $2 ${3%%\?*} -> $code"
-  [[ "$code" =~ ^2[0-9][0-9]$ ]] || die "$1 $2 ${3%%\?*} answered HTTP $code (detail withheld)"
+  [[ "$code" =~ ^2[0-9][0-9]$ ]] || { [ "$2" != GET ] || safe_detail "$1" "$4" "$3"; die "$1 $2 ${3%%\?*} answered HTTP $code (detail withheld)"; }
+}
+# safe_detail <svc> <outfile> <path>: after a FAILED read-only GET only, prints the provider's error "message" field (nothing else of the body) to stderr:
+# control characters removed, capped at 200 characters, and withheld when it contains either account key or any generated secret line/value. Never for
+# connection_uri (it carries the password), never for a non-GET (call checks), never the raw body.
+safe_detail() {
+  local m s f l; [[ "$3" != *connection_uri* ]] || return 0
+  m="$(jq -r '.message? | strings' "$2" 2> /dev/null | head -c 4000 | tr -d '[:cntrl:]')" || return 0; [ -n "$m" ] || return 0
+  for s in "${RENDER_API_KEY:-}" "${NEON_API_KEY:-}"; do [ -z "$s" ] || [[ "$m" != *"$s"* ]] || return 0; done
+  for f in "${S:-/nonexistent}"/*; do [ -f "$f" ] || continue
+    while IFS= read -r l || [ -n "$l" ]; do [ "${#l}" -lt 8 ] || [[ "$m" != *"$l"* ]] || return 0; done < "$f"; done
+  echo "  $1 error message: $(printf '%s' "$m" | cut -c1-200)" >&2
 }
 refuse_debug() {
   [ "${RUNNER_DEBUG:-}" != 1 ] && [ "${ACTIONS_STEP_DEBUG:-}" != true ] && [[ $- != *x* ]] || die "debug logging or xtrace is on: refused (it could expose a secret); turn ACTIONS_STEP_DEBUG and RUNNER_DEBUG off"
@@ -70,9 +83,30 @@ mask_json() { local j; j="$(jq -Rs 'rtrimstr("\n")' "$1")"; j="${j#\"}"; j="${j%
 mask_lines() { local l; while IFS= read -r l || [ -n "$l" ]; do [ -z "$l" ] || printf '::add-mask::%s\n' "$l"; done < "$1"; }
 bool() { [[ "${2:-}" =~ ^(true|false)$ ]] || die "$1 must be true or false"; }
 note() { echo "- $*" >> "$W/plan.md"; }
-# neon_find: sets NEON_ID (empty if absent); exactly one exact-name match or none.
+# neon_org: the Neon account is organisation based (GET /projects needs org_id; Proxy). Sets ORG_ID by API: the one organisation, or when several the
+# one that already holds the project by name; zero, several with none, or several holding it: stop for the owner (no guessing). Then pinned for the run.
+neon_org() {
+  local o hits="" n=0 ids
+  call neon GET /users/me/organizations "$W/no.json"
+  ids="$(jq -r '.organizations[]?.id | strings' "$W/no.json")"
+  for o in $ids; do [[ "$o" =~ ^[a-z0-9-]{4,64}$ ]] || die "Neon organisation id has an unexpected shape"; ORG_CAND="$ORG_CAND $o "; n=$((n + 1)); done
+  [ "$n" -gt 0 ] || die "the Neon key sees no organisation: owner decision needed, nothing was created"
+  if [ "$n" = 1 ]; then ORG_ID="${ids}"
+  else
+    for o in $ids; do
+      call neon GET "/projects?org_id=$o&search=$NEON_PROJECT&limit=100" "$W/np.json"
+      [ "$(jq -r --arg n "$NEON_PROJECT" '[.projects[]? | select(.name == $n)] | length' "$W/np.json")" = 0 ] || hits="$hits $o"
+    done
+    set -- $hits
+    [ "$#" -ge 1 ] || die "the Neon key sees $n organisations and none holds $NEON_PROJECT: owner decision needed (no guess, nothing created)"
+    [ "$#" = 1 ] || die "more than one Neon organisation holds $NEON_PROJECT: owner decision needed"
+    ORG_ID="$1"
+  fi
+  ORG_CAND=" $ORG_ID "
+}
+# neon_find: sets NEON_ID (empty if absent) in the pinned organisation; exactly one exact-name match or none.
 neon_find() {
-  call neon GET "/projects?search=$NEON_PROJECT&limit=100" "$W/np.json"
+  call neon GET "/projects?org_id=$ORG_ID&search=$NEON_PROJECT&limit=100" "$W/np.json"
   NEON_ID="$(jq -r --arg n "$NEON_PROJECT" '[.projects[]? | select(.name == $n) | .id] | if length > 1 then "MANY" else (.[0] // "") end' "$W/np.json")"
   [ "$NEON_ID" != MANY ] || die "more than one Neon project named $NEON_PROJECT"
   [ -z "$NEON_ID" ] || [[ "$NEON_ID" =~ ^[a-z0-9-]{4,64}$ ]] || die "Neon project id has an unexpected shape"
@@ -123,7 +157,7 @@ neon_connection() {
 # neon_ensure: create the project only if absent (real run), then read the direct connection.
 neon_ensure() {
   if [ -z "$NEON_ID" ]; then
-    jq -n --arg n "$NEON_PROJECT" --arg r "$NEON_REGION" --argjson v "$NEON_PG" '{project: {name: $n, region_id: $r, pg_version: $v}}' > "$W/neon-create.json"
+    jq -n --arg n "$NEON_PROJECT" --arg r "$NEON_REGION" --argjson v "$NEON_PG" --arg o "$ORG_ID" '{project: {name: $n, region_id: $r, pg_version: $v, org_id: $o}}' > "$W/neon-create.json"
     call neon POST /projects "$W/np-create.json" "$W/neon-create.json"
     NEON_ID="$(jq -r '.project.id // empty' "$W/np-create.json")"; [[ "$NEON_ID" =~ ^[a-z0-9-]{4,64}$ ]] || die "Neon create returned no usable project id"
     jq -r '.. | .password? // empty' "$W/np-create.json" 2> /dev/null | while IFS= read -r l; do printf '::add-mask::%s\n' "$l"; done
@@ -208,7 +242,7 @@ provision() {
   umask 077; W="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/uat-provision.XXXXXX")"; S="$W/secrets"; mkdir "$S"; : > "$W/plan.md"
   trap 'rc=$?; [ "$rc" = 0 ] || [ -z "$STAGE" ] || echo "uat-provision: $STAGE" >&2; rm -rf "$W"; unset RENDER_API_KEY NEON_API_KEY' EXIT
   echo "UAT provision (dry_run=$DRY_RUN, force_rotate=$FORCE_ROTATE) at $(date -u +%FT%TZ)"
-  neon_find
+  neon_org; neon_find
   call render GET "/owners?limit=20" "$W/ow.json"
   OWNER_ID="$(jq -r '[.[]?.owner.id] | if length == 1 then .[0] else empty end' "$W/ow.json")"; [[ "$OWNER_ID" =~ ^(tea|usr)-[a-z0-9]+$ ]] || die "the Render key must see exactly one workspace owner"
   render_find backend; render_find frontend
