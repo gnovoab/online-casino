@@ -246,7 +246,8 @@ describe("typed API client", () => {
 
     await expect(pending).rejects.toMatchObject({ status: 401 });
     expect(getStoredSession()).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Neither refreshed (the cookie is not rotated for an ended session) nor replayed.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not wipe a session installed after logout when the stale refresh fails", async () => {
@@ -478,5 +479,149 @@ describe("typed API client", () => {
     expect(init.body).toBe(
       JSON.stringify({ identifier: "lucky_player", password: "StrongPass123!" }),
     );
+  });
+
+  const jwt = (sub: string, jti: string) =>
+    `h.${btoa(JSON.stringify({ sub, jti }))
+      .replace(/=+$/, "")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")}.s`;
+  const bearer = (init: RequestInit) => (init.headers as Record<string, string>).Authorization;
+  const expired = () => json({ errorCode: "TOKEN_EXPIRED" }, 401);
+  const spin = () =>
+    apiRequest("POST", "/v1/slots/classic-3reel/spins", { body: {}, idempotencyKey: "spin-a" });
+  const deferred = () => {
+    let resolve: (res: Response) => void = () => undefined;
+    const promise = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  };
+  const callsTo = (fn: ReturnType<typeof vi.fn>, path: string) =>
+    fn.mock.calls.filter(([url]) => url === path) as [string, RequestInit][];
+
+  it("replays a POST once for the same player, with the same key and the new token", async () => {
+    setStoredSession(session(jwt("player-a", "1")));
+    const renewed = jwt("player-a", "2");
+    const fetchMock = vi.fn((path: string, init: RequestInit) => {
+      if (path === "/v1/auth/refresh") return Promise.resolve(tokenResponse(renewed));
+      return Promise.resolve(bearer(init) === `Bearer ${renewed}` ? json({ ok: true }) : expired());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(spin()).resolves.toEqual({ ok: true });
+    const spins = callsTo(fetchMock, "/v1/slots/classic-3reel/spins");
+    expect(spins).toHaveLength(2);
+    expect(spins[1]![1].headers).toMatchObject({ "Idempotency-Key": "spin-a" });
+    expect(getStoredSession()?.accessToken).toBe(renewed);
+  });
+
+  it("never replays a spin when another player logs in here while it is in flight", async () => {
+    const tokenA = jwt("player-a", "1");
+    const tokenB = jwt("player-b", "1");
+    const renewedB = jwt("player-b", "2");
+    setStoredSession(session(tokenA));
+    const spinReply = deferred();
+    const refreshReply = deferred();
+    const fetchMock = vi.fn((path: string, init: RequestInit) => {
+      if (path === "/v1/auth/refresh") return refreshReply.promise;
+      if (path.endsWith("/spins")) return spinReply.promise;
+      return Promise.resolve(
+        bearer(init) === `Bearer ${renewedB}` ? json({ ok: true }) : expired(),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = spin();
+    wipeSession(false);
+    replaceStoredSession(session(tokenB));
+    // Player B's own request starts the shared refresh; A's 401 lands while it runs.
+    const fromB = apiRequest("GET", "/v1/wallets/me");
+    await vi.waitFor(() => expect(callsTo(fetchMock, "/v1/auth/refresh")).toHaveLength(1));
+    spinReply.resolve(expired());
+    refreshReply.resolve(tokenResponse(renewedB));
+
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    await expect(fromB).resolves.toEqual({ ok: true });
+    const spins = callsTo(fetchMock, "/v1/slots/classic-3reel/spins");
+    expect(spins).toHaveLength(1);
+    expect(bearer(spins[0]![1])).toBe(`Bearer ${tokenA}`);
+    expect(getStoredSession()?.accessToken).toBe(renewedB);
+  });
+
+  it("does not replay when the player changes while the refresh itself is in flight", async () => {
+    setStoredSession(session(jwt("player-a", "1")));
+    const refreshReply = deferred();
+    const fetchMock = vi.fn((path: string) =>
+      path === "/v1/auth/refresh" ? refreshReply.promise : Promise.resolve(expired()),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = spin();
+    await vi.waitFor(() => expect(callsTo(fetchMock, "/v1/auth/refresh")).toHaveLength(1));
+    wipeSession(false);
+    replaceStoredSession(session(jwt("player-b", "1")));
+    refreshReply.resolve(tokenResponse(jwt("player-a", "2")));
+
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(getStoredSession()?.accessToken).toBe(jwt("player-b", "1"));
+  });
+
+  it("wipes instead of replaying when a sibling tab has changed the refresh cookie", async () => {
+    stubBroadcastChannel();
+    const sibling = new FakeBroadcastChannel("casino-auth");
+    const received: unknown[] = [];
+    sibling.addEventListener("message", (event) => received.push(event.data));
+    setStoredSession(session(jwt("player-a", "1")));
+    const fetchMock = vi.fn((path: string) =>
+      Promise.resolve(
+        path === "/v1/auth/refresh" ? tokenResponse(jwt("player-b", "1")) : expired(),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const results = await Promise.allSettled([spin(), spin()]);
+
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(callsTo(fetchMock, "/v1/slots/classic-3reel/spins")).toHaveLength(2);
+    expect(callsTo(fetchMock, "/v1/auth/refresh")).toHaveLength(1);
+    expect(getStoredSession()).toBeNull();
+    // The sibling's player stays signed in: no logout is broadcast.
+    expect(received).toEqual([]);
+
+    // Later requests carry no token, so they cannot pick up the other player's session.
+    await expect(spin()).rejects.toMatchObject({ status: 401 });
+    expect(callsTo(fetchMock, "/v1/auth/refresh")).toHaveLength(1);
+    expect(getStoredSession()).toBeNull();
+  });
+
+  it("passes a GET's signal to fetch and rejects with the abort, not NETWORK_ERROR", async () => {
+    const fetchMock = vi.fn(
+      (_path: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+
+    const pending = apiRequest("GET", "/v1/wallets/me", { signal: controller.signal });
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("never attaches a signal to a mutation", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    controller.abort();
+
+    await apiRequest("POST", "/v1/bets", { body: {}, signal: controller.signal });
+
+    expect(fetchMock.mock.calls[0]![1]).not.toHaveProperty("signal");
   });
 });
