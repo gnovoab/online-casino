@@ -2,6 +2,7 @@ import { broadcastAuthEvent } from "../auth/authSessionChannel";
 import {
   getAuthGeneration,
   getStoredSession,
+  getTokenSubject,
   setStoredSession,
   wipeSession,
 } from "../auth/sessionStore";
@@ -37,6 +38,8 @@ export interface RequestOptions {
   idempotencyKey?: string;
   headers?: Record<string, string>;
   auth?: boolean;
+  /** Honoured for GET only: aborting a mutation would hide whether it was applied. */
+  signal?: AbortSignal;
 }
 
 export function createIdempotencyKey(): string {
@@ -49,14 +52,18 @@ async function send(method: string, path: string, options: RequestOptions): Prom
   if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
   const token = options.auth === false ? null : getStoredSession()?.accessToken;
   if (token) headers.Authorization = `Bearer ${token}`;
+  const signal = method === "GET" ? options.signal : undefined;
   try {
     return await fetch(path, {
       method,
       credentials: "include",
       headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      ...(signal ? { signal } : {}),
     });
-  } catch {
+  } catch (error) {
+    // A caller's own abort is not a network failure: surface it unchanged.
+    if (signal?.aborted) throw error;
     throw new ApiError(0, "NETWORK_ERROR");
   }
 }
@@ -111,13 +118,25 @@ export function refreshSession(): Promise<AuthTokenResponse> {
 
 let inFlightRetryRefresh: Promise<boolean> | null = null;
 
-function refreshForRetry(generationAtSend: number): Promise<boolean> {
+/**
+ * Shared by every request that 401s while it is in flight. `true` only says the
+ * refreshed token was adopted: each caller must still check its own generation.
+ */
+function refreshForRetry(): Promise<boolean> {
   if (!inFlightRetryRefresh) {
+    const generationAtRefresh = getAuthGeneration();
     inFlightRetryRefresh = refreshSession()
       .then((res) => {
         // A logout/login during the first flight bumped the generation: drop the
         // refreshed token instead of resurrecting a session the user just ended.
-        if (getAuthGeneration() !== generationAtSend) return false;
+        if (getAuthGeneration() !== generationAtRefresh) return false;
+        // The refresh cookie is shared across tabs: a different subject means
+        // another player signed in, so end this tab's session and replay nothing.
+        const held = getStoredSession()?.accessToken;
+        if (getTokenSubject(res.accessToken) !== getTokenSubject(held)) {
+          wipeSession(false);
+          return false;
+        }
         setStoredSession({
           accessToken: res.accessToken,
           expiresAt: Date.now() + res.expiresInSeconds * 1000,
@@ -130,7 +149,7 @@ function refreshForRetry(generationAtSend: number): Promise<boolean> {
         // (status 0) is not proof of revocation, and a stale generation must never
         // wipe a newer session installed after logout.
         if (
-          getAuthGeneration() === generationAtSend &&
+          getAuthGeneration() === generationAtRefresh &&
           error instanceof ApiError &&
           error.status === 401
         )
@@ -159,33 +178,28 @@ export async function apiRequestDetailed<TResponse>(
   // Captured before the first flight so a logout that lands while this request is
   // in flight (before its 401 arrives) still invalidates the refresh/replay below.
   const generationAtSend = getAuthGeneration();
+  const sameSession = () => getAuthGeneration() === generationAtSend;
+  // A request sent without a token belongs to no player and is never replayed.
+  const sentWithToken = authenticated && Boolean(getStoredSession()?.accessToken);
   let res = await send(method, path, options);
   let parsedError: ApiError | null = null;
-  if (res.status === 401 && authenticated) {
-    const refreshed = await refreshForRetry(generationAtSend);
-    if (refreshed) {
+  if (res.status === 401 && sentWithToken && sameSession()) {
+    // No `await` may separate the second check from the replay in `send`.
+    if ((await refreshForRetry()) && sameSession()) {
       res = await send(method, path, options);
       if (res.status === 401) {
         parsedError = await toApiError(res);
         // INVALID_CREDENTIALS on the replay is an endpoint credential check
         // (e.g. wrong current password), not a dead session: the refresh just
         // succeeded, so keep the session and let the caller surface the error.
-        if (
-          parsedError.errorCode !== "INVALID_CREDENTIALS" &&
-          getAuthGeneration() === generationAtSend
-        )
-          wipeSession(false);
+        if (parsedError.errorCode !== "INVALID_CREDENTIALS" && sameSession()) wipeSession(false);
       }
     }
   }
   if (res.status === 204) return { status: 204, data: undefined as TResponse };
   if (res.ok) return { status: res.status, data: (await res.json()) as TResponse };
   const error = parsedError ?? (await toApiError(res));
-  if (
-    error.status === 403 &&
-    EXCLUDED_CODES.has(error.errorCode) &&
-    getAuthGeneration() === generationAtSend
-  ) {
+  if (error.status === 403 && EXCLUDED_CODES.has(error.errorCode) && sameSession()) {
     wipeSession(true);
     broadcastAuthEvent("self-excluded");
   }
