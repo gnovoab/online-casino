@@ -28,7 +28,12 @@ public class FlywayConfig {
             requireProperty(environment, "spring.datasource.url"),
             requireProperty(environment, "spring.flyway.user"),
             requireProperty(environment, "spring.flyway.password"));
-    return Flyway.configure().dataSource(migrationDataSource).locations(MIGRATION_LOCATION).load();
+    // *:future lets an older image start on a database a newer release already migrated (#278).
+    return Flyway.configure()
+        .dataSource(migrationDataSource)
+        .locations(MIGRATION_LOCATION)
+        .ignoreMigrationPatterns("*:future")
+        .load();
   }
 
   private static String requireProperty(Environment environment, String key) {

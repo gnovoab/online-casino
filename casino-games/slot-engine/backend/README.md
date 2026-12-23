@@ -221,6 +221,15 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
 
 ## Profiles, Endpoints & Configuration
 
+**Hosted UAT (`SPRING_PROFILES_ACTIVE=uat`, `application-uat.yml`).** `SlotUatStartupValidator`
+refuses to start on a missing or unsafe value. Required variables: `DB_URL` (direct Neon host,
+database `slot_engine`, `sslmode=verify-full`,
+`sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`), `DB_USER` and `FLYWAY_DB_USER` (both
+`slot_engine_app`), `DB_PASSWORD` and `FLYWAY_DB_PASSWORD` (same secret), `SLOT_AUTH_ISSUER`,
+`SLOT_AUTH_AUDIENCE`, `SLOT_JWKS_URL`, `SLOT_WALLET_BASE_URL`. `PORT` defaults to `8080`. The wallet
+and sweeper are off unless `SLOT_WALLET_ENABLED=true`, which also needs
+`SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM` and `SLOT_WALLET_SIGNING_PUBLIC_KEY_PEM`.
+
 | Endpoint | Auth | Response contract (`dev` and prod) |
 | --- | --- | --- |
 | `GET /v1/slots/{gameId}/config` | Player RS256 JWT | `200` active config JSON (`Cache-Control: private, max-age=60`); `400 VALIDATION_ERROR`; `404 GAME_NOT_FOUND`; `401 UNAUTHORIZED`; `503 SERVICE_UNAVAILABLE` (JWKS unavailable, fail closed) |
