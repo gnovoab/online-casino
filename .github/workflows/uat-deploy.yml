@@ -14,6 +14,14 @@ on:
         description: "Frontend image digest from the uat-release manifest (sha256:<64 hex>)"
         required: true
         type: string
+      football_engine_digest:
+        description: "Football engine digest (sha256:<64 hex>); optional, give together with football_sportsbook_digest"
+        required: false
+        type: string
+      football_sportsbook_digest:
+        description: "Football sportsbook digest (sha256:<64 hex>); optional, give together with football_engine_digest"
+        required: false
+        type: string
       dry_run:
         description: "true: verify and print the plan, deploy nothing (default). false: deploy (owner approves on environment uat)"
         required: true
@@ -27,6 +35,8 @@ env:
   REGISTRY_OWNER: ${{ github.repository_owner }}
   BACKEND_DIGEST: ${{ inputs.backend_digest }}
   FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+  FOOTBALL_ENGINE_DIGEST: ${{ inputs.football_engine_digest }}
+  FOOTBALL_SPORTSBOOK_DIGEST: ${{ inputs.football_sportsbook_digest }}
   RUN_ID: ${{ github.run_id }}
   RUN_ATTEMPT: ${{ github.run_attempt }}
   WORKFLOW_SHA: ${{ github.sha }}
@@ -83,10 +93,12 @@ jobs:
           guard
           export OUT_DIR="$RUNNER_TEMP/out"
           verify_release
-      - name: Guard again and trigger Render by digest (backend, then frontend); only the two hook secrets
+      - name: Guard again and trigger Render by digest (backend, football engine, football sportsbook, frontend as given); only the hook secrets
         env:
           UAT_RENDER_BACKEND_HOOK: ${{ secrets.UAT_RENDER_BACKEND_HOOK }}
           UAT_RENDER_FRONTEND_HOOK: ${{ secrets.UAT_RENDER_FRONTEND_HOOK }}
+          UAT_RENDER_FOOTBALL_ENGINE_HOOK: ${{ secrets.UAT_RENDER_FOOTBALL_ENGINE_HOOK }}
+          UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK: ${{ secrets.UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK }}
         run: |
           set -euo pipefail
           . casino/scripts/uat/uat-deploy.sh

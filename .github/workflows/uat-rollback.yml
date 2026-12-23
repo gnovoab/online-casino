@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       from_deploy_run_id:
-        description: "Run number of an earlier UAT Deploy whose uat-deploy-record (90 days) names the target. Leave empty when giving both digests."
+        description: "Run number of an earlier UAT Deploy whose uat-deploy-record (90 days) names the target (2 or 4 images). Leave empty when giving explicit digests; for a 4-image deployment from a 2-image record give all four digests explicitly."
         required: false
         type: string
       backend_digest:
@@ -17,6 +17,14 @@ on:
         type: string
       frontend_digest:
         description: "Explicit target frontend digest (sha256:<64 hex>); only with backend_digest, not with from_deploy_run_id"
+        required: false
+        type: string
+      football_engine_digest:
+        description: "Explicit target football engine digest (sha256:<64 hex>); optional, only together with football_sportsbook_digest"
+        required: false
+        type: string
+      football_sportsbook_digest:
+        description: "Explicit target football sportsbook digest (sha256:<64 hex>); optional, only together with football_engine_digest"
         required: false
         type: string
       dry_run:
@@ -32,6 +40,8 @@ env:
   REGISTRY_OWNER: ${{ github.repository_owner }}
   BACKEND_DIGEST: ${{ inputs.backend_digest }}
   FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+  FOOTBALL_ENGINE_DIGEST: ${{ inputs.football_engine_digest }}
+  FOOTBALL_SPORTSBOOK_DIGEST: ${{ inputs.football_sportsbook_digest }}
   FROM_RUN: ${{ inputs.from_deploy_run_id }}
   RUN_ID: ${{ github.run_id }}
   RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -93,10 +103,12 @@ jobs:
           mkdir -p "$OUT_DIR"
           select_target
           verify_release
-      - name: Guard again and trigger Render by digest (frontend, then backend); only the two hook secrets
+      - name: Guard again and trigger Render by digest (frontend, football sportsbook, football engine, backend as given); only the hook secrets
         env:
           UAT_RENDER_BACKEND_HOOK: ${{ secrets.UAT_RENDER_BACKEND_HOOK }}
           UAT_RENDER_FRONTEND_HOOK: ${{ secrets.UAT_RENDER_FRONTEND_HOOK }}
+          UAT_RENDER_FOOTBALL_ENGINE_HOOK: ${{ secrets.UAT_RENDER_FOOTBALL_ENGINE_HOOK }}
+          UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK: ${{ secrets.UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK }}
         run: |
           set -euo pipefail
           . casino/scripts/uat/uat-rollback.sh
@@ -104,6 +116,7 @@ jobs:
           export OUT_DIR="$RUNNER_TEMP/out"
           export NOW="$(date -u +%FT%TZ)"
           trap '[ -s "$OUT_DIR/record.json" ] && { echo "### UAT rollback record"; echo "\`\`\`json"; cat "$OUT_DIR/record.json"; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY"' EXIT
+          select_target
           require_hooks
           rollback
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
