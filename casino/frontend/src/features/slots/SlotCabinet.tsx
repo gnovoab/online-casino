@@ -56,7 +56,7 @@ export function SlotCabinet({
       : "No win this spin.";
     let text = round.totalWin ? `Win! ${summary}` : summary;
     if (game.source === "recovered") text = `Previous spin complete. ${summary}`;
-    if (game.source === "payout") text = `Payout settled. ${total}`;
+    if (game.source === "payout" && round.status === "SETTLED") text = `Payout settled. ${total}`;
     if (settling) text = `${total} Payout settling.`;
     setSpoken({ round, text: balance === null ? text : `${text} Balance ${balance}.` });
   }

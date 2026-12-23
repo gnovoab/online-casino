@@ -403,6 +403,21 @@ describe("slot spin", () => {
     await announced("Payout settled. Total win 5.00 PLAY. Balance 104.00 PLAY.");
   });
 
+  it.each(["FAILED", "RECONCILIATION_REQUIRED"])(
+    "never announces a payout for a pending round that ends %s",
+    async (status) => {
+      const { user } = await spin({
+        [`POST ${ROUNDS}`]: [ok(round("PAYOUT_PENDING"))],
+        [`GET ${BY_ID}`]: [ok(round(status))],
+      });
+      await announced("Total win 5.00 PLAY. Payout settling. Balance 99.00 PLAY.");
+      await user.click(screen.getByRole("button", { name: "Refresh Status" }));
+
+      await waitFor(async () => expect(await spinButton()).toBeEnabled());
+      expect(live("polite").textContent).not.toMatch(/Payout settled/);
+    },
+  );
+
   it("announces a new win as a win", async () => {
     await spin({ [`POST ${ROUNDS}`]: [ok(round("SETTLED"))] });
     await announced(`Win! ${winText} Balance 104.00 PLAY.`);
