@@ -102,7 +102,7 @@ jobs:
           export OUT_DIR="$RUNNER_TEMP/out"; mkdir -p "$OUT_DIR"
           for r in $SERVICES; do check_pins "src/$(svc_field "$r" dockerfile)" 2; done
           docker buildx create --name uat --driver docker-container --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --use
-          for r in $SERVICES; do build "$r" "src/$(svc_field "$r" context)" local; done
+          for r in $SERVICES; do build "$r" "src/$(svc_field "$r" context)" "src/$(svc_field "$r" dockerfile)" local; done
           NOW="$(date -u +%FT%TZ)" manifest > "$RUNNER_TEMP/manifest.json"
           { echo '### UAT release manifest (dry run, nothing pushed)'; echo '```json'; cat "$RUNNER_TEMP/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -147,7 +147,7 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
           assert_tag_free
-          for r in $SERVICES; do build "$r" "src/$(svc_field "$r" context)" push; done
+          for r in $SERVICES; do build "$r" "src/$(svc_field "$r" context)" "src/$(svc_field "$r" dockerfile)" push; done
           for r in $SERVICES; do echo "${r}_digest=$(cat "$OUT_DIR/$r.digest")" >> "$GITHUB_OUTPUT"; done
   # Publish 2/4: read-only; third-party Trivy runs only here. Same bar as CI (no ignore-unfixed).
   scan:

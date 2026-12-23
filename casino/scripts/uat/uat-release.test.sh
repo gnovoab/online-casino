@@ -92,6 +92,7 @@ pass "guard (window and main ref) runs before any write in every job"
 [ "$(count 'tag_image ')" = 1 ] && jhas tag-and-manifest 'tag_image ' || fail "tag_image only in tag-and-manifest (loop over SERVICES)"
 [ "$(count 'for r in \$SERVICES; do build "\$r"')" = 2 ] || fail "dry-run and push must build every catalogue service"
 [ "$(count 'for r in \$SERVICES; do check_pins ')" = 2 ] || fail "dry-run and push must check pins on every catalogue service"
+[ "$(count 'svc_field "\$r" dockerfile')" = 5 ] || fail "workflow must pass the catalogued Dockerfile to check_pins and build for all four services"
 [ "$(count 'for r in \$SERVICES; do tag_image ')" = 1 ] || fail "tag loop"
 [ "$(count 'football_engine')" -ge 8 ] || fail "football engine missing from workflow loops/outputs"
 [ "$(count 'football_sportsbook')" -ge 8 ] || fail "football sportsbook missing from workflow loops/outputs"
@@ -176,6 +177,8 @@ pass "image_name: lowercase owner + exact GHCR names"
 [ "$(FOOTBALL_ENGINE_DIGEST= FOOTBALL_SPORTSBOOK_DIGEST= selected_services)" = "backend frontend" ] && [ "$(FOOTBALL_ENGINE_DIGEST=$FE FOOTBALL_SPORTSBOOK_DIGEST=$FS selected_services)" = "backend football_engine football_sportsbook frontend" ] || fail "selected_services order"
 [ "$(FOOTBALL_ENGINE_DIGEST= FOOTBALL_SPORTSBOOK_DIGEST= reverse_services)" = "frontend backend" ] && [ "$(FOOTBALL_ENGINE_DIGEST=$FE FOOTBALL_SPORTSBOOK_DIGEST=$FS reverse_services)" = "frontend football_sportsbook football_engine backend" ] || fail "reverse_services order"
 pass "service sets: 2-image baseline unchanged; 4-image deploy and reverse rollback order"
+expect_fail "selected_services: lone football engine digest fails closed" "both or neither" env FOOTBALL_ENGINE_DIGEST="$FE" bash -c ". '$LIB'; selected_services"
+expect_fail "selected_services: lone football sportsbook digest fails closed" "both or neither" env FOOTBALL_SPORTSBOOK_DIGEST="$FS" bash -c ". '$LIB'; selected_services"
 expect_fail "check_digest_pair: only football engine rejected" "both or neither" check_digest_pair "$FE" ""
 expect_fail "check_digest_pair: only football sportsbook rejected" "both or neither" check_digest_pair "" "$FS"
 expect_fail "check_digest_pair: malformed rejected" "malformed" check_digest_pair "sha256:abc" "$FS"
@@ -261,25 +264,30 @@ STUB
 chmod +x "$tmp/bin/docker"
 run_build() { STUB_LOG="$tmp/log" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" RUN_ID=42 OUT_DIR="$tmp/out" bash -c ". '$LIB'; build $*"; }
 BD="sha256:$(printf 'b%.0s' $(seq 1 64))"; FD="sha256:$(printf 'c%.0s' $(seq 1 64))"
-: > "$tmp/log"; expect_ok "build backend push" run_build backend ctx push
-grep -q -- "--provenance=mode=min" "$tmp/log" && grep -q -- "push-by-digest=true,name-canonical=true,push=true" "$tmp/log" && grep -q -- "name=ghcr.io/gnovoab/casino-backend," "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" || fail "backend push args: $(cat "$tmp/log")"
+: > "$tmp/log"; expect_ok "build backend push" run_build backend src/casino/backend src/casino/backend/Dockerfile push
+grep -q -- "--file src/casino/backend/Dockerfile" "$tmp/log" && grep -q -- "--provenance=mode=min" "$tmp/log" && grep -q -- "push-by-digest=true,name-canonical=true,push=true" "$tmp/log" && grep -q -- "name=ghcr.io/gnovoab/casino-backend," "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" || fail "backend push args: $(cat "$tmp/log")"
 ! grep -qE -- "--push| -t |:$S" "$tmp/log" || fail "push mode must not tag: $(cat "$tmp/log")"
 grep -q -- "imagetools inspect ghcr.io/gnovoab/casino-backend@$BD" "$tmp/log" || fail "pushed digest not resolved"
 [ "$(cat "$tmp/out/backend.digest")" = "$BD" ] || fail "digest not captured"
-pass "build: digest-only push (no tag), lowercase owner, digest captured from metadata and resolved"
-: > "$tmp/log"; expect_ok "build frontend local" run_build frontend ctx local
-grep -q -- "-o type=image,name=ghcr.io/gnovoab/casino-frontend:$S,push=false" "$tmp/log" && ! grep -qE -- "push=true|--push|--load" "$tmp/log" && grep -q "GIT_SHA=$S" "$tmp/log" && ! grep -q "imagetools" "$tmp/log" || fail "local mode must not push or inspect: $(cat "$tmp/log")"
+pass "build: digest-only push (no tag), catalogued Dockerfile via --file, lowercase owner, digest captured from metadata and resolved"
+: > "$tmp/log"; expect_ok "build frontend local" run_build frontend src/casino/frontend src/casino/frontend/Dockerfile local
+grep -q -- "--file src/casino/frontend/Dockerfile" "$tmp/log" && grep -q -- "-o type=image,name=ghcr.io/gnovoab/casino-frontend:$S,push=false" "$tmp/log" && ! grep -qE -- "push=true|--push|--load" "$tmp/log" && grep -q "GIT_SHA=$S" "$tmp/log" && ! grep -q "imagetools" "$tmp/log" || fail "local mode must not push or inspect: $(cat "$tmp/log")"
 pass "build: local mode never pushes (type=image push=false, as the publish build shape)"
 grep -q -- "--provenance=mode=min" "$tmp/log" || fail "provenance mode must be explicit in local mode"
-# football images: same build shape, target runtime, context passed in; no frontend build args
-: > "$tmp/log"; expect_ok "build football_engine push" run_build football_engine src/virtual-sports/football push
-grep -q -- "name=ghcr.io/gnovoab/football-engine," "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" && ! grep -q "GIT_SHA" "$tmp/log" && grep -q -- "src/virtual-sports/football" "$tmp/log" || fail "football engine push args: $(cat "$tmp/log")"
-: > "$tmp/log"; expect_ok "build football_sportsbook local" run_build football_sportsbook src/virtual-sports/football local
-grep -q -- "-o type=image,name=ghcr.io/gnovoab/football-sportsbook:$S,push=false" "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" && ! grep -qE -- "push=true|--push|imagetools" "$tmp/log" || fail "football sportsbook local args: $(cat "$tmp/log")"
-pass "build: football engine/sportsbook use catalogue image, context, target runtime and digest-only/local shapes"
-expect_fail "build: unknown service dies" "unknown service" env STUB_LOG="$tmp/log" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" RUN_ID=42 OUT_DIR="$tmp/out" bash -c ". '$LIB'; build nope ctx local"
-expect_fail "build: malformed digest" "malformed" env STUB_DIGEST=sha256:short bash -c "$(declare -f run_build); tmp='$tmp' LIB='$LIB' S=$S; run_build backend ctx push"
-expect_fail "build: digest does not resolve" "does not resolve" env STUB_INSPECT_RC=1 bash -c "$(declare -f run_build); tmp='$tmp' LIB='$LIB' S=$S; run_build backend ctx push"
+# football images: same build shape, target runtime, exact catalogued Dockerfile passed with --file; no frontend build args
+: > "$tmp/log"; expect_ok "build football_engine push" run_build football_engine src/virtual-sports/football src/virtual-sports/football/engine/backend/Dockerfile push
+grep -q -- "--file src/virtual-sports/football/engine/backend/Dockerfile" "$tmp/log" && grep -q -- "name=ghcr.io/gnovoab/football-engine," "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" && ! grep -q "GIT_SHA" "$tmp/log" && grep -q -- "src/virtual-sports/football" "$tmp/log" || fail "football engine push args: $(cat "$tmp/log")"
+: > "$tmp/log"; expect_ok "build football_sportsbook local" run_build football_sportsbook src/virtual-sports/football src/virtual-sports/football/sportsbook/backend/Dockerfile local
+grep -q -- "--file src/virtual-sports/football/sportsbook/backend/Dockerfile" "$tmp/log" && grep -q -- "-o type=image,name=ghcr.io/gnovoab/football-sportsbook:$S,push=false" "$tmp/log" && grep -q -- "--target runtime" "$tmp/log" && ! grep -qE -- "push=true|--push|imagetools" "$tmp/log" || fail "football sportsbook local args: $(cat "$tmp/log")"
+pass "build: football engine/sportsbook use catalogue image, context, Dockerfile via --file, target runtime and digest-only/local shapes"
+for r in $SERVICES; do
+  : > "$tmp/log"; expect_ok "build $r passes catalogued Dockerfile via --file" run_build "$r" "src/$(svc_field "$r" context)" "src/$(svc_field "$r" dockerfile)" local
+  grep -qF -- "--file src/$(svc_field "$r" dockerfile)" "$tmp/log" || fail "$r build did not pass catalogued Dockerfile: $(cat "$tmp/log")"
+done
+pass "build: --file matches the exact catalogued Dockerfile for all four services"
+expect_fail "build: unknown service dies" "unknown service" env STUB_LOG="$tmp/log" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" RUN_ID=42 OUT_DIR="$tmp/out" bash -c ". '$LIB'; build nope ctx df local"
+expect_fail "build: malformed digest" "malformed" env STUB_DIGEST=sha256:short bash -c "$(declare -f run_build); tmp='$tmp' LIB='$LIB' S=$S; run_build backend ctx df push"
+expect_fail "build: digest does not resolve" "does not resolve" env STUB_INSPECT_RC=1 bash -c "$(declare -f run_build); tmp='$tmp' LIB='$LIB' S=$S; run_build backend ctx df push"
 run_tag() { STUB_LOG="$tmp/log" STUB_TAGFILE="$tmp/tag" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" bash -c ". '$LIB'; tag_image $*"; }
 tagenv() { env STUB_LOG="$tmp/log" STUB_TAGFILE="$tmp/tag" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" "$@" bash -c ". '$LIB'; tag_image backend $BD"; }
 : > "$tmp/log"; : > "$tmp/tag"; expect_ok "tag_image" run_tag backend "$BD"
@@ -311,6 +319,10 @@ done
 : > "$tmp/tag"; expect_fail "tag_image: inspect output not json fails closed" "returned no digest" tagenv STUB_INSPECT_OUT='garbage'
 run_free() { env STUB_LOG="$tmp/log" STUB_TAGFILE="$tmp/tag" PATH="$tmp/bin:$PATH" REGISTRY_OWNER=GnovoAB SHA="$S" "$@" bash -c ". '$LIB'; assert_tag_free"; }
 : > "$tmp/tag"; expect_ok "assert_tag_free: both tags absent" run_free
+: > "$tmp/tag"; : > "$tmp/log"; expect_ok "assert_tag_free: all four catalogue image tags are queried" run_free
+for n in casino-backend casino-frontend football-engine football-sportsbook; do grep -qF -- "imagetools inspect ghcr.io/gnovoab/$n:$S --format" "$tmp/log" || fail "assert_tag_free did not query $n: $(cat "$tmp/log")"; done
+[ "$(grep -c 'imagetools inspect' "$tmp/log")" = 4 ] || fail "assert_tag_free must query exactly four catalogue tags"
+pass "assert_tag_free: queries all four catalogue image :sha tag refs"
 printf '%s' "$FD" > "$tmp/tag"; expect_fail "assert_tag_free: existing :sha at any digest dies" "already exists at $FD" run_free
 : > "$tmp/tag"; expect_fail "assert_tag_free: lookup error dies" "refusing to tag blind: denied" run_free STUB_INSPECT_ERR="denied: 403"
 expect_fail "assert_tag_free: bad sha" "40 lowercase hex" env SHA=x bash -c ". '$LIB'; assert_tag_free"

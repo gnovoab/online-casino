@@ -33,9 +33,10 @@ EOF
 env_key() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 # svc_env <role> <suffix>: value of <ROLE>_<SUFFIX> or empty.
 svc_env() { local k; k="$(env_key "$1")_$2"; printf '%s' "${!k:-}"; }
-# selected_services: active roles in deploy order (4 with the football pair, else the 2-image baseline).
+# selected_services: active roles in deploy order (4 with the football pair, else the 2-image baseline); dies on a lone football digest.
 selected_services() {
-  if [ -n "$(svc_env football_engine DIGEST)$(svc_env football_sportsbook DIGEST)" ]; then echo "$DEPLOY_ORDER"; else echo "backend frontend"; fi
+  local fe fs; fe="$(svc_env football_engine DIGEST)"; fs="$(svc_env football_sportsbook DIGEST)"
+  if [ -n "$fe" ] && [ -n "$fs" ]; then echo "$DEPLOY_ORDER"; elif [ -z "$fe" ] && [ -z "$fs" ]; then echo "backend frontend"; else die "football_engine_digest and football_sportsbook_digest must be given together (both or neither)"; fi
 }
 # reverse_services: active roles in rollback order (reverse of deploy).
 reverse_services() { local s out=""; for s in $(selected_services); do out="$s${out:+ $out}"; done; echo "$out"; }
@@ -145,15 +146,15 @@ gradle_outcome() {
 }
 # image_name <role>: ghcr.io/<lowercase owner>/<catalogue image name> (no tag, no digest). Env: REGISTRY_OWNER.
 image_name() { echo "ghcr.io/$(printf '%s' "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')/$(svc_field "$1" image)"; }
-# build <role> <context> <push|local>: push mode pushes BY DIGEST, no tag (tag_image adds :sha last); local builds, pushes nothing.
+# build <role> <context> <dockerfile> <push|local>: passes the catalogued Dockerfile (--file) to buildx; push mode pushes BY DIGEST, no tag (tag_image adds :sha last); local builds, pushes nothing.
 # Env: REGISTRY_OWNER SHA RUN_ID OUT_DIR. Writes $OUT_DIR/<role>.digest; push mode checks the digest resolves.
 build() {
-  local name="$1" ctx="$2" mode="$3" ref meta digest target
+  local name="$1" ctx="$2" df="$3" mode="$4" ref meta digest target
   validate_sha "$SHA"; [[ "$RUN_ID" =~ ^[0-9]+$ ]] || die "bad RUN_ID"
   ref="$(image_name "$name")"
   target="$(svc_field "$name" target)"
   meta="$OUT_DIR/build-$name.json"
-  set -- buildx build --progress=plain --provenance=mode=min --metadata-file "$meta" \
+  set -- buildx build --progress=plain --provenance=mode=min --metadata-file "$meta" --file "$df" \
     --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.source=https://github.com/gnovoab/online-casino"
   [ "$name" != frontend ] || set -- "$@" --build-arg "GIT_SHA=$SHA" --build-arg "RELEASE_RUN_ID=$RUN_ID"
   [ -z "$target" ] || set -- "$@" --target "$target"
