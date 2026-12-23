@@ -19,7 +19,7 @@ k=$(( $(cat "$FIX/$n.cnt" 2> /dev/null || echo 0) + 1 )); echo "$k" > "$FIX/$n.c
 pick() { if [ -f "$FIX/$n.$k.$1" ]; then echo "$FIX/$n.$k.$1"; else echo "$FIX/$n.$1"; fi; }
 code="$(cat "$(pick code)")"; cat "$(pick hdr)" > "$hf" 2> /dev/null || : > "$hf"; cat "$(pick body)" > "$of" 2> /dev/null || : > "$of"; printf '%s' "$code"
 STUB
-printf '#!/usr/bin/env bash\necho "$*" >> "$FIX/sleeps.log"\n' > "$tmp/bin/sleep"; chmod +x "$tmp/bin/curl" "$tmp/bin/sleep"
+printf '#!/usr/bin/env bash\necho "$*" >> "$FIX/sleeps.log"; echo "SLEEP $*" >> "$FIX/calls.log"\n' > "$tmp/bin/sleep"; chmod +x "$tmp/bin/curl" "$tmp/bin/sleep"
 BASEU="https://casino-uat-frontend.onrender.com"
 SHA="$(printf 'a%.0s' $(seq 1 40))"; BD="sha256:$(printf 'b%.0s' $(seq 1 64))"; FD="sha256:$(printf 'c%.0s' $(seq 1 64))"
 TOKA="TOKEN-A-SECRET.jwt"; TOKB="TOKEN-B-SECRET.jwt"; COOKIE="rt_COOKIE_SECRET_VALUE"
@@ -89,9 +89,12 @@ for f in "- run id: 42421" "- main sha: $SHA" "- frontend url: $BASEU" "- backen
 jq -e --arg bd "$BD" --arg fd "$FD" --arg sha "$SHA" '.backend_image_digest == $bd and .frontend_image_digest == $fd and .main_sha == $sha and .digest_binding == "Proxy" and .status == "PASS" and (.steps | length > 30) and all(.steps[]; has("journey") and has("call") and has("status") and has("ratelimit_remaining") and has("utc"))' "$JS" > /dev/null || fail "json evidence shape"
 grep -qE '\| 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z \|$' "$MD" || fail "rows carry no UTC time"; grep -q "| 3 |" "$MD" || fail "RateLimit-Remaining not recorded"
 for j in J1 J2 J3 J4 J5 J6 J7 J10; do grep -q "^| $j |" "$MD" || fail "journey $j has no row"; done
-# pacing: 7 registrations and 4 logins, at most 4 per bucket per window, exactly one 65 s sleep between windows.
-[ "$(grep -c '^65$' "$FIX/sleeps.log")" = 1 ] && [ "$(wc -l < "$FIX/sleeps.log" | tr -d ' ')" = 1 ] || fail "expected exactly one 65 s pace sleep"; grep -q "pace: register bucket used 4 of 5" "$tmp/o" || fail "pace not announced"
+# pacing (M1): 7 registrations and 4 logins, at most 3 per bucket per window, exactly three 65 s sleeps between windows (register 4 and 7, login 4).
+[ "$(grep -c '^65$' "$FIX/sleeps.log")" = 3 ] && [ "$(wc -l < "$FIX/sleeps.log" | tr -d ' ')" = 3 ] || fail "expected exactly three 65 s pace sleeps"; grep -q "pace: register bucket used 3 of 5 per minute" "$tmp/o" || fail "pace not announced"
+grep -q "pace: login bucket used 3 of 5 per minute" "$tmp/o" || fail "login pace not announced"
 [ "$(grep -c 'POST .*auth/register' "$FIX/calls.log")" = 7 ] && [ "$(grep -c 'POST .*auth/login' "$FIX/calls.log")" = 4 ] || fail "request counts"
+# in call order, never more than 3 consecutive-window calls to one bucket without a sleep in between (hard check on the interleaved log).
+awk '/^SLEEP/ { r = 0; l = 0 } /POST .*auth\/register/ { r++ } /POST .*auth\/login/ { l++ } r > 3 || l > 3 { bad = 1 } END { exit bad }' "$FIX/calls.log" || fail "more than 3 calls to one bucket in a window"
 # no secret, cookie, token or body anywhere in argv, output, summary or evidence; curl flags stay on the allow-list.
 PWS="$(jq -r '.password // .currentPassword // empty' "$FIX/bodies.log" | sort -u)"; [ "$(printf '%s\n' "$PWS" | wc -l | tr -d ' ')" -ge 3 ] || fail "test found no generated passwords"
 for s in $PWS "$TOKA" "$TOKB" "$COOKIE" "Bearer" "accessToken" "currentPassword" "firstName"; do
@@ -124,16 +127,36 @@ good; fk POST_v1_auth_login 1 200 "set-cookie: __Secure-casino_rt=x; Path=/" "{\
 good; fk GET_v1_wallets_me 2 200 "" "$(bal 9999.00)"; t "balance mismatch" 1 journeys "| J5 | balance-10001.00 |"
 good; fx GET_v3_api-docs 200 "$JSONH" '{"openapi":"3.1.0"}'; t "api docs exposed via frontend" 1 journeys "| J10 | frontend /v3/api-docs |"
 good; fk POST_v1_auth_login 1 500 ""; t "login failure skips dependants" 1 journeys "prerequisite TOK_A missing"; grep -q "| SKIP |" "$MD" || fail "no SKIP row"
+# L1: self-exclusion only on the account created in this run: if register-throwaway fails, no login and no self-exclusion request is made for it.
+good; fk POST_v1_auth_register 7 409 "$RL" '{}'; t "throwaway not created: no self-exclusion" 1 journeys "| J7 | login-throwaway |"
+[ ! -e "$FIX/POST_v1_players_me_self-exclusions.cnt" ] || fail "self-exclusion sent although the throwaway account was not created in this run"; ! grep -q 'self-exclusions' "$FIX/calls.log" || fail "self-exclusion request logged"
+good; t "throwaway created: self-exclusion sent once" 0 journeys "| J7 | self-exclude |"; [ "$(grep -c 'self-exclusions' "$FIX/calls.log")" = 1 ] || fail "self-exclusion not exactly once"
+[ "$(grep -c 'self-exclusions' "$JOUR")" -ge 1 ] && [ "$(grep -c 'call J7 self-exclude' "$JOUR")" = 1 ] || fail "more than one self-exclusion call site"
+sed -n '/^j7()/,/^}/p' "$JOUR" | grep -q 'THROWAWAY_OK' || fail "j7 does not require THROWAWAY_OK"
+# L2: no tracing, no verbose curl, masked passwords, no bodies in step logs (the green run already proved no password, token or body is in output).
+! grep -nE '(^|[ ;])set +-[a-zA-Z]*x|xtrace|--verbose|--trace|--dump-header +-|curl[^|]* -v( |$)' "$JOUR" "$WF" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || fail "tracing or verbose curl present"
+grep -q 'add-mask::\$PW_A' "$JOUR" && grep -q 'add-mask::\$PW_B' "$JOUR" || fail "generated passwords are not masked"
+! grep -qE 'ACTIONS_STEP_DEBUG|ACTIONS_RUNNER_DEBUG' "$WF" || fail "debug logging enabled"
 # static checks on the workflow (ADR-008 s7.1, s10; same rules as uat-smoke).
-for ev in workflow_dispatch schedule workflow_run; do grep -qE "^  $ev:" "$WF" || fail "trigger $ev missing"; done
+for ev in workflow_dispatch workflow_run; do grep -qE "^  $ev:" "$WF" || fail "trigger $ev missing"; done
+! grep -qE '^ +schedule:|^ *- cron:' "$WF" || fail "a schedule trigger is present (ADR-008 s7.2: no scheduled workflow; weekly is an open owner decision)"
 ! grep -qE 'pull_request|push:|workflow_call' "$WF" || fail "an unexpected trigger"; ! grep -qE '^ *environment *:' "$WF" || fail "an environment key is present"
 ! grep -qE 'secrets\.' "$WF" || fail "workflow references a secret"; ! grep -rq "CASINO_GUARD_TEST" "$ROOT/.github" || fail "CASINO_GUARD_TEST under .github"
 awk '/^      dry_run:/ { f = 1; next } /^      [a-z_]+:/ { f = 0 } f && /default: true$/ { ok = 1 } END { exit !ok }' "$WF" || fail "dry_run does not default to true"
 awk '/^permissions:/ { f = 1; next } /^[a-z]/ { f = 0 } f' "$WF" | grep -q 'contents: read' && ! grep -qE 'contents: write|id-token|packages' "$WF" || fail "permissions are not contents: read (plus actions: read)"
-grep -qE '^  group: uat-hosted-ops$' "$WF" && grep -qE '^  group: uat-hosted-ops$' "$SMK_WF" && grep -q 'cancel-in-progress: false' "$WF" || fail "journeys and smoke must share the uat-hosted-ops concurrency group"
+grep -qE '^  group: uat-journeys$' "$WF" && grep -q 'cancel-in-progress: false' "$WF" || fail "journeys need their own non-cancelling concurrency group (must not block or cancel a rollback)"
+grep -qE '^  group: uat-smoke$' "$SMK_WF" || fail "uat-smoke concurrency group changed (out of scope of this PR)"
 awk '{ match($0, /^ */); ind = RLENGTH } /^ *(- )?run:/ { r = 1; ri = ind; if ($0 ~ /\$\{\{/) bad = 1; next } r && ind > ri { if ($0 ~ /\$\{\{/) bad = 1; next } { r = 0 } END { exit bad }' "$WF" || fail 'expression inside a run: line'
 ! grep -E 'uses:' "$WF" | grep -vE '@[0-9a-f]{40}( |$)' || fail "an action is not pinned by full sha"
 grep -qxF '          guard' "$WF" && grep -q 'uat-journeys.sh run "\$MODE"' "$WF" && grep -q 'uat-journeys.test.sh' "$WF" && grep -q 'validate_base_url' "$WF" || fail "guard, validation, offline tests and the run step are required"
 grep -q "workflow_run.conclusion == 'success'" "$WF" && grep -q "head_branch == 'main'" "$WF" || fail "workflow_run must require a successful UAT Deploy on main"
+grep -q "head_repository.full_name == github.repository" "$WF" || fail "workflow_run must require the same repository"
+# L3: the triggering run's code is never checked out or run; the only thing taken from it is the data-only uat-deploy-record artifact, with actions: read the sole extra permission.
+[ "$(grep -c 'actions/checkout@' "$WF")" = 1 ] && grep -q 'ref: "${{ github.sha }}"' "$WF" || fail "checkout must be a single checkout of github.sha"
+! grep -qE 'workflow_run\.(head_sha|head_branch|head_commit|pull_requests)' <(grep -v "^ *if:" "$WF" | grep -v '^ *#') || fail "triggering run's ref or sha is used outside the if guard"
+[ "$(grep -c 'gh run download' "$WF")" = 1 ] && grep -q -- '--name uat-deploy-record' "$WF" || fail "exactly one artifact download, by name uat-deploy-record, is allowed"
+! grep -q 'download-artifact' "$WF" || fail "download-artifact action present"
+[ "$(grep -cE '^ +actions: read$' "$WF")" = 1 ] || fail "actions: read must appear exactly once (the artifact download)"
+! grep -E '^ +[a-z-]+: (read|write)$' "$WF" | grep -vE 'contents: read|actions: read' | grep -q . || fail "a permission beyond contents and actions read"
 grep -q 'timeout-minutes:' "$WF" || fail "no timeout"
 echo "PASS: workflow static checks"

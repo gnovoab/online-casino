@@ -1,8 +1,12 @@
 # UAT journeys (Product QA catalogue J1-J10): customer journeys against the hosted UAT frontend and, through its same-origin /v1/, the backend.
 # OWNER DIRECTIVE 2026-12-23: synthetic accounts (example.invalid), casino-uat only, never production, no real personal data, left in place, about 10 registrations per run.
-# No secret, no GitHub environment, no vendor key (same pattern as uat-smoke). Triggers: manual (dry_run defaults to true), weekly, and after a successful UAT Deploy.
-# NOTE: schedule and workflow_run only fire from a workflow file on the default branch (main); merging this file is what arms them. The guard (main ref,
-# UAT_ENABLED, UAT_EXPIRES_ON) runs first in the job, so an expired or disabled UAT fails closed. dry_run=true (manual only) sends no request at all.
+# No secret, no GitHub environment, no vendor key (same pattern as uat-smoke). Triggers: manual (dry_run defaults to true) and after a successful UAT Deploy on main.
+# There is NO schedule trigger: ADR-008 s7.2 says no scheduled workflow, and the weekly schedule is an open owner decision (ADR-008 s11 item 4).
+# workflow_run only fires from a workflow file on the default branch (main); merging this file arms it. The guard (main ref, UAT_ENABLED, UAT_EXPIRES_ON)
+# runs first in the job, so an expired or disabled UAT fails closed. dry_run=true (manual only) sends no request at all.
+# workflow_run safety: only UAT Deploy, only on main, only conclusion success, only from this repository; this workflow checks out ITS OWN commit (github.sha, the
+# default branch), never the triggering run's code, and runs nothing from the triggering run. The one thing taken from it is the data-only uat-deploy-record
+# artifact (a JSON file parsed strictly by jq, never executed): that is why the job has actions: read, the only permission beyond contents: read.
 name: UAT Journeys
 
 on:
@@ -29,8 +33,6 @@ on:
         required: true
         type: boolean
         default: true
-  schedule:
-    - cron: "17 6 * * 1" # weekly, Monday 06:17 UTC; needs the repository variable UAT_FRONTEND_HOST and a past real UAT Deploy record
   workflow_run:
     workflows: ["UAT Deploy"]
     types: [completed]
@@ -40,16 +42,17 @@ env:
   UAT_ENABLED: ${{ vars.UAT_ENABLED }}
   UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
   UAT_FRONTEND_HOST: ${{ vars.UAT_FRONTEND_HOST }}
-# One group shared with the smoke and every other hosted operation (deploy, rollback, provision): journeys never overlap them, a deploy never starts mid-run.
+# Its own group, not uat-hosted-ops: a journey run (up to 35 min) must not block a rollback, and a newly queued run must not cancel a pending rollback or deploy (GitHub
+# keeps one pending run per group). Trade-off: not serialised with deploy; the post-deploy run starts after the deploy ended and settles 240 s, a manual run is a process rule.
 concurrency:
-  group: uat-hosted-ops
+  group: uat-journeys
   cancel-in-progress: false
 
 jobs:
   journeys:
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
-    # Worst case: wake budgets 120 s + 300 s, about 40 requests of at most 30 s, one 65 s pause between rate-limit windows, optional 240 s settle: about 25 minutes.
+    # Worst case: wake budgets 120 s + 300 s, about 40 requests of at most 30 s, three 65 s pauses between rate-limit windows, optional 240 s settle: about 28 minutes.
     timeout-minutes: 35
     permissions:
       contents: read
@@ -77,14 +80,11 @@ jobs:
             BASE_URL="$INPUT_BASE_URL"; BACKEND_DIGEST="$INPUT_BACKEND_DIGEST"; FRONTEND_DIGEST="$INPUT_FRONTEND_DIGEST"; PROV="$INPUT_PROVENANCE"; MODE=plan
             [ "$INPUT_DRY_RUN" = true ] || MODE=journeys
           else
-            [ -n "${UAT_FRONTEND_HOST:-}" ] || die "UAT_FRONTEND_HOST (repository variable) is required for scheduled and post-deploy runs"
+            [ -n "${UAT_FRONTEND_HOST:-}" ] || die "UAT_FRONTEND_HOST (repository variable) is required for post-deploy runs"
             BASE_URL="https://$UAT_FRONTEND_HOST"; MODE=journeys
-            if [ "$EVENT" = workflow_run ]; then ids="$DEPLOY_RUN_ID"; else ids="$(gh run list --repo "$REPO" --workflow uat-deploy.yml --status success --limit 20 --json databaseId --jq '.[].databaseId')"; fi
-            found=""
-            for id in $ids; do
-              rm -rf rec; if gh run download "$id" --repo "$REPO" --name uat-deploy-record --dir rec > /dev/null 2>&1 && bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env 2> /dev/null; then found="$id"; break; fi
-            done
-            if [ -z "$found" ]; then echo "No real UAT Deploy record found (dry runs and failed deploys have none): nothing to test, journeys skipped" | tee -a "$GITHUB_STEP_SUMMARY"; echo "mode=skip" >> "$GITHUB_OUTPUT"; exit 0; fi
+            rm -rf rec; found=""
+            if gh run download "$DEPLOY_RUN_ID" --repo "$REPO" --name uat-deploy-record --dir rec > /dev/null 2>&1 && bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env 2> /dev/null; then found="$DEPLOY_RUN_ID"; fi
+            if [ -z "$found" ]; then echo "No real UAT Deploy record in the triggering run (dry runs and failed deploys have none): nothing to test, journeys skipped" | tee -a "$GITHUB_STEP_SUMMARY"; echo "mode=skip" >> "$GITHUB_OUTPUT"; exit 0; fi
             BACKEND_DIGEST="$(sed -n 's/^backend_digest=//p' digests.env)"; FRONTEND_DIGEST="$(sed -n 's/^frontend_digest=//p' digests.env)"; PROV="uat-deploy-record artifact of UAT Deploy run $found (digests triggered, not observed)"
           fi
           bash casino/scripts/uat/uat-smoke.sh validate_base_url "$BASE_URL" > /dev/null

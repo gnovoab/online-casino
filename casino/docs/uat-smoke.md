@@ -48,8 +48,8 @@ when it is empty or unset, the pattern alone applies.
 
 Worst case is about 10 minutes (wake budgets are wall-clock, 15 s per request while waking, 20 s otherwise); the job limit is 20. Each check
 streams to the job log and the step summary as it completes, so a timeout still shows the partial results. A row with `HTTP 000` also shows the
-curl exit status (a number only). Do not run the smoke during a deploy: it shares the concurrency group `uat-hosted-ops` with deploy, rollback, provision and `uat-journeys`, so
-it queues behind a running one (GitHub keeps one pending run per group; a newer dispatch replaces an older pending one) instead of reading a half-deployed target. Wait for the deploy to finish, then run it.
+curl exit status (a number only). Do not run the smoke during a deploy: it uses its own concurrency group (`uat-smoke`) and is not serialised with
+`uat-hosted-ops`, so a run during a rollout reads a half-deployed target and reports a false failure. Wait for the deploy to finish, then run it.
 
 The two rate-limit calls draw one request each from the shared per-IP bucket (60 per minute). If the bucket is exhausted the row says so (429); re-run after the window.
 

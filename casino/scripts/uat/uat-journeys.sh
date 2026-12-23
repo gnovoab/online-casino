@@ -3,14 +3,15 @@
 # OWNER DIRECTIVE 2026-12-23: synthetic accounts (example.invalid emails), created against casino-uat only, never production, no real personal data, left in
 # place, at most about 10 registrations per run. No secret, no vendor key: passwords are generated in the run, masked, held in files and shell variables only,
 # never in argv (curl reads headers from a config on stdin and bodies from private files) and never in the evidence. Pure bash and curl (jq for JSON).
-# Pacing is hard: register and login are 5 per minute per IP (ADR-008 s4.4, all testers combined), so at most WINDOW_MAX calls per bucket, then a PACE_S sleep.
+# Pacing is hard: register and login are 5 per minute per IP (ADR-008 s4.4, all testers combined), so at most WINDOW_MAX (3, security criterion M1) calls per bucket
+# per window, then a PACE_S sleep. A run may still briefly share the bucket with testers: accepted risk R-UAT-RL1 (#244); the quiet window is a process rule, not a control.
 # Any 429 aborts the run (no retry loop). Decision logic is tested offline by uat-journeys.test.sh with a stub curl. Bash 3.2 compatible.
 set -euo pipefail
 export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=uat-smoke.sh
 . "$HERE/uat-smoke.sh" # validate_base_url (the frontend allow-list), hval, san; sources uat-release.sh (die, guard, validate_digest, validate_sha)
-WINDOW_MAX="${WINDOW_MAX:-4}" PACE_S="${PACE_S:-65}" REG_MAX="${REG_MAX:-10}" WAKE_FRONTEND_S="${WAKE_FRONTEND_S:-120}" WAKE_BACKEND_S="${WAKE_BACKEND_S:-300}" RETRY_S="${RETRY_S:-10}" REQ_S="${REQ_S:-30}"
+WINDOW_MAX="${WINDOW_MAX:-3}" PACE_S="${PACE_S:-65}" REG_MAX="${REG_MAX:-10}" WAKE_FRONTEND_S="${WAKE_FRONTEND_S:-120}" WAKE_BACKEND_S="${WAKE_BACKEND_S:-300}" RETRY_S="${RETRY_S:-10}" REQ_S="${REQ_S:-30}"
 PLAN="J1 lobby | J2 register (valid, under 18, duplicate email, duplicate username, bad field, gamstop prefix) | J3 login, wrong password, refresh, logout | J4 wallet | J5 deposits and idempotency | J6 withdrawals | J7 self-exclusion on a throwaway account | J10 hardening paths. Registrations: 7 requests, 2 accounts kept"
 NOT_COVERED="J8 and J9 (games and virtual sports are not in this run); deployed digests are recorded inputs, not observed (Proxy: the running service digest needs the Render dashboard); UI rendering (API journeys only); email verification and real GAMSTOP (simulated adapter)"
 HDRS="journey step call status expect result ratelimit-remaining utc"
@@ -63,7 +64,7 @@ do_curl() {
 # pace <register|login>: before the call. WINDOW_MAX calls per bucket per window, then sleep PACE_S (65) and start a new window. Counts every call, failed or not.
 pace() {
   local v="CNT_$1" n; n="${!v:-0}"
-  if (( n >= WINDOW_MAX )); then printf 'pace: %s bucket used %s of 5 in this window, sleeping %ss\n' "$1" "$n" "$PACE_S"; sleep "$PACE_S"; CNT_register=0; CNT_login=0; n=0; fi
+  if (( n >= WINDOW_MAX )); then printf 'pace: %s bucket used %s of 5 per minute in this window, sleeping %ss\n' "$1" "$n" "$PACE_S"; sleep "$PACE_S"; CNT_register=0; CNT_login=0; n=0; fi
   printf -v "$v" '%s' $((n + 1))
   if [ "$1" = register ]; then REGS=$((REGS + 1)); (( REGS <= REG_MAX )) || die "registration cap $REG_MAX reached: refusing to create more accounts"; fi
 }
@@ -105,7 +106,7 @@ j2() {
   reg_body "$f" "pqa${RID}d2@example.invalid" "$USER_A" "$PW_A" 1990-01-01 "SW1A 2AA"; C_BODY="$f"; call J2 register-duplicate-username 409 POST /v1/auth/register || true
   reg_body "$f" "pqa${RID}z@example.invalid" "pqa${RID}z" "$PW_A" 1990-01-01 "X"; C_BODY="$f"; call J2 register-bad-postcode 400 POST /v1/auth/register || true
   reg_body "$f" "gamstop-excluded.pqa${RID}@example.invalid" "pqa${RID}g" "$PW_A" 1990-01-01 "SW1A 2AA"; C_BODY="$f"; call J2 register-gamstop-excluded 403 POST /v1/auth/register || true
-  reg_body "$f" "$EMAIL_B" "$USER_B" "$PW_B" 1990-01-01 "SW1A 2AA"; C_BODY="$f"; call J2 register-throwaway 201 POST /v1/auth/register || true
+  reg_body "$f" "$EMAIL_B" "$USER_B" "$PW_B" 1990-01-01 "SW1A 2AA"; C_BODY="$f"; call J2 register-throwaway 201 POST /v1/auth/register && THROWAWAY_OK=1 || true
 }
 # cookie_flags: the flags (never the value) of the refresh cookie set in $HDR.
 cookie_flags() { awk 'tolower($0) ~ /^set-cookie: __secure-casino_rt=/ { f = "__Secure-prefix"; if (tolower($0) ~ /; *secure/) f = f " Secure"; if (tolower($0) ~ /; *httponly/) f = f " HttpOnly"; print f }' "$HDR" | tail -n1; }
@@ -152,6 +153,8 @@ j3_session() { # refresh, logout, then refresh must be refused (needs the cookie
 }
 j7() {
   local f="$WORK/login.json" tok
+  # L1: self-exclusion is irreversible, so only on the account THIS run created (register-throwaway returned 201 in this run, a run-scoped name), never on any other account.
+  need J7 login-throwaway THROWAWAY_OK || return 0
   jq -n --arg i "$USER_B" --arg p "$PW_B" '{identifier:$i, password:$p}' > "$f"; C_BODY="$f"; C_JAR=0
   call J7 login-throwaway 200 POST /v1/auth/login || { need J7 self-exclude NOPE || return 0; }; tok="$(jget .accessToken)"
   jq -n --arg p "$PW_B" '{duration:"SIX_MONTHS", currentPassword:$p}' > "$WORK/se.json"; C_BODY="$WORK/se.json"; C_TOK="$tok"; call J7 self-exclude 201 POST /v1/players/me/self-exclusions || true
@@ -184,7 +187,7 @@ journey_run() {
   printf 'Target: %s | run %s | sha %s\nPlan: %s\nPacing: at most %s calls per bucket per window, %ss between windows, abort on any 429\n' "$BASE" "$RID" "$GITHUB_SHA" "$PLAN" "$WINDOW_MAX" "$PACE_S"
   if [ "$1" = plan ]; then echo "DONE: plan only (dry run), no request was sent, no account was created"; return 0; fi
   umask 077; WORK="$(mktemp -d "${TMPDIR:-/tmp}/uat-journeys.XXXXXX")"; : > "$WORK/rows.tsv"; : > "$WORK/jar"
-  EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/uat-journey-evidence}"; STARTED="$(date -u +%FT%TZ)"; STATUS=""; N=0; FAILS=0; REGS=0; CNT_register=0; CNT_login=0; TOK_A=""
+  EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/uat-journey-evidence}"; STARTED="$(date -u +%FT%TZ)"; STATUS=""; N=0; FAILS=0; REGS=0; THROWAWAY_OK=""; CNT_register=0; CNT_login=0; TOK_A=""
   trap 'evidence; rm -rf "$WORK"' EXIT
   [[ "${SETTLE_S:-0}" =~ ^[0-9]{1,4}$ ]] && [ "${SETTLE_S:-0}" != 0 ] && { echo "settle: waiting ${SETTLE_S}s after a deploy"; sleep "$SETTLE_S"; }
   PW_A="$(newpw)"; PW_B="$(newpw)"
