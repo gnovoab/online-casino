@@ -186,10 +186,13 @@ rec_check() {
   [ "$(wc -c < "$1/record.json" | tr -d ' ')" -le 65536 ] || die "record.json is larger than 64 KB"
   jq -e . "$1/record.json" > /dev/null 2>&1 || die "record.json is not valid JSON"
 }
-# run_limit: refuse when 3 or more REAL uat-journeys runs on main were created in the last 24 hours (security estimate: up to 400 to 550 leftover synthetic accounts a day
-# if dispatched repeatedly). A fixed constant, not an input, so it holds even when the helper is bypassed. Real = everything whose run name does not end in "(dry)" (run-name in the
-# workflow; a run with an unknown name counts as real) and whose conclusion is not "skipped"; this run is excluded. Needs GH_TOKEN, REPO, GITHUB_RUN_ID. Any API error or odd answer dies.
-RUNS_MAX_24H=3
+# run_limit: refuse when 6 or more REAL uat-journeys runs on main were created in the last 24 hours. Owner decision 2026-12-23
+# (condition RELEASE-GATES-20261223-01): 6 permits up to three baseline + post-deploy verification pairs in 24 hours, still bounded against
+# repeated dispatch (security estimate: up to 400 to 550 leftover synthetic accounts a day if dispatched repeatedly). A fixed constant, not an
+# input, so it holds even when the helper is bypassed. Real = everything whose run name does not end in "(dry)" (run-name in the
+# workflow; a run with an unknown name counts as real) and whose conclusion is not "skipped"; this run is excluded. Needs GH_TOKEN, REPO,
+# GITHUB_RUN_ID. Any API error or odd answer dies.
+RUNS_MAX_24H=6
 # A re-run keeps the run id and the original created_at, so it would not count itself: only attempt 1 may start real journeys (missing, non-numeric, 0 or more than 1 refuses).
 # Only real runs call run_limit; a dry-run plan re-run sends nothing, so it is not blocked (the name stays "(dry)").
 run_limit() {
