@@ -1,7 +1,7 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { wipeSession } from "../../auth/sessionStore";
+import { replaceStoredSession, wipeSession } from "../../auth/sessionStore";
 import { renderRouter } from "../../test/renderRouter";
 import { slotConfig } from "../../test/slotTestData";
 
@@ -254,7 +254,7 @@ describe("slot spin", () => {
       [`GET ${LATEST}`]: [ok(round("SETTLED", { totalWin: 0, balanceAfterPayout: 7 }))],
     });
     expect(await text(/No win this spin/)).not.toHaveLength(0);
-    expect(balance()).toHaveTextContent("100.00 PLAY");
+    await waitFor(() => expect(balance()).toHaveTextContent("100.00 PLAY"));
   });
 
   it("flags a round under manual review and allows a new spin", async () => {
@@ -271,5 +271,68 @@ describe("slot spin", () => {
     expect(await spinButton()).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Refresh Status" }));
     await waitFor(async () => expect(await spinButton()).toBeEnabled());
+  });
+
+  const signInAsB = () =>
+    act(async () =>
+      replaceStoredSession({ accessToken: "b", expiresAt: Date.now() + 60_000, lastLoginAt: null }),
+    );
+  const sentAsB = (fn: ReturnType<typeof serve>) =>
+    fn.mock.calls.filter(
+      ([url, init]) =>
+        url === ROUNDS &&
+        init?.method === "POST" &&
+        (init.headers as Record<string, string>).Authorization === "Bearer b",
+    );
+  const walletOf = (amount: number) => ok({ balance: amount, currency: "PLAY" });
+
+  it("never retries player A's spin under player B", async () => {
+    const { fetchFn, user } = await spin({ [`POST ${ROUNDS}`]: ["offline", ok(round("SETTLED"))] });
+    await text(/Retry is safe/);
+    await signInAsB();
+
+    await waitFor(async () => expect(await spinButton()).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Retry is safe/)).not.toBeInTheDocument();
+    expect(spins(fetchFn)).toHaveLength(1);
+    expect(sentAsB(fetchFn)).toHaveLength(0);
+
+    await user.click(await spinButton());
+    await waitFor(() => expect(sentAsB(fetchFn)).toHaveLength(1));
+    expect(spins(fetchFn)[1]!.key).not.toBe(spins(fetchFn)[0]!.key);
+  });
+
+  it("shows none of player A's round or balance to player B", async () => {
+    // Header and page each read the wallet on mount and after the previous-spin check.
+    const a = walletOf(100);
+    const { fetchFn } = await spin({
+      [`POST ${ROUNDS}`]: [ok(round("SETTLED"))],
+      "GET /v1/wallets/me": [a, a, a, a, a, walletOf(7)],
+    });
+    await text("Total win: 5.00 PLAY");
+    expect(balance()).toHaveTextContent("104.00 PLAY");
+    await signInAsB();
+
+    await waitFor(() => expect(balance()).toHaveTextContent("7.00 PLAY"));
+    expect(screen.queryByText("Total win: 5.00 PLAY")).not.toBeInTheDocument();
+    expect(screen.queryByText(/104\.00 PLAY/)).not.toBeInTheDocument();
+    expect(sentAsB(fetchFn)).toHaveLength(0);
+  });
+
+  it("shows loading, not the old balance, while the wallet is re-read", async () => {
+    const fetchFn = serve({ [`POST ${ROUNDS}`]: [problem(422, "INSUFFICIENT_FUNDS")] });
+    let hold = false;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      hold && url === "/v1/wallets/me" ? new Promise(() => {}) : fetchFn(url, init),
+    );
+    renderRouter("/games/slots/classic-3reel");
+    const target = await spinButton();
+    await waitFor(() => expect(target).toBeEnabled());
+    await waitFor(() => expect(balance()).toHaveTextContent("100.00 PLAY"));
+    hold = true;
+    await userEvent.click(target);
+
+    await waitFor(() => expect(balance()).toHaveTextContent("— PLAY"));
+    expect(balance()).toHaveAttribute("aria-busy", "true");
   });
 });

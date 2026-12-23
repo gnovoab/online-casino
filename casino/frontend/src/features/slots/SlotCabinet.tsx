@@ -11,6 +11,8 @@ type Props = {
   config: SlotGameConfig;
   /** The wallet balance, already formatted. */
   walletBalance: string | null;
+  /** A wallet read is in flight, so `walletBalance` may be out of date. */
+  walletLoading: boolean;
   refetchBalance: () => void;
   refetchConfig: () => void;
   onNotFound: () => void;
@@ -19,6 +21,7 @@ type Props = {
 export function SlotCabinet({
   config,
   walletBalance,
+  walletLoading,
   refetchBalance,
   refetchConfig,
   onNotFound,
@@ -29,7 +32,9 @@ export function SlotCabinet({
   const [chosen, setChosen] = useState(config.defaultCoinValueMinorUnits);
   const coin = tiers.includes(chosen) ? chosen : config.defaultCoinValueMinorUnits;
   const totalBet = formatPlay((coin * config.costInCredits) / 100);
-  const balance = game.balance === null ? walletBalance : formatPlay(game.balance);
+  const loading = game.balance === null && walletLoading;
+  let balance = loading ? null : walletBalance;
+  if (game.balance !== null) balance = formatPlay(game.balance);
   const noticeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -47,7 +52,7 @@ export function SlotCabinet({
   else if (settling)
     announcement = `Total win ${formatPlay(round.totalWin!)}. Payout settling. Balance ${balance}.`;
   else if (pending) announcement = "Completing previous spin. Spin is disabled until it finishes.";
-  else if (phase === "ready" && round)
+  else if (phase === "ready" && round && !loading)
     announcement = `${
       round.totalWin
         ? `Win! ${winLines(config, round).join(". ")}. Total win ${formatPlay(round.totalWin)}.`
@@ -67,7 +72,7 @@ export function SlotCabinet({
       </p>
       <dl className="profile-details">
         <dt>Balance</dt>
-        <dd>{balance ?? "— PLAY"}</dd>
+        <dd aria-busy={loading}>{balance ?? "— PLAY"}</dd>
         <dt>Bet per spin</dt>
         <dd>{totalBet}</dd>
       </dl>

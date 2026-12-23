@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { wipeSession } from "../../auth/sessionStore";
+import { replaceStoredSession, wipeSession } from "../../auth/sessionStore";
 import { slotConfig } from "../../test/slotTestData";
 import { useSpin } from "./useSpin";
 
@@ -332,6 +332,55 @@ describe("useSpin", () => {
 
     expect(result.current.phase).toBe("unknown");
     expect(fetchFn.mock.calls).toHaveLength(sent);
+  });
+
+  it.each<[string, Record<string, Reply[]>]>([
+    ["ready", {}],
+    ["blocked", { [`POST ${ROUNDS}`]: [problem(403, "GAME_ACCESS_DENIED")] }],
+    ["not-found", { [`POST ${ROUNDS}`]: [problem(404, "GAME_NOT_FOUND")] }],
+  ])("ignores a status read in phase %s", async (phase, routes) => {
+    const { fetchFn, result } = await open(routes);
+    if (phase !== "ready") await spin(result);
+    const sent = fetchFn.mock.calls.length;
+    await act(async () => result.current.refresh());
+
+    expect(result.current.phase).toBe(phase);
+    expect(fetchFn.mock.calls).toHaveLength(sent);
+  });
+
+  it("drops the intent instead of retrying it under a new sign-in", async () => {
+    const { fetchFn, result } = await open({ [`POST ${ROUNDS}`]: ["offline", settled] });
+    await spin(result);
+    replaceStoredSession({ accessToken: "b", expiresAt: Date.now() + 1000, lastLoginAt: null });
+    await act(async () => result.current.retrySpin());
+
+    expect(spins(fetchFn)).toHaveLength(1);
+    expect(result.current).toMatchObject({ phase: "ready", round: null, balance: null });
+    await spin(result);
+    expect(spins(fetchFn)[1]!.key).not.toBe(spins(fetchFn)[0]!.key);
+  });
+
+  it.each<[string, Reply]>([
+    ["reply", settled],
+    ["failure", "offline"],
+  ])("discards a late %s for the previous sign-in", async (_name, late) => {
+    const fetchFn = serve({ [`POST ${ROUNDS}`]: [late] });
+    let release = () => {};
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url !== ROUNDS) return fetchFn(url, init);
+      const reply = fetchFn(url, init);
+      return new Promise<Response>((resolve) => {
+        release = () => resolve(reply);
+      });
+    });
+    const { result } = renderHook(() => useSpin(slotConfig, vi.fn(), vi.fn()));
+    await waitFor(() => expect(result.current.phase).toBe("ready"));
+    await spin(result);
+    replaceStoredSession({ accessToken: "b", expiresAt: Date.now() + 1000, lastLoginAt: null });
+    await act(async () => release());
+
+    await waitFor(() => expect(result.current.phase).toBe("ready"));
+    expect(result.current).toMatchObject({ round: null, balance: null, notice: null });
   });
 
   it.each<[string, Record<string, Reply[]>]>([

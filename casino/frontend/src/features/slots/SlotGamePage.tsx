@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, apiRequest, type WalletResponse } from "../../api/client";
 import { getSlotConfig } from "../../api/slots";
 import { useAuth } from "../../auth/authContext";
+import { getAuthGeneration, subscribeSession } from "../../auth/sessionStore";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { Skeleton } from "../../components/Skeleton";
@@ -115,7 +123,6 @@ function LoadError({ loading, cooldown, retry }: RetryProps) {
 }
 
 function SlotGame({ gameId }: { gameId: string }) {
-  const { session } = useAuth();
   const config = useSlotRequest(
     useCallback((signal: AbortSignal) => getSlotConfig(gameId, signal), [gameId]),
   );
@@ -125,9 +132,6 @@ function SlotGame({ gameId }: { gameId: string }) {
   const retryBalance = useRetryThenFocus(balance, titleRef);
   const [missing, setMissing] = useState(false);
   const onNotFound = useCallback(() => setMissing(true), []);
-
-  // Session cleared mid-flight (401 refresh failure / 403 exclusion): the guard redirects.
-  if (!session) return null;
 
   if (missing || (config.error instanceof ApiError && config.error.errorCode === "GAME_NOT_FOUND"))
     return <GameNotFound />;
@@ -149,6 +153,7 @@ function SlotGame({ gameId }: { gameId: string }) {
       <SlotCabinet
         config={config.data}
         walletBalance={balance.data}
+        walletLoading={balance.loading}
         refetchBalance={balance.retry}
         refetchConfig={config.retry}
         onNotFound={onNotFound}
@@ -178,7 +183,11 @@ function SlotGame({ gameId }: { gameId: string }) {
 
 export function SlotGamePage() {
   const { gameId = "" } = useParams();
+  const { session } = useAuth();
+  const authGeneration = useSyncExternalStore(subscribeSession, getAuthGeneration);
   if (!GAME_ID.test(gameId)) return <GameNotFound />;
-  // Keyed so that no state from one game survives into another.
-  return <SlotGame key={gameId} gameId={gameId} />;
+  // Session cleared mid-flight (401 refresh failure / 403 exclusion): the guard redirects.
+  if (!session) return null;
+  // Keyed so that no state survives into another game or another sign-in.
+  return <SlotGame key={`${gameId}:${authGeneration}`} gameId={gameId} />;
 }

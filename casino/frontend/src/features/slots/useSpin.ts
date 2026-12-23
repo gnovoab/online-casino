@@ -7,6 +7,7 @@ import {
   type SlotGameConfig,
   type SlotRound,
 } from "../../api/slots";
+import { getAuthGeneration } from "../../auth/sessionStore";
 
 export type Phase =
   | "checking"
@@ -68,7 +69,10 @@ export function useSpin(
   const [state, setState] = useState<State>({ ...IDLE, phase: "checking" });
   const [cooldown, setCooldown] = useState(0);
   const latest = useRef({ config, refetchBalance, refetchConfig });
-  const intent = useRef<{ key: string; coin: number; ambiguous?: boolean } | null>(null);
+  // `session` is the auth generation: a key is never sent under another sign-in.
+  const intent = useRef<{ key: string; coin: number; session: number; ambiguous?: boolean } | null>(
+    null,
+  );
   const busy = useRef(false);
   const generation = useRef(0); // a `recover()` reply from an older generation is dropped
 
@@ -216,19 +220,29 @@ export function useSpin(
     }
   }
 
+  /** Drops an intent from a superseded session, with everything shown for it. */
+  function dropIfStale(current: { session: number }) {
+    if (current.session === getAuthGeneration()) return false;
+    intent.current = null;
+    setState({ ...IDLE, phase: "checking" });
+    void recover();
+    return true;
+  }
+
   /** Sends, or resends, the current intent. The ref blocks a double submit. */
   async function send() {
     const current = intent.current;
-    if (busy.current || !current || cooldown > 0) return;
+    if (busy.current || !current || cooldown > 0 || dropIfStale(current)) return;
     busy.current = true;
     generation.current++;
     setState((s) => ({ ...s, phase: "spinning", notice: null }));
     try {
       const round = await postSpin(gameId, current.coin, current.key, latest.current.config);
+      if (dropIfStale(current)) return;
       intent.current = null;
       apply(round, false);
     } catch (error) {
-      await onSpinError(error);
+      if (!dropIfStale(current)) await onSpinError(error);
     } finally {
       busy.current = false;
     }
@@ -236,13 +250,14 @@ export function useSpin(
 
   function spin(coin: number) {
     if (busy.current || intent.current || state.phase !== "ready" || cooldown > 0) return;
-    intent.current = { key: createIdempotencyKey(), coin };
+    intent.current = { key: createIdempotencyKey(), coin, session: getAuthGeneration() };
     void send();
   }
 
   /** One user-triggered status read; never a new POST. */
   async function refresh() {
-    if (busy.current || cooldown > 0 || state.phase === "unknown") return;
+    const readable = state.phase === "unresolved" || state.phase === "check-failed";
+    if (busy.current || cooldown > 0 || !readable) return;
     busy.current = true;
     generation.current++;
     setState((s) => ({ ...s, refreshing: true }));
