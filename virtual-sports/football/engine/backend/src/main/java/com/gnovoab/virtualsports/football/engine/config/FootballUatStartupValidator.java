@@ -60,6 +60,20 @@ public class FootballUatStartupValidator
     if (!"never".equalsIgnoreCase(trimmed(get(env, "management.endpoint.health.show-details")))) {
       v.add("management.endpoint.health.show-details must be never in uat");
     }
+    String components = get(env, "management.endpoint.health.show-components");
+    if (components != null && !"never".equalsIgnoreCase(trimmed(components))) {
+      v.add("management.endpoint.health.show-components must be never in uat");
+    }
+    for (Map.Entry<String, String> e :
+        Binder.get(env)
+            .bind("management.endpoint.health.group", Bindable.mapOf(String.class, String.class))
+            .orElseGet(Map::of)
+            .entrySet()) {
+      if ((e.getKey().endsWith(".show-details") || e.getKey().endsWith(".show-components"))
+          && !"never".equalsIgnoreCase(trimmed(e.getValue()))) {
+        v.add("management.endpoint.health.group." + e.getKey() + " must be never in uat");
+      }
+    }
     if (!https(get(env, "football.errors.problem-type-base-uri"))) {
       v.add("football.errors.problem-type-base-uri must be an https URL in uat");
     }
@@ -69,15 +83,18 @@ public class FootballUatStartupValidator
     } else {
       jdbc(url, v);
     }
-    BindResult<Map<String, String>> ds =
-        Binder.get(env)
-            .bind(
-                "spring.datasource.hikari.data-source-properties",
-                Bindable.mapOf(String.class, String.class));
-    if (ds.isBound() && !ds.get().isEmpty()) {
+    if (!map(env, "spring.datasource.hikari.data-source-properties", v).isEmpty()) {
       v.add("spring.datasource.hikari.data-source-properties must not be set in uat");
     }
-    for (String key : List.of("spring.datasource.hikari.jdbc-url", "spring.flyway.url")) {
+    for (String key :
+        List.of(
+            "spring.datasource.hikari.jdbc-url",
+            "spring.flyway.url",
+            "spring.datasource.hikari.username",
+            "spring.datasource.hikari.password",
+            "spring.datasource.hikari.driver-class-name",
+            "spring.datasource.hikari.data-source-class-name",
+            "spring.datasource.hikari.data-source-j-n-d-i")) {
       if (!blank(get(env, key))) {
         v.add(key + " must not be set in uat (spring.datasource.url is the only source)");
       }
@@ -209,11 +226,18 @@ public class FootballUatStartupValidator
         }
       }
     }
+    for (Map.Entry<String, String> e : map(env, "spring.kafka.properties", v).entrySet()) {
+      if (e.getKey().startsWith("ssl.")
+          && !(e.getKey().equals("ssl.endpoint.identification.algorithm")
+              && "https".equals(trimmed(e.getValue())))) {
+        v.add("spring.kafka.properties must only allow https TLS endpoint identification in uat");
+      }
+    }
     for (String type : List.of("admin", "producer", "consumer")) {
-      for (String prop : List.of("security.protocol", "sasl.mechanism", "sasl.jaas.config")) {
-        String key = "spring.kafka." + type + ".properties." + prop;
-        if (!blank(get(env, key))) {
-          v.add(key + " must not override shared Kafka security in uat");
+      String prefix = "spring.kafka." + type + ".properties";
+      for (String key : map(env, prefix, v).keySet()) {
+        if (key.startsWith("security.") || key.startsWith("sasl.") || key.startsWith("ssl.")) {
+          v.add(prefix + " must not override shared Kafka security or TLS in uat");
         }
       }
     }
@@ -264,6 +288,17 @@ public class FootballUatStartupValidator
   private static boolean loopback(String host) {
     String normalized = host.toLowerCase(Locale.ROOT);
     return LOCAL.contains(normalized) || normalized.startsWith("127.");
+  }
+
+  private static Map<String, String> map(Environment env, String key, List<String> v) {
+    try {
+      return Binder.get(env)
+          .bind(key, Bindable.mapOf(String.class, String.class))
+          .orElseGet(Map::of);
+    } catch (RuntimeException ex) {
+      v.add(key + " must be a property map");
+      return Map.of();
+    }
   }
 
   private static boolean flag(Environment env, String key, List<String> v) {

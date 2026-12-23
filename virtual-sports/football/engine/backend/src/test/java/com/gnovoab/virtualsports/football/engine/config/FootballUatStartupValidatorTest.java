@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.DisplayName;
@@ -13,6 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.bootstrap.DefaultBootstrapContext;
 import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.env.MockPropertySource;
 
@@ -152,11 +154,22 @@ class FootballUatStartupValidatorTest {
     rejected("management.endpoints.web.exposure.include", "", "exposure.include");
     rejected("management.endpoint.health.show-details", "always", "show-details");
     rejected("management.endpoint.health.show-details", "", "show-details");
+    rejected("management.endpoint.health.show-components", "always", "show-components");
+    rejected("management.endpoint.health.show-components", "", "show-components");
+    rejected(
+        "management.endpoint.health.group.liveness.show-details",
+        "always",
+        "management.endpoint.health.group.liveness.show-details");
+    rejected(
+        "management.endpoint.health.group.readiness.show-components", "always", "show-components");
     rejected("management.endpoint.health.probes.enabled", "false", "probes.enabled");
     rejected(e -> e.setProperty("management.endpoint.health.probes.enabled", ""), "probes.enabled");
     MockEnvironment env = valid();
     env.setProperty("management.endpoints.web.exposure.include", " HEALTH ");
     env.setProperty("management.endpoint.health.show-details", "NEVER");
+    env.setProperty("management.endpoint.health.show-components", "NEVER");
+    env.setProperty("management.endpoint.health.group.liveness.show-details", "never");
+    env.setProperty("management.endpoint.health.group.readiness.show-components", "never");
     assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
   }
 
@@ -282,6 +295,48 @@ class FootballUatStartupValidatorTest {
         "spring.datasource.hikari.data-source-properties.sslmode",
         "disable",
         "data-source-properties");
+    rejected(
+        "spring.datasource.hikari.data-source-properties",
+        "not-a-map",
+        "spring.datasource.hikari.data-source-properties must be a property map");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "spring.datasource.hikari.username",
+        "spring.datasource.hikari.password",
+        "spring.datasource.hikari.driver-class-name",
+        "spring.datasource.hikari.data-source-class-name",
+        "spring.datasource.hikari.data-source-j-n-d-i"
+      })
+  @DisplayName("Hikari credential and binding overrides are rejected in uat")
+  void hikariOverridesRejected(String key) {
+    rejected(key, "override", key);
+  }
+
+  @Test
+  @DisplayName("relaxed environment aliases for Hikari overrides are rejected")
+  void hikariRelaxedEnvironmentOverridesRejected() {
+    MockEnvironment env = valid();
+    env.getPropertySources()
+        .addFirst(
+            new SystemEnvironmentPropertySource(
+                "testSystemEnvironment",
+                Map.<String, Object>of(
+                    "SPRING_DATASOURCE_HIKARI_USERNAME", "evil-user",
+                    "SPRING_DATASOURCE_HIKARI_PASSWORD", "evil-password",
+                    "SPRING_DATASOURCE_HIKARI_DRIVER_CLASS_NAME", "evil.Driver",
+                    "SPRING_DATASOURCE_HIKARI_DATA_SOURCE_CLASS_NAME", "evil.Source",
+                    "SPRING_DATASOURCE_HIKARI_DATA_SOURCE_J_N_D_I", "java:evil")));
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("spring.datasource.hikari.username")
+        .hasMessageContaining("spring.datasource.hikari.password")
+        .hasMessageContaining("spring.datasource.hikari.driver-class-name")
+        .hasMessageContaining("spring.datasource.hikari.data-source-class-name")
+        .hasMessageContaining("spring.datasource.hikari.data-source-j-n-d-i")
+        .hasMessageNotContaining("evil");
   }
 
   @Test
@@ -357,12 +412,56 @@ class FootballUatStartupValidatorTest {
   }
 
   @Test
+  @DisplayName("Kafka shared TLS weakening settings are rejected and https accepted")
+  void kafkaSharedTlsSettingsValidated() {
+    for (String bad : new String[] {"", "   ", "none", "None", "HTTPS"}) {
+      rejected(
+          "spring.kafka.properties.ssl.endpoint.identification.algorithm",
+          bad,
+          "spring.kafka.properties must only allow https TLS");
+    }
+    for (String weak :
+        new String[] {
+          "spring.kafka.properties.ssl.truststore.location",
+          "spring.kafka.properties.ssl.truststore.password",
+          "spring.kafka.properties.ssl.keystore.location",
+          "spring.kafka.properties.ssl.keystore.password",
+          "spring.kafka.properties.ssl.key.password"
+        }) {
+      rejected(weak, "/tmp/override", "spring.kafka.properties must only allow https TLS");
+    }
+    MockEnvironment https = valid();
+    https.setProperty("spring.kafka.properties.ssl.endpoint.identification.algorithm", "https");
+    assertThatCode(() -> FootballUatStartupValidator.validate(https)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("present per-client Kafka security or TLS overrides are rejected even when blank")
+  void kafkaPerClientPresentOverridesRejected() {
+    for (String type : new String[] {"admin", "producer", "consumer"}) {
+      String prefix = "spring.kafka." + type + ".properties.";
+      String message = "spring.kafka." + type + ".properties must not override";
+      for (String prop :
+          new String[] {
+            "security.protocol",
+            "sasl.mechanism",
+            "sasl.jaas.config",
+            "ssl.endpoint.identification.algorithm",
+            "ssl.truststore.location"
+          }) {
+        rejected(prefix + prop, "", message);
+        rejected(prefix + prop, "   ", message);
+      }
+    }
+  }
+
+  @Test
   @DisplayName("per-client Kafka security overrides are rejected in uat")
   void kafkaPerClientOverridesRejected() {
     for (String type : new String[] {"admin", "producer", "consumer"}) {
       for (String prop : new String[] {"security.protocol", "sasl.mechanism", "sasl.jaas.config"}) {
         String key = "spring.kafka." + type + ".properties." + prop;
-        rejected(key, "override", key);
+        rejected(key, "override", "spring.kafka." + type + ".properties must not override");
       }
     }
   }

@@ -1,6 +1,7 @@
 package com.gnovoab.virtualsports.football.engine.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.virtualsports.football.engine.league.SchedulerProperties;
 import com.gnovoab.virtualsports.football.engine.outbox.OutboxRelayProperties;
@@ -96,7 +97,8 @@ class UatConfigurationBindingTest {
         assertThat(client)
             .containsEntry("security.protocol", "SASL_SSL")
             .containsEntry("sasl.mechanism", "SCRAM-SHA-256")
-            .containsEntry("sasl.jaas.config", JAAS);
+            .containsEntry("sasl.jaas.config", JAAS)
+            .doesNotContainKey("ssl.endpoint.identification.algorithm");
       }
 
       SchedulerProperties scheduler = context.getBean(SchedulerProperties.class);
@@ -126,6 +128,7 @@ class UatConfigurationBindingTest {
     overrides.put("ENGINE_SCHEDULER_CLAIM_BATCH_SIZE", "4");
     overrides.put("KAFKA_SECURITY_PROTOCOL", "SASL_SSL");
     overrides.put("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512");
+    overrides.put("spring.kafka.properties.ssl.endpoint.identification.algorithm", "https");
     overrides.put("FOOTBALL_LOCK_TIMEOUT_MS", "7000");
     try (ConfigurableApplicationContext context = start(overrides)) {
       SchedulerProperties scheduler = context.getBean(SchedulerProperties.class);
@@ -140,7 +143,27 @@ class UatConfigurationBindingTest {
           .isEqualTo("SET lock_timeout = '7000ms'");
       KafkaProperties kafka = context.getBean(KafkaProperties.class);
       assertThat(kafka.getProperties()).containsEntry("sasl.mechanism", "SCRAM-SHA-512");
-      assertThat(kafka.buildConsumerProperties()).containsEntry("sasl.mechanism", "SCRAM-SHA-512");
+      for (Map<String, Object> client :
+          List.of(
+              kafka.buildAdminProperties(),
+              kafka.buildProducerProperties(),
+              kafka.buildConsumerProperties())) {
+        assertThat(client)
+            .containsEntry("sasl.mechanism", "SCRAM-SHA-512")
+            .containsEntry("ssl.endpoint.identification.algorithm", "https");
+      }
     }
+  }
+
+  @Test
+  @DisplayName("Hikari credential override is rejected before any bean/DataSource exists")
+  void hikariCredentialOverrideRejectedBeforeBeans() {
+    Map<String, Object> overrides = new HashMap<>();
+    overrides.put("spring.datasource.hikari.username", "evil-user");
+    assertThatThrownBy(() -> start(overrides))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.datasource.hikari.username")
+        .hasMessageNotContaining("evil-user");
   }
 }
