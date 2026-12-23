@@ -341,6 +341,7 @@ jobs:
           bash casino/scripts/uat/uat-provision.test.sh
           bash casino/scripts/uat/uat-provision-workflow.test.sh
           bash casino/scripts/uat/uat-smoke.test.sh
+          bash casino/scripts/uat/uat-dispatch.test.sh
           bash casino/scripts/uat/uat-journeys.test.sh
       - name: Verify the pinned base-image digests resolve
         run: |
