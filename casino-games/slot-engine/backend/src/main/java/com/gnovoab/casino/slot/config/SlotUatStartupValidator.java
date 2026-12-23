@@ -179,10 +179,9 @@ public class SlotUatStartupValidator
           .orElseGet(Map::of)
           .keySet()
           .stream()
-          .anyMatch(
-              key ->
-                  key.startsWith("hibernate.hbm2ddl.")
-                      || key.startsWith("jakarta.persistence.schema-generation."));
+          .anyMatch(key ->
+              key.startsWith("hibernate.hbm2ddl.")
+                  || key.startsWith("jakarta.persistence.schema-generation."));
     } catch (BindException ex) {
       return true;
     }
