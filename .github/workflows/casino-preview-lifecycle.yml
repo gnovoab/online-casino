@@ -23,6 +23,7 @@ jobs:
           # The head commit, not the merge ref: preview manifests and evidence name this SHA.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Determine whether the preview lifecycle is required
         id: scope
         env:
@@ -48,3 +49,19 @@ jobs:
       - name: Run preview lifecycle and assert running behaviour
         if: steps.scope.outputs.changed == 'true'
         run: bash scripts/ci/preview-lifecycle.sh
+      - name: Record commit, run and coverage
+        if: always()
+        env:
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REQUIRED: ${{ steps.scope.outputs.changed }}
+          REASON: ${{ steps.scope.outputs.reason }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          case "$REQUIRED" in
+            true) coverage="preview lifecycle required; job status: $JOB_STATUS" ;;
+            false) coverage="NOT COVERED: preview lifecycle not run ($REASON)" ;;
+            *) coverage="NOT COVERED: scope was not determined; job status: $JOB_STATUS" ;;
+          esac
+          printf '### Preview lifecycle run\n- commit: `%s`\n- run: %s\n- %s\n' "$COMMIT_SHA" "$RUN_URL" "$coverage" >>"$GITHUB_STEP_SUMMARY"
+          if [ "$REQUIRED" != "true" ]; then echo "::notice title=Preview lifecycle not covered::$coverage"; fi
