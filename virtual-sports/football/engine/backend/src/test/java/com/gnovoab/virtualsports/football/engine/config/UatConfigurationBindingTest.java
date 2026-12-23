@@ -98,7 +98,9 @@ class UatConfigurationBindingTest {
             .containsEntry("security.protocol", "SASL_SSL")
             .containsEntry("sasl.mechanism", "SCRAM-SHA-256")
             .containsEntry("sasl.jaas.config", JAAS)
-            .doesNotContainKey("ssl.endpoint.identification.algorithm");
+            .containsEntry("bootstrap.servers", List.of("seed-uat.redpanda.com:9092"))
+            .doesNotContainKey("ssl.endpoint.identification.algorithm")
+            .doesNotContainKeys("ssl.truststore.location", "ssl.keystore.location");
       }
 
       SchedulerProperties scheduler = context.getBean(SchedulerProperties.class);
@@ -165,5 +167,25 @@ class UatConfigurationBindingTest {
         .hasMessageStartingWith("uat profile rejected (fail closed)")
         .hasMessageContaining("spring.datasource.hikari.username")
         .hasMessageNotContaining("evil-user");
+  }
+
+  @Test
+  @DisplayName("dedicated Kafka overrides abort before KafkaProperties/client beans")
+  void kafkaDedicatedOverridesRejectedBeforeBeans() {
+    Map<String, Object> overrides = new HashMap<>();
+    overrides.put("spring.kafka.producer.security.protocol", "PLAINTEXT");
+    overrides.put("spring.kafka.consumer.ssl.trust-store-location", "/tmp/foreign.jks");
+    overrides.put("spring.kafka.admin.bootstrap-servers", "localhost:9092");
+    overrides.put("spring.kafka.properties.bootstrap.servers", "localhost:9092");
+    assertThatThrownBy(() -> start(overrides))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.producer.security")
+        .hasMessageContaining("spring.kafka.consumer.ssl")
+        .hasMessageContaining("spring.kafka.admin.bootstrap")
+        .hasMessageContaining("spring.kafka.properties.bootstrap.servers")
+        .hasMessageNotContaining("PLAINTEXT")
+        .hasMessageNotContaining("localhost")
+        .hasMessageNotContaining("/tmp/");
   }
 }

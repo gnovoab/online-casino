@@ -141,8 +141,8 @@ class FootballUatStartupValidatorTest {
   @Test
   @DisplayName("uat combined with dev or preview is rejected")
   void profilesRejected() {
-    rejected(e -> e.setActiveProfiles("uat", "dev"), "dev profile");
-    rejected(e -> e.setActiveProfiles("uat", "preview"), "preview profile");
+    rejected(e -> e.setActiveProfiles("uat", "dev"), "spring.profiles.active");
+    rejected(e -> e.setActiveProfiles("uat", "preview"), "spring.profiles.active");
     rejected("football.preview.enabled", "true", "football.preview.enabled");
   }
 
@@ -162,6 +162,7 @@ class FootballUatStartupValidatorTest {
         "management.endpoint.health.group.liveness.show-details");
     rejected(
         "management.endpoint.health.group.readiness.show-components", "always", "show-components");
+    rejected("management.endpoint.health.group", "not-a-map", "must be a property map");
     rejected("management.endpoint.health.probes.enabled", "false", "probes.enabled");
     rejected(e -> e.setProperty("management.endpoint.health.probes.enabled", ""), "probes.enabled");
     MockEnvironment env = valid();
@@ -316,6 +317,15 @@ class FootballUatStartupValidatorTest {
   }
 
   @Test
+  @DisplayName("JNDI datasource override is rejected")
+  void jndiNameRejected() {
+    rejected(
+        "spring.datasource.jndi-name",
+        "java:comp/env/jdbc/football_engine",
+        "spring.datasource.jndi-name");
+  }
+
+  @Test
   @DisplayName("relaxed environment aliases for Hikari overrides are rejected")
   void hikariRelaxedEnvironmentOverridesRejected() {
     MockEnvironment env = valid();
@@ -343,7 +353,9 @@ class FootballUatStartupValidatorTest {
   @DisplayName("connection-init-sql must keep a positive lock_timeout")
   void connectionInitSqlValidated() {
     rejected(
-        "spring.datasource.hikari.connection-init-sql", "SET lock_timeout = '0ms'", "lock_timeout");
+        "spring.datasource.hikari.connection-init-sql",
+        "SET lock_timeout = '0ms'",
+        "connection-init-sql");
     rejected("spring.datasource.hikari.connection-init-sql", "SELECT 1", "connection-init-sql");
     rejected("spring.datasource.hikari.connection-init-sql", "", "connection-init-sql");
   }
@@ -365,7 +377,9 @@ class FootballUatStartupValidatorTest {
       strings = {
         "",
         "localhost:9092",
+        "localhost.:9092",
         "127.0.0.1:9092",
+        "[::ffff:127.0.0.1]:9092",
         "0.0.0.0:9092",
         "broker:9092",
         "broker.example:",
@@ -418,7 +432,7 @@ class FootballUatStartupValidatorTest {
       rejected(
           "spring.kafka.properties.ssl.endpoint.identification.algorithm",
           bad,
-          "spring.kafka.properties must only allow https TLS");
+          "spring.kafka.properties.ssl.endpoint.identification.algorithm");
     }
     for (String weak :
         new String[] {
@@ -428,7 +442,7 @@ class FootballUatStartupValidatorTest {
           "spring.kafka.properties.ssl.keystore.password",
           "spring.kafka.properties.ssl.key.password"
         }) {
-      rejected(weak, "/tmp/override", "spring.kafka.properties must only allow https TLS");
+      rejected(weak, "/tmp/override", weak);
     }
     MockEnvironment https = valid();
     https.setProperty("spring.kafka.properties.ssl.endpoint.identification.algorithm", "https");
@@ -439,18 +453,19 @@ class FootballUatStartupValidatorTest {
   @DisplayName("present per-client Kafka security or TLS overrides are rejected even when blank")
   void kafkaPerClientPresentOverridesRejected() {
     for (String type : new String[] {"admin", "producer", "consumer"}) {
-      String prefix = "spring.kafka." + type + ".properties.";
-      String message = "spring.kafka." + type + ".properties must not override";
+      String prefix = "spring.kafka." + type + ".properties";
+      String message = "spring.kafka." + type + ".properties";
       for (String prop :
           new String[] {
             "security.protocol",
             "sasl.mechanism",
             "sasl.jaas.config",
             "ssl.endpoint.identification.algorithm",
-            "ssl.truststore.location"
+            "ssl.truststore.location",
+            "bootstrap.servers"
           }) {
-        rejected(prefix + prop, "", message);
-        rejected(prefix + prop, "   ", message);
+        rejected(prefix + "." + prop, "", message);
+        rejected(prefix + "." + prop, "   ", message);
       }
     }
   }
@@ -461,8 +476,70 @@ class FootballUatStartupValidatorTest {
     for (String type : new String[] {"admin", "producer", "consumer"}) {
       for (String prop : new String[] {"security.protocol", "sasl.mechanism", "sasl.jaas.config"}) {
         String key = "spring.kafka." + type + ".properties." + prop;
-        rejected(key, "override", "spring.kafka." + type + ".properties must not override");
+        rejected(key, "override", "spring.kafka." + type + ".properties");
       }
+    }
+  }
+
+  @Test
+  @DisplayName(
+      "dedicated Kafka trees and per-client bootstrap overrides via relaxed env names are rejected")
+  void kafkaDedicatedTreesAndRelaxedEnvRejected() {
+    MockEnvironment env = valid();
+    env.getPropertySources()
+        .addFirst(
+            new SystemEnvironmentPropertySource(
+                "testSystemEnvironment",
+                Map.<String, Object>ofEntries(
+                    Map.entry("SPRING_KAFKA_SECURITY_PROTOCOL", "PLAINTEXT"),
+                    Map.entry("SPRING_KAFKA_SSL_TRUST_STORE_LOCATION", "/tmp/truststore.jks"),
+                    Map.entry("SPRING_KAFKA_JAAS_ENABLED", "true"),
+                    Map.entry("SPRING_KAFKA_PRODUCER_SECURITY_PROTOCOL", "PLAINTEXT"),
+                    Map.entry("SPRING_KAFKA_PRODUCER_SSL_TRUST_STORE_LOCATION", "/tmp/foreign.jks"),
+                    Map.entry("SPRING_KAFKA_CONSUMER_SSL_TRUST_STORE_LOCATION", "/tmp/foreign.jks"),
+                    Map.entry("SPRING_KAFKA_ADMIN_BOOTSTRAP_SERVERS", "localhost:9092"),
+                    Map.entry("SPRING_KAFKA_PROPERTIES_BOOTSTRAP_SERVERS", "localhost:9092"),
+                    Map.entry("SPRING_KAFKA_ADMIN_PROPERTIES_BOOTSTRAP_SERVERS", "localhost:9092"),
+                    Map.entry(
+                        "SPRING_KAFKA_PRODUCER_PROPERTIES_BOOTSTRAP_SERVERS", "localhost:9092"),
+                    Map.entry(
+                        "SPRING_KAFKA_CONSUMER_PROPERTIES_BOOTSTRAP_SERVERS", "localhost:9092"))));
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("spring.kafka.security")
+        .hasMessageContaining("spring.kafka.ssl")
+        .hasMessageContaining("spring.kafka.jaas")
+        .hasMessageContaining("spring.kafka.producer.security")
+        .hasMessageContaining("spring.kafka.producer.ssl")
+        .hasMessageContaining("spring.kafka.consumer.ssl")
+        .hasMessageContaining("spring.kafka.admin.bootstrap")
+        .hasMessageContaining("spring.kafka.properties.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.admin.properties.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.producer.properties.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.consumer.properties.bootstrap.servers")
+        .hasMessageNotContaining("PLAINTEXT")
+        .hasMessageNotContaining("localhost")
+        .hasMessageNotContaining("/tmp/");
+  }
+
+  @Test
+  @DisplayName("present blank dedicated Kafka overrides are rejected")
+  void kafkaDedicatedBlankOverridesRejected() {
+    for (String key :
+        new String[] {
+          "spring.kafka.producer.security.protocol",
+          "spring.kafka.consumer.ssl.trust-store-location",
+          "spring.kafka.admin.jaas.enabled",
+          "spring.kafka.properties.bootstrap.servers",
+          "spring.kafka.admin.properties.bootstrap.servers"
+        }) {
+      String normalized = key.replace('-', '.');
+      rejected(key, "", normalized.substring(0, normalized.lastIndexOf('.')));
+    }
+    for (String type : new String[] {"admin", "producer", "consumer"}) {
+      String key = "spring.kafka." + type + ".bootstrap-servers";
+      rejected(key, "", key.replace('-', '.'));
+      rejected(key, "   ", key.replace('-', '.'));
     }
   }
 
@@ -475,8 +552,14 @@ class FootballUatStartupValidatorTest {
           "   ",
           "http://uat.example.test/errors",
           "https://localhost/errors",
+          "https://localhost./errors",
           "https://127.0.0.1/errors",
+          "https://127.0.0.1./errors",
           "https://[::1]/errors",
+          "https://[0:0:0:0:0:0:0:1]/errors",
+          "https://[::ffff:127.0.0.1]/errors",
+          "https://[::ffff:7f00:1]/errors",
+          "https://2130706433/errors",
           "https://*.example.test/errors",
           "https://user:pw@uat.example.test/errors",
           " https://uat.example.test/errors",

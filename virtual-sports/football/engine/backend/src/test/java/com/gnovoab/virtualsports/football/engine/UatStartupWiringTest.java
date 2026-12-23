@@ -20,7 +20,7 @@ class UatStartupWiringTest {
                 .run())
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("uat profile rejected (fail closed)")
-        .hasMessageContaining("dev profile");
+        .hasMessageContaining("spring.profiles.active");
   }
 
   @Test

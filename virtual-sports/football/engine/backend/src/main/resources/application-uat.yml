@@ -5,7 +5,6 @@ server:
 spring:
   datasource:
     hikari:
-      # Free-tier Neon cold start: wait up to 90 s for the first connection, 30 s per checkout.
       initialization-fail-timeout: 90000
       connection-timeout: 30000
       maximum-pool-size: 5
@@ -25,14 +24,9 @@ management:
       probes:
         enabled: true
       show-details: never
-springdoc:
-  api-docs:
-    enabled: false
-  swagger-ui:
-    enabled: false
+springdoc: {api-docs: {enabled: false}, swagger-ui: {enabled: false}}
 football:
   errors:
-    # Required at deploy: https problem type base URI (no hostname default in uat).
     problem-type-base-uri: ${FOOTBALL_ERROR_TYPE_BASE_URI:}
   kafka:
     topics:
@@ -48,5 +42,4 @@ engine:
     odds-refresh-seconds: ${ENGINE_ODDS_REFRESH_SECONDS:10}
     odds-validity-seconds: ${ENGINE_ODDS_VALIDITY_SECONDS:30}
     claim-batch-size: ${ENGINE_SCHEDULER_CLAIM_BATCH_SIZE:5}
-  relay:
-    enabled: ${ENGINE_RELAY_ENABLED:true}
+  relay: {enabled: "${ENGINE_RELAY_ENABLED:true}"}
