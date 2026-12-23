@@ -114,7 +114,7 @@ minimal `Clock`/`JsonMapper`/`MeterRegistry`/`Sleeper` test beans.
 | --- | --- | --- | --- |
 | `football.auth.jwks-uri` | `http://localhost:8080/.well-known/jwks.json` | Absolute URI; plain `http` rejected outside `dev` unless `football.security.allow-insecure-http=true` | `AuthBinding > jwksUriMustBeAbsolute`, `FailFastStartup > plainHttpJwksUrlOutsideDevRejectsStartup` |
 | `football.auth.issuer` | `https://casino.gnovoab.com` | Non-blank | `AuthBinding > issuerMustNotBeBlank` |
-| `football.auth.audience` | `casino-api` | Non-blank | `AuthBinding > audienceMustNotBeBlank` |
+| `football.auth.audience` | `casino-api` (`CASINO_JWT_AUDIENCE`) | Non-blank | `AuthBinding > audienceMustNotBeBlank`; `LocalBaseConfigTest > audienceDefaultsToCasinoApi`, `audienceEnvOverridesBaseConfig` |
 | `football.auth.connect-timeout` | `1s` | Positive | `AuthBinding > durationFieldsMustBePositive` |
 | `football.auth.read-timeout` | `2s` | Positive | `AuthBinding > durationFieldsMustBePositive` |
 | `football.auth.jwks-max-age` | `300s` | Positive | `AuthBinding > durationFieldsMustBePositive` |
@@ -206,6 +206,10 @@ These configuration keys are consumed via `@Value` or are plain toggles and have
 - `football.kafka.match-events.{partitions,retention-ms}`, `football.kafka.control.partitions`
   (Engine `KafkaTopicConfig` `@Value`), `football.kafka.dlq.{partitions,retention-ms}`
   (Sportsbook `KafkaTopicConfig` `@Value`), `football.kafka.topics.auto-create`.
+- `spring.kafka.properties.security.protocol` (base `application.yml`, default `PLAINTEXT` via
+  `KAFKA_SECURITY_PROTOCOL`, applied to admin/producer/consumer clients) and
+  `football.auth.audience` (`CASINO_JWT_AUDIENCE`, default `casino-api`) — local-first base-config
+  plumbing (board `#441`) tested by each module's `LocalBaseConfigTest`.
 - `engine.relay.poll-interval-ms` (`@Scheduled` placeholder, see Engine relay table).
 - `football.workers.enabled`, `football.workers.scheduling-enabled` (worker scheduling switches).
 - `football.security.allow-insecure-http` (outbound HTTP opt-in; its fail-fast rejection is covered

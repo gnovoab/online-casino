@@ -79,6 +79,24 @@ starts without a profile (production defaults: ECS JSON logs, Swagger/OpenAPI `4
 unexposed). Run the Gradle `bootRun` task or set **Active profiles** to `dev` in the Run
 Configuration. `bootRun` activates `dev` by default.
 
+## Local-First Runtime (board #441)
+
+Local development runs the Football services against the local Compose infrastructure; the
+integrated single root stack (shared compose/overlay, shared database/Kafka topology, casino wallet
+and JWKS endpoints, player funding, seed/reset) is Claude CASINO-owned per `ai-task-board#451`.
+Football documents only its own env names/defaults here and does not pin shared values:
+
+- **Loopback-only local infrastructure:** `docker-compose.yml` publishes Postgres only on
+  `127.0.0.1:5433` and Kafka only on `127.0.0.1:9092` (not all host interfaces).
+- **Base config:** `spring.kafka.properties.security.protocol` defaults to `PLAINTEXT` via
+  `KAFKA_SECURITY_PROTOCOL` for both services; Sportsbook `football.auth.audience` defaults to
+  `casino-api` via `CASINO_JWT_AUDIENCE`. Both remain env-overridable.
+- **Football-side local overrides:** see the local-first table in
+  [`configuration.md`](configuration.md#local-first-overrides-board-441) for DB/Kafka env names,
+  explicit `ENGINE_SCHEDULER_ENABLED=true` / `ENGINE_RELAY_ENABLED=true` enablement, match/odds
+  cadence settings, and the `FOOTBALL_SERVICE_JWT_PRIVATE_KEY` name.
+- **Images:** both Dockerfiles pin the Temurin build/runtime base images by digest.
+
 ## Profiles, Endpoints & Configuration
 
 | Endpoint | `dev` profile | Default (prod) |

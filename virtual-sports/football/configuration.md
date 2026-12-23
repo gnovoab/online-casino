@@ -17,7 +17,28 @@ non-vacuous mutation proof summary) lives in [`docs/config-matrix.md`](docs/conf
 
 Both services use `spring.jpa.hibernate.ddl-auto=validate` and HikariCP
 `connection-init-sql: SET lock_timeout = '${FOOTBALL_LOCK_TIMEOUT_MS:5000}ms'`. Local Compose
-exposes PostgreSQL on host port `5433`; tests use Testcontainers PostgreSQL + Kafka.
+exposes PostgreSQL on loopback host port `127.0.0.1:5433` and Kafka on `127.0.0.1:9092`; tests use
+Testcontainers PostgreSQL + Kafka.
+
+## Local-First Overrides (board #441)
+
+Local development uses the `dev` profile defaults in `application-dev.yml` plus these Football-side
+env overrides; no shared-integration values are fixed here. The single root local stack (compose
+overlay, shared database/Kafka topology, casino wallet/JWKS endpoints, player funding, seed/reset)
+is Claude CASINO-owned per `ai-task-board#451`.
+
+| Need | Env var(s) | Default / local behaviour |
+| --- | --- | --- |
+| Database (Engine / Sportsbook) | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `FLYWAY_USER`, `FLYWAY_PASSWORD` | `dev`: `jdbc:postgresql://localhost:5433/football_engine` / `.../football_sportsbook`; runtime roles DML-only, Flyway roles own DDL |
+| Kafka bootstrap | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` |
+| Kafka security protocol (both services) | `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT`; applies to admin/producer/consumer clients |
+| Topic auto-create (both services) | `KAFKA_ADMIN_AUTO_CREATE`, `KAFKA_TOPICS_AUTO_CREATE` | `false`; Compose `kafka-init` creates the topics |
+| Engine scheduler / relay | `ENGINE_SCHEDULER_ENABLED`, `ENGINE_RELAY_ENABLED` | both `false`; set both to `true` explicitly to create fixtures and publish events |
+| Engine match/odds cadence | `ENGINE_MATCH_DURATION_MINUTES`, `ENGINE_FIXTURE_LEAD_MINUTES`, `ENGINE_ODDS_REFRESH_SECONDS`, `ENGINE_ODDS_VALIDITY_SECONDS`, `ENGINE_SCHEDULER_CLAIM_BATCH_SIZE`, `ENGINE_REPLICA_ID`, `ENGINE_SCHEDULER_POLL_INTERVAL_MS` | Slice 1 defaults `90` / `90` / `30` / `60` / `10` / `engine-local` / `1000`; `fixture-lead-minutes` must stay `<= match-duration-minutes` |
+| Service JWT signing key (Sportsbook) | `FOOTBALL_SERVICE_JWT_PRIVATE_KEY`, `FOOTBALL_SERVICE_JWT_KID` | `FOOTBALL_SERVICE_JWT_KID` default `virtual-football-2026-01`; blank private key uses an ephemeral dev key under `dev` and fails startup outside `dev` |
+| Player JWT audience (Sportsbook) | `CASINO_JWT_AUDIENCE` | `casino-api` |
+| Player JWT issuer / JWKS / wallet base URL (Sportsbook) | `CASINO_JWT_ISSUER`, `CASINO_JWKS_URI`, `CASINO_INTERNAL_BASE_URL` | env-overridable placeholders; `dev`-compatible localhost defaults; plain `http` is limited to `dev` |
+| Snapshot toggles/endpoints | `ENGINE_SNAPSHOT_ENABLED`, `ENGINE_SNAPSHOT_BASE_URL`, `ENGINE_SNAPSHOT_CLIENT_ENABLED` | Engine snapshot disabled by default; Sportsbook snapshot client disabled by default (`http://localhost:8081` base URL) |
 
 RFC 7807 problem `type` URIs use `football.errors.problem-type-base-uri`
 (`${FOOTBALL_ERROR_TYPE_BASE_URI:<module default>}`) appended with the lowercased error code:
@@ -34,7 +55,8 @@ Engine defaults to `https://engine.gnovoab.com/errors` and Sportsbook defaults t
 
 Producer defaults: `acks=all`, `enable.idempotence=true`, String serializers (JSON payloads on the
 wire). Consumer defaults (Sportsbook): group `virtual-football-sportsbook-v1`,
-`auto-offset-reset=earliest`, `enable-auto-commit=false`. Topic auto-creation by applications is
+`auto-offset-reset=earliest`, `enable-auto-commit=false`. `spring.kafka.properties.security.protocol`
+defaults to `PLAINTEXT` via `KAFKA_SECURITY_PROTOCOL` for both services. Topic auto-creation by applications is
 off by default (`KAFKA_ADMIN_AUTO_CREATE=false`, `KAFKA_TOPICS_AUTO_CREATE=false`); Compose
 `kafka-init` provisions all three topics. Set both to `true` only against a throwaway broker.
 
@@ -76,7 +98,7 @@ not create fixtures or publish events; enable both in a running feed deployment
 | --- | --- | --- |
 | `football.auth.jwks-uri` | `${CASINO_JWKS_URI:http://localhost:8080/.well-known/jwks.json}` | Cached `casino` JWKS (`max-age=300`, `ETag`/`304`) |
 | `football.auth.issuer` | `${CASINO_JWT_ISSUER:https://casino.gnovoab.com}` | Required player JWT `iss` |
-| `football.auth.audience` | `casino-api` | Required player JWT single-string `aud` |
+| `football.auth.audience` | `${CASINO_JWT_AUDIENCE:casino-api}` | Required player JWT single-string `aud` |
 | `football.wallet.base-url` | `${CASINO_INTERNAL_BASE_URL:http://localhost:8080}` | `casino` internal ADR-006/ADR-007 base URL |
 | `football.security.allow-insecure-http` | `false` | Opt-in for plain `http://` outbound wallet/JWKS/snapshot URLs outside `dev` (which allows local http); redirects are never followed |
 | `football.wallet.game-id` / `allowed-game-ids` | `virtual-football` / `virtual-football` | Literal `gameId` sent on every wallet call |
