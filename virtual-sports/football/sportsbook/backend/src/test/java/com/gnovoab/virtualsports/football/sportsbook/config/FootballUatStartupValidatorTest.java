@@ -7,6 +7,7 @@ import com.gnovoab.virtualsports.football.sportsbook.support.TestKeys;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.util.Base64;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.DisplayName;
@@ -16,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.bootstrap.DefaultBootstrapContext;
 import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.env.MockPropertySource;
 
@@ -38,6 +40,12 @@ class FootballUatStartupValidatorTest {
     env.setProperty("management.endpoints.web.exposure.include", "health");
     env.setProperty("management.endpoint.health.show-details", "never");
     env.setProperty("management.endpoint.health.probes.enabled", "true");
+    env.setProperty("football.security.allow-insecure-http", "false");
+    env.setProperty("springdoc.api-docs.enabled", "false");
+    env.setProperty("springdoc.swagger-ui.enabled", "false");
+    env.setProperty("spring.kafka.admin.auto-create", "false");
+    env.setProperty("football.kafka.topics.auto-create", "false");
+    env.setProperty("football.feed.snapshot-enabled", "false");
     env.setProperty("spring.datasource.url", DB);
     env.setProperty("spring.datasource.username", "football_sportsbook_app");
     env.setProperty("spring.datasource.password", "db-password");
@@ -139,8 +147,8 @@ class FootballUatStartupValidatorTest {
   @Test
   @DisplayName("uat combined with dev or preview is rejected")
   void profilesRejected() {
-    rejected(e -> e.setActiveProfiles("uat", "dev"), "dev profile");
-    rejected(e -> e.setActiveProfiles("uat", "preview"), "preview profile");
+    rejected(e -> e.setActiveProfiles("uat", "dev"), "spring.profiles.active");
+    rejected(e -> e.setActiveProfiles("uat", "preview"), "spring.profiles.active");
     rejected("football.preview.enabled", "true", "football.preview.enabled");
   }
 
@@ -281,7 +289,9 @@ class FootballUatStartupValidatorTest {
   @DisplayName("connection-init-sql must keep a positive lock_timeout")
   void connectionInitSqlValidated() {
     rejected(
-        "spring.datasource.hikari.connection-init-sql", "SET lock_timeout = '0ms'", "lock_timeout");
+        "spring.datasource.hikari.connection-init-sql",
+        "SET lock_timeout = '0ms'",
+        "connection-init-sql");
     rejected("spring.datasource.hikari.connection-init-sql", "SELECT 1", "connection-init-sql");
     rejected("spring.datasource.hikari.connection-init-sql", "", "connection-init-sql");
   }
@@ -306,6 +316,8 @@ class FootballUatStartupValidatorTest {
         "localhost.:9092",
         "127.0.0.1:9092",
         "[::ffff:127.0.0.1]:9092",
+        "foo.localhost:9092",
+        "localhost.localdomain:9092",
         "0.0.0.0:9092",
         "broker:9092",
         "broker.example:",
@@ -388,6 +400,94 @@ class FootballUatStartupValidatorTest {
   }
 
   @Test
+  @DisplayName("dedicated Kafka trees and relaxed env overrides are rejected")
+  void kafkaDedicatedTreesAndRelaxedEnvRejected() {
+    MockEnvironment env = valid();
+    env.getPropertySources()
+        .addFirst(
+            new SystemEnvironmentPropertySource(
+                "testSystemEnvironment",
+                Map.<String, Object>ofEntries(
+                    Map.entry("SPRING_KAFKA_SECURITY_PROTOCOL", "PLAINTEXT"),
+                    Map.entry("SPRING_KAFKA_SSL_TRUST_STORE_LOCATION", "/tmp/truststore.jks"),
+                    Map.entry("SPRING_KAFKA_JAAS_ENABLED", "true"),
+                    Map.entry("SPRING_KAFKA_PRODUCER_SECURITY_PROTOCOL", "PLAINTEXT"),
+                    Map.entry("SPRING_KAFKA_PRODUCER_SSL_TRUST_STORE_LOCATION", "/tmp/foreign.jks"),
+                    Map.entry("SPRING_KAFKA_CONSUMER_SSL_TRUST_STORE_LOCATION", "/tmp/foreign.jks"),
+                    Map.entry("SPRING_KAFKA_ADMIN_BOOTSTRAP_SERVERS", "localhost:9092"),
+                    Map.entry("SPRING_KAFKA_PROPERTIES_BOOTSTRAP_SERVERS", "localhost:9092"),
+                    Map.entry(
+                        "SPRING_KAFKA_PRODUCER_PROPERTIES_BOOTSTRAP_SERVERS", "localhost:9092"))));
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("spring.kafka.security")
+        .hasMessageContaining("spring.kafka.ssl")
+        .hasMessageContaining("spring.kafka.jaas")
+        .hasMessageContaining("spring.kafka.producer.security")
+        .hasMessageContaining("spring.kafka.producer.ssl")
+        .hasMessageContaining("spring.kafka.consumer.ssl")
+        .hasMessageContaining("spring.kafka.admin.bootstrap")
+        .hasMessageContaining("spring.kafka.properties.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.producer.properties.bootstrap.servers")
+        .hasMessageNotContaining("PLAINTEXT")
+        .hasMessageNotContaining("localhost")
+        .hasMessageNotContaining("/tmp/");
+  }
+
+  @Test
+  @DisplayName("present blank dedicated and property-map Kafka overrides are rejected")
+  void kafkaDedicatedBlankOverridesRejected() {
+    for (String key :
+        new String[] {
+          "spring.kafka.producer.security.protocol",
+          "spring.kafka.consumer.ssl.trust-store-location",
+          "spring.kafka.properties.bootstrap.servers",
+          "spring.kafka.admin.properties.bootstrap.servers",
+          "spring.kafka.consumer.properties.ssl.endpoint.identification.algorithm"
+        }) {
+      String normalized = key.replace('-', '.');
+      rejected(key, "", normalized.substring(0, normalized.lastIndexOf('.')));
+    }
+    for (String type : new String[] {"admin", "producer", "consumer"}) {
+      String key = "spring.kafka." + type + ".bootstrap-servers";
+      rejected(key, "", key.replace('-', '.'));
+      rejected(key, "   ", key.replace('-', '.'));
+    }
+  }
+
+  @Test
+  @DisplayName("must-be-false flags require explicitly bound false and reject unbound/empty")
+  void strictMustBeFalseFlags() {
+    for (String key :
+        new String[] {
+          "spring.kafka.consumer.enable-auto-commit",
+          "spring.kafka.admin.auto-create",
+          "football.kafka.topics.auto-create",
+          "football.feed.snapshot-enabled",
+          "football.security.allow-insecure-http"
+        }) {
+      rejected(e -> remove(e, key), key);
+      rejected(key, "", key);
+      rejected(key, "   ", key);
+      rejected(key, "true", key);
+      rejected(key, "maybe", "must be a boolean value");
+      MockEnvironment explicit = valid();
+      explicit.setProperty(key, "false");
+      assertThatCode(() -> FootballUatStartupValidator.validate(explicit))
+          .doesNotThrowAnyException();
+    }
+  }
+
+  private static void remove(MockEnvironment env, String key) {
+    ((MockPropertySource)
+            Objects.requireNonNull(
+                env.getPropertySources()
+                    .get(MockPropertySource.MOCK_PROPERTIES_PROPERTY_SOURCE_NAME)))
+        .getSource()
+        .remove(key);
+  }
+
+  @Test
   @DisplayName("auth issuer, audience and https URLs are validated")
   void authAndUrlsValidated() {
     rejected("football.auth.issuer", "https://casino.gnovoab.com", "football.auth.issuer");
@@ -409,6 +509,9 @@ class FootballUatStartupValidatorTest {
             "http://uat.example.test/path",
             "https://localhost/path",
             "https://localhost./path",
+            "https://foo.localhost/path",
+            "https://localhost.localdomain/path",
+            "https://foo.localhost.localdomain/path",
             "https://127.0.0.1/path",
             "https://127.0.0.1./path",
             "https://[::1]/path",

@@ -1,6 +1,7 @@
 package com.gnovoab.virtualsports.football.sportsbook.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.virtualsports.football.sportsbook.support.TestKeys;
 import java.util.Base64;
@@ -114,12 +115,17 @@ class UatConfigurationBindingTest {
         assertThat(client)
             .containsEntry("security.protocol", "SASL_SSL")
             .containsEntry("sasl.mechanism", "SCRAM-SHA-256")
-            .containsEntry("sasl.jaas.config", JAAS);
+            .containsEntry("sasl.jaas.config", JAAS)
+            .containsEntry("bootstrap.servers", List.of("seed-uat.redpanda.com:9092"))
+            .doesNotContainKey("ssl.endpoint.identification.algorithm")
+            .doesNotContainKeys("ssl.truststore.location", "ssl.keystore.location");
       }
       assertThat(kafka.buildConsumerProperties())
           .containsEntry("group.id", "virtual-football-sportsbook-v1")
           .containsEntry("auto.offset.reset", "earliest")
           .containsEntry("enable.auto.commit", false);
+      assertThat(kafka.buildConsumerProperties())
+          .containsEntry("bootstrap.servers", List.of("seed-uat.redpanda.com:9092"));
 
       AuthProperties auth = context.getBean(AuthProperties.class);
       assertThat(auth.jwksUri().toString())
@@ -166,6 +172,26 @@ class UatConfigurationBindingTest {
       assertThat(kafka.buildProducerProperties()).containsEntry("sasl.mechanism", "SCRAM-SHA-512");
       assertThat(context.getBean(FeedProperties.class).replayBatchSize()).isEqualTo(4);
     }
+  }
+
+  @Test
+  @DisplayName("dedicated Kafka overrides abort before Kafka client beans")
+  void kafkaDedicatedOverridesRejectedBeforeBeans() {
+    Map<String, Object> overrides = new HashMap<>();
+    overrides.put("spring.kafka.producer.security.protocol", "PLAINTEXT");
+    overrides.put("spring.kafka.consumer.ssl.trust-store-location", "/tmp/foreign.jks");
+    overrides.put("spring.kafka.admin.bootstrap-servers", "localhost:9092");
+    overrides.put("spring.kafka.properties.bootstrap.servers", "localhost:9092");
+    assertThatThrownBy(() -> start(overrides))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.producer.security")
+        .hasMessageContaining("spring.kafka.consumer.ssl")
+        .hasMessageContaining("spring.kafka.admin.bootstrap")
+        .hasMessageContaining("spring.kafka.properties.bootstrap.servers")
+        .hasMessageNotContaining("PLAINTEXT")
+        .hasMessageNotContaining("localhost")
+        .hasMessageNotContaining("/tmp/");
   }
 
   @Test

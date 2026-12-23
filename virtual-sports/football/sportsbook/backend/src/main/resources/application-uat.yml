@@ -24,20 +24,11 @@ management:
       probes:
         enabled: true
       show-details: never
-springdoc:
-  api-docs:
-    enabled: false
-  swagger-ui:
-    enabled: false
+springdoc: {api-docs: {enabled: false}, swagger-ui: {enabled: false}}
 football:
-  security:
-    allow-insecure-http: false
-  errors:
-    problem-type-base-uri: ${FOOTBALL_ERROR_TYPE_BASE_URI:}
-  auth:
-    jwks-uri: ${CASINO_JWKS_URI:}
-    issuer: ${CASINO_JWT_ISSUER:}
-    audience: ${CASINO_JWT_AUDIENCE:}
+  security: {allow-insecure-http: false}
+  errors: {problem-type-base-uri: "${FOOTBALL_ERROR_TYPE_BASE_URI:}"}
+  auth: {jwks-uri: "${CASINO_JWKS_URI:}", issuer: "${CASINO_JWT_ISSUER:}", audience: "${CASINO_JWT_AUDIENCE:}"}
   wallet:
     base-url: ${CASINO_INTERNAL_BASE_URL:}
     rate-limits:
