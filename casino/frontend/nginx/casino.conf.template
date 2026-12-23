@@ -1,4 +1,4 @@
-# Rendered at container start; ONLY the three NGINX_ENVSUBST_FILTER variables are substituted.
+# Rendered at container start; ONLY the four NGINX_ENVSUBST_FILTER variables are substituted.
 # The edge Origin match is CASE-INSENSITIVE (nginx map string keys ignore case); the exact,
 # case-sensitive Origin check is the backend CORS filter's. The edge only drops clearly foreign Origins.
 # Same-origin /v1/ proxy to the Render backend (ADR-005 cookies stay host-only). No proxy_cache.
@@ -15,6 +15,7 @@ server {
   resolver ${NGINX_LOCAL_RESOLVERS} valid=30s ipv6=off;
   resolver_timeout 5s;
   set $backend_host "${BACKEND_HOST}";
+  set $football_backend_host "${FOOTBALL_BACKEND_HOST}";
   include /etc/nginx/snippets/security-headers.conf;
   error_page 502 504 /_upstream_error;
 
@@ -44,6 +45,39 @@ server {
     # No "always": an error (404) response must not be cached for a year.
     add_header Cache-Control "public, max-age=31536000, immutable";
     try_files $uri =404;
+  }
+
+  # Edge deny for the CASINO internal service endpoints (ADR-007, ADR-008 s5, ai-task-board#439).
+  # Exact and prefix on the normalized path; takes precedence over the /v1/ proxy below. This deny
+  # covers the frontend path only: the backend's public *.onrender.com URL is still reachable
+  # directly and relies on the backend's own service-JWT authentication (ADR-008 s2).
+  location = /v1/internal {
+    include /etc/nginx/snippets/security-headers.conf;
+    return 404;
+  }
+
+  location ^~ /v1/internal/ {
+    include /etc/nginx/snippets/security-headers.conf;
+    return 404;
+  }
+
+  # Same-origin Football Sportsbook routes (ai-task-board#439, ADR-008 s2/s5, REQ-FB-030).
+  # Exact matches only for /v1/matches and /v1/bets: the Engine API paths
+  # (/v1/matches/active, /v1/matches/{seriesId}/snapshot) are NOT Sportsbook routes and stay on
+  # /v1/ -> $backend_host. All other /v1/ paths keep their existing backend routing.
+  location = /v1/matches {
+    include /etc/nginx/snippets/football-proxy.conf;
+    include /etc/nginx/snippets/security-headers.conf;
+  }
+
+  location = /v1/bets {
+    include /etc/nginx/snippets/football-proxy.conf;
+    include /etc/nginx/snippets/security-headers.conf;
+  }
+
+  location ^~ /v1/bets/ {
+    include /etc/nginx/snippets/football-proxy.conf;
+    include /etc/nginx/snippets/security-headers.conf;
   }
 
   location /v1/ {

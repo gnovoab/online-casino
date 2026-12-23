@@ -9,13 +9,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FE="$(cd "$HERE/../../frontend" && pwd)"
 TPL="$FE/nginx/casino.conf.template"
 SNIP="$FE/nginx/security-headers.conf"
+FPROXY="$FE/nginx/football-proxy.conf"
 GUARD="$FE/nginx/05-casino-guard.sh"
 VERIFY="$FE/nginx/25-casino-verify.sh"
 # Owner decision pending: the Origin rule is built for ALL methods. If the owner narrows it to
 # unsafe methods, flip these two values (foreign Origin on GET/HEAD/OPTIONS then reaches the stub).
 FOREIGN_SAFE_STATUS=403
 FOREIGN_SAFE_REACHED=no
-FILTER='^(BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$'
+FILTER='^(BACKEND_HOST|FOOTBALL_BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$'
 PASS=0
 FAILS=0
 ok() { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
@@ -80,7 +81,9 @@ test_static() {
   check "backend Dockerfile: exactly 2 external FROMs, both pinned image:tag@sha256" bash -c "[ \"\$(grep -cE '^FROM ' '$BE/Dockerfile')\" = 4 ] && [ \"\$(grep -cE '^FROM [a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64} AS ' '$BE/Dockerfile')\" = 2 ]"
   check "backend gradle wrapper: distributionSha256Sum is set" has '^distributionSha256Sum=[0-9a-f]{64}$' "$BE/gradle/wrapper/gradle-wrapper.properties"
   check "Dockerfile: guard COPY --chmod=0555 under 05-" has 'COPY --chmod=0555 nginx/05-casino-guard.sh /docker-entrypoint.d/05-casino-guard.sh' "$FE/Dockerfile"
-  check "Dockerfile: filter equals the exact variable list" has 'NGINX_ENVSUBST_FILTER="\^\(BACKEND_HOST\|CASINO_ALLOWED_ORIGIN\|NGINX_LOCAL_RESOLVERS\)\\\$"' "$FE/Dockerfile"
+  check "Dockerfile: filter equals the exact variable list" has 'NGINX_ENVSUBST_FILTER="\^\(BACKEND_HOST\|FOOTBALL_BACKEND_HOST\|CASINO_ALLOWED_ORIGIN\|NGINX_LOCAL_RESOLVERS\)\\\$"' "$FE/Dockerfile"
+  check "Dockerfile: football host defaults empty so the shared image starts outside UAT" has '^[[:space:]]*FOOTBALL_BACKEND_HOST="" \\$' "$FE/Dockerfile"
+  check "Dockerfile: football proxy snippet copied 0444 into snippets" has 'COPY --chmod=0444 nginx/football-proxy\.conf /etc/nginx/snippets/football-proxy\.conf' "$FE/Dockerfile"
   check "Dockerfile: non-root user and port 8080" bash -c "grep -q '^USER 101' '$FE/Dockerfile' && grep -q '^EXPOSE 8080' '$FE/Dockerfile'"
   check "Dockerfile: OCI revision and source labels" bash -c "grep -q 'org.opencontainers.image.revision' '$FE/Dockerfile' && grep -q 'org.opencontainers.image.source' '$FE/Dockerfile'"
   check "guard has set -eu" has '^set -eu$' "$GUARD"
@@ -145,6 +148,38 @@ test_static() {
   refute ".dockerignore must not exclude nginx (COPY needs it)" has '^nginx' "$FE/.dockerignore"
   for i in 'proxy_connect_timeout 5s;' 'proxy_read_timeout 120s;' 'proxy_next_upstream_tries 2;' 'proxy_next_upstream_timeout 130s;'; do check "template has: $i" has "$i" "$TPL"; done
   for i in 'client_header_timeout 10s;' 'client_body_timeout 10s;' 'send_timeout 30s;'; do check "nginx.conf has: $i" has "$i" "$FE/nginx/nginx.conf"; done
+  # --- Football same-origin proxy and internal edge deny (ai-task-board#439, #435; ADR-008 s2/s5)
+  check "template sets the football backend host from FOOTBALL_BACKEND_HOST" has '^[[:space:]]*set \$football_backend_host "\$\{FOOTBALL_BACKEND_HOST\}";$' "$TPL"
+  check "template has exact /v1/matches location" has '^[[:space:]]*location = /v1/matches \{' "$TPL"
+  check "template has exact /v1/bets location" has '^[[:space:]]*location = /v1/bets \{' "$TPL"
+  check "template has ^~ /v1/bets/ prefix location" has '^[[:space:]]*location \^~ /v1/bets/ \{' "$TPL"
+  refute "template has no /v1/matches/ prefix (Engine paths stay on /v1/)" has '^[[:space:]]*location [^ ]*[[:space:]]*/v1/matches/' "$TPL"
+  refute "template never proxies /v1/matches/active to football" has 'proxy_pass [^;]*football[^;]*/v1/matches' "$TPL"
+  [ "$(grep -cF 'include /etc/nginx/snippets/football-proxy.conf;' "$TPL")" = 3 ] && ok "template includes the football proxy in exactly the three football locations" || bad "football snippet include count is not 3"
+  local floc
+  for floc in '/v1/matches' '/v1/bets' '/v1/bets/'; do
+    awk -v pat="$floc" '
+      $0 ~ "^[[:space:]]*location " && index($0, pat) { inloc=1; body=""; next }
+      inloc && /^[[:space:]]*}[[:space:]]*$/ { if (body ~ /football-proxy\.conf/ && body ~ /security-headers\.conf/) found=1; inloc=0 }
+      inloc { body = body $0 "\n" }
+      END { exit (found ? 0 : 1) }' "$TPL" \
+      && ok "location $floc includes football-proxy and security-headers" || bad "location $floc is missing an include"
+  done
+  local fd
+  for fd in 'if \(\$casino_origin_ok = 0\) \{ return 403; \}' 'client_max_body_size 16k;' 'set \$football_upstream https://\$football_backend_host;' 'proxy_pass \$football_upstream;' 'proxy_set_header Host \$football_backend_host;' 'proxy_set_header Cookie "";' 'proxy_ssl_verify on;' 'proxy_ssl_verify_depth 3;' 'proxy_ssl_name \$football_backend_host;' 'proxy_ssl_server_name on;' 'proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;' 'proxy_ssl_protocols TLSv1.2 TLSv1.3;' 'proxy_read_timeout 120s;' 'proxy_next_upstream_timeout 130s;' 'proxy_set_header X-Forwarded-For "";' 'proxy_set_header X-Real-IP "";' 'proxy_set_header Forwarded "";' 'proxy_set_header X-Forwarded-Host "";' 'proxy_set_header X-Forwarded-Proto "";' 'proxy_set_header X-Forwarded-Port "";' 'proxy_set_header X-Forwarded-Prefix "";' 'proxy_set_header X-Forwarded-Ssl "";' 'proxy_hide_header Content-Security-Policy;' 'proxy_hide_header Strict-Transport-Security;' 'proxy_hide_header X-Content-Type-Options;' 'proxy_hide_header Referrer-Policy;' 'proxy_hide_header Cross-Origin-Opener-Policy;' 'proxy_hide_header Permissions-Policy;' 'proxy_hide_header X-Robots-Tag;'; do
+    check "football proxy has: $fd" has "$fd" "$FPROXY"
+  done
+  refute "football proxy never hides backend Cache-Control" has 'proxy_hide_header +Cache-Control' "$FPROXY"
+  refute "football proxy_pass has no URI part" has 'proxy_pass [^;]*\$[a-z_]+/' "$FPROXY"
+  refute "football proxy has no proxy_cache" has 'proxy_cache ' "$FPROXY"
+  refute "football proxy adds no CORS header" has 'add_header[[:space:]]+Access-Control' "$FPROXY"
+  refute "template/snippet add no CORS header" bash -c "grep -E 'add_header[[:space:]]+Access-Control' '$TPL' '$SNIP' '$FPROXY'"
+  check "template has exact /v1/internal deny returning 404" bash -c "awk '/^[[:space:]]*location = \\/v1\\/internal \\{/{f=1;next} f&&/^[[:space:]]*}/{exit} f{print}' '$TPL' | grep -q 'return 404;'"
+  check "template has ^~ /v1/internal/ deny returning 404" bash -c "awk '/^[[:space:]]*location \\^~ \\/v1\\/internal\\/ \\{/{f=1;next} f&&/^[[:space:]]*}/{exit} f{print}' '$TPL' | grep -q 'return 404;'"
+  check "guard pins the four-variable filter" has "NGINX_ENVSUBST_FILTER.*FOOTBALL_BACKEND_HOST" "$GUARD"
+  check "guard validates FOOTBALL_BACKEND_HOST shape" has 'FOOTBALL_BACKEND_HOST is not an allowed onrender\.com host' "$GUARD"
+  check "guard requires FOOTBALL_BACKEND_HOST in uat" has 'FOOTBALL_BACKEND_HOST is required when CASINO_ENVIRONMENT is uat' "$GUARD"
+  check "verify checks the football backend host line" has 'football_backend_host' "$VERIFY"
 }
 
 guard_run() { # env assignments as args; returns the guard exit code
@@ -159,12 +194,12 @@ test_guard() {
   printf '<html>\n<head>\n%s\n<title>x</title>\n</head>\n</html>\n' "$m" > "$t/index.html"
   check "guard: empty marker passes and copies verbatim" guard_run "$t"
   check "guard: empty copy identical" cmp "$t/index.html" "$t/web/index.html"
-  check "guard: uat passes" guard_run "$t" CASINO_ENVIRONMENT=uat
+  check "guard: uat passes" guard_run "$t" CASINO_ENVIRONMENT=uat FOOTBALL_BACKEND_HOST=football-uat-sportsbook.onrender.com
   check "guard: uat copy has marker once" test "$(grep -oF 'content="uat" />' "$t/web/index.html" | wc -l | tr -d ' ')" = 1
   check "guard: uat copy differs only in the marker line" bash -c "sed 's|content=\"uat\" />|content=\"\" />|' '$t/web/index.html' | cmp -s - '$t/index.html'"
   check "guard: no scratch files left behind" bash -c "! ls '$t/web' | grep -qE 'tmp|verify'"
   chmod 0444 "$t/web/index.html"; : > "$t/web/index.html.tmp"; chmod 0444 "$t/web/index.html.tmp"
-  check "guard: a stale read-only index.html.tmp does not break a restart" guard_run "$t" CASINO_ENVIRONMENT=uat
+  check "guard: a stale read-only index.html.tmp does not break a restart" guard_run "$t" CASINO_ENVIRONMENT=uat FOOTBALL_BACKEND_HOST=football-uat-sportsbook.onrender.com
   check "guard: logs only the marker value" bash -c "grep -q 'marker=uat' '$t/out' && ! grep -q 'onrender' '$t/out'"
   local v
   for v in "" evil.com -a.onrender.com a-.onrender.com a.onrender.com.evil.com A.onrender.com 'a.onrender.com;x' $'a.onrender.com\nb.onrender.com' a.b.onrender.com ' a.onrender.com'; do
@@ -172,6 +207,19 @@ test_guard() {
   done
   check "guard: accepts single-char label" guard_run "$t" BACKEND_HOST=a.onrender.com
   for v in prod UAT " uat" "uat " $'uat\nuat'; do refute "guard: rejects CASINO_ENVIRONMENT=$(printf %q "$v")" guard_run "$t" "CASINO_ENVIRONMENT=$v"; done
+  local fb='football-uat-sportsbook.onrender.com'
+  check "guard: uat passes with FOOTBALL_BACKEND_HOST" guard_run "$t" CASINO_ENVIRONMENT=uat "FOOTBALL_BACKEND_HOST=$fb"
+  refute "guard: uat without FOOTBALL_BACKEND_HOST fails closed" guard_run "$t" CASINO_ENVIRONMENT=uat
+  grep -q 'FOOTBALL_BACKEND_HOST is required when CASINO_ENVIRONMENT is uat' "$t/out" && ok "guard: missing UAT football host names the failure" || bad "guard: missing UAT football host message"
+  refute "guard: uat with empty FOOTBALL_BACKEND_HOST fails closed" guard_run "$t" CASINO_ENVIRONMENT=uat FOOTBALL_BACKEND_HOST=
+  for v in evil.com -a.onrender.com a-.onrender.com a.onrender.com.evil.com A.onrender.com 'a.onrender.com;x' $'a.onrender.com\nb.onrender.com' a.b.onrender.com ' a.onrender.com'; do
+    refute "guard: rejects FOOTBALL_BACKEND_HOST=$(printf %q "$v")" guard_run "$t" "FOOTBALL_BACKEND_HOST=$v"
+    refute "guard: rejects FOOTBALL_BACKEND_HOST=$(printf %q "$v") in uat" guard_run "$t" CASINO_ENVIRONMENT=uat "FOOTBALL_BACKEND_HOST=$v"
+  done
+  refute "guard: rejects a non-onrender FOOTBALL_BACKEND_HOST" guard_run "$t" CASINO_ENVIRONMENT=uat FOOTBALL_BACKEND_HOST=evil.com
+  grep -q 'FOOTBALL_BACKEND_HOST is not an allowed onrender.com host' "$t/out" && ok "guard: malformed football host names the failure" || bad "guard: malformed football host message"
+  check "guard: accepts a single-char football host label in uat" guard_run "$t" CASINO_ENVIRONMENT=uat FOOTBALL_BACKEND_HOST=a.onrender.com
+  check "guard: non-UAT accepts a valid FOOTBALL_BACKEND_HOST" guard_run "$t" "FOOTBALL_BACKEND_HOST=$fb"
   for v in "" http://x.onrender.com https://x.onrender.com/path 'https://x";y' https://x.onrender.com/ https://x.onrender.com:443 https://x.onrender.com:8443 'https://x.onrender.com:'; do
     refute "guard: rejects CASINO_ALLOWED_ORIGIN=$(printf %q "$v")" guard_run "$t" "CASINO_ALLOWED_ORIGIN=$v"
   done
@@ -200,16 +248,28 @@ test_guard() {
 test_verify() {
   local t f v
   t="$(mktemp -d "${TMPDIR:-/tmp}/casino-t.XXXXXX")"; trap 'rm -rf "$t"' RETURN; f="$t/casino.conf"
-  vrun() { env -i PATH="$PATH" CASINO_GUARD_TEST=1 CASINO_RENDERED_CONF="$f" sh "$VERIFY"; }
-  local tail='  set $backend_host "api-uat.onrender.com";'
+  vrun() { env -i PATH="$PATH" CASINO_GUARD_TEST=1 CASINO_RENDERED_CONF="$f" "$@" sh "$VERIFY"; }
+  local tail=$'  set $backend_host "api-uat.onrender.com";\n  set $football_backend_host "football-uat-sportsbook.onrender.com";'
+  local tail_empty=$'  set $backend_host "api-uat.onrender.com";\n  set $football_backend_host "";'
+  local no_fb='  set $backend_host "api-uat.onrender.com";'
   printf '  resolver 127.0.0.11  valid=30s ipv6=off;\n%s\n' "$tail" > "$f"; check "verify: Docker resolver line accepted" vrun
   printf '  resolver 10.0.0.2 [fd00::2] valid=30s ipv6=off;\n%s\n' "$tail" > "$f"; check "verify: IPv4 and IPv6 resolvers accepted" vrun
+  printf '  resolver 127.0.0.11  valid=30s ipv6=off;\n%s\n' "$tail_empty" > "$f"; check "verify: empty football host accepted outside uat" vrun
+  printf '  resolver 127.0.0.11  valid=30s ipv6=off;\n%s\n' "$tail" > "$f"; check "verify: uat accepts a valid football host" vrun CASINO_ENVIRONMENT=uat
   for v in 'resolver ${NGINX_LOCAL_RESOLVERS} valid=30s ipv6=off;' 'resolver  valid=30s ipv6=off;' 'resolver 1.1.1.1; evil valid=30s ipv6=off;' \
     'resolver evil.example valid=30s ipv6=off;' 'resolver 1.1.1.1 valid=30s ipv6=off; resolver 2.2.2.2 valid=30s ipv6=off;'; do
     printf '  %s\n%s\n' "$v" "$tail" > "$f"; refute "verify: rejects $v" vrun
   done
-  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n  set $backend_host "${BACKEND_HOST}";\n' > "$f"; refute "verify: rejects a leftover \${}" vrun
-  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n  set $backend_host "evil.example";\n' > "$f"; refute "verify: rejects a non-onrender backend line" vrun
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n  set $backend_host "${BACKEND_HOST}";\n  set $football_backend_host "football-uat-sportsbook.onrender.com";\n' > "$f"; refute "verify: rejects a leftover \${}" vrun
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n  set $backend_host "evil.example";\n  set $football_backend_host "football-uat-sportsbook.onrender.com";\n' > "$f"; refute "verify: rejects a non-onrender backend line" vrun
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n%s\n' "$no_fb" > "$f"; refute "verify: rejects a missing football host line" vrun
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n%s\n  set $football_backend_host "football-uat-sportsbook.onrender.com";\n' "$tail" > "$f"; refute "verify: rejects a duplicate football host line" vrun
+  for v in 'evil.example' 'A.onrender.com' 'a.b.onrender.com' 'football-uat-sportsbook.onrender.com.evil.com'; do
+    printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n  set $backend_host "api-uat.onrender.com";\n  set $football_backend_host "%s";\n' "$v" > "$f"
+    refute "verify: rejects malformed football host $v" vrun
+  done
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n%s\n' "$tail_empty" > "$f"; refute "verify: uat rejects an empty football host" vrun CASINO_ENVIRONMENT=uat
+  printf '  resolver 1.1.1.1 valid=30s ipv6=off;\n%s\n' "$no_fb" > "$f"; refute "verify: uat rejects a missing football host line" vrun CASINO_ENVIRONMENT=uat
   : > "$f"; refute "verify: rejects an empty config" vrun
   rm -f "$f"; refute "verify: rejects a missing config" vrun
 }
@@ -255,13 +315,13 @@ assert_headers() { # label, response
 test_container() {
   IMG="$1"; WORK="$(mktemp -d "${TMPDIR:-/tmp}/casino-t.XXXXXX")"; NET="casino-t-$$"; trap cleanup EXIT
   docker network create "$NET" >/dev/null
-  local me="https://web-uat.onrender.com" host="stub-uat.onrender.com" host2="stub-other.onrender.com" r
+  local me="https://web-uat.onrender.com" host="stub-uat.onrender.com" fhost="football-uat-sportsbook.onrender.com" host2="stub-other.onrender.com" r
   # --- image facts
   check "image: non-root user 101" test "$(docker image inspect -f '{{.Config.User}}' "$IMG")" = 101
   # nginx:alpine declares EXPOSE 80 and a Dockerfile cannot remove an inherited EXPOSE: 8080 must be present and nothing else but 80.
   check "image: exposes 8080 and nothing beyond the inherited 80" bash -c "p=\$(docker image inspect -f '{{range \$k, \$v := .Config.ExposedPorts}}{{\$k}} {{end}}' '$IMG' | tr ' ' '\n' | grep -v '^\$' | LC_ALL=C sort | tr '\n' ' '); case \"\$p\" in '8080/tcp '|'80/tcp 8080/tcp ') exit 0 ;; *) echo \"exposed: \$p\" >&2; exit 1 ;; esac"
   check "image: OCI revision and source labels" bash -c "docker image inspect -f '{{index .Config.Labels \"org.opencontainers.image.revision\"}} {{index .Config.Labels \"org.opencontainers.image.source\"}}' '$IMG' | grep -qE '^[A-Za-z0-9._-]+ https://github.com/'"
-  check "image: uid 101 can read the template and snippet" docker run --rm --entrypoint sh "$IMG" -c 'test -r /etc/nginx/templates/casino.conf.template && test -r /etc/nginx/snippets/security-headers.conf && test -r /etc/nginx/nginx.conf && test -x /etc/nginx/templates && test -x /etc/nginx/snippets'
+  check "image: uid 101 can read the template and snippet" docker run --rm --entrypoint sh "$IMG" -c 'test -r /etc/nginx/templates/casino.conf.template && test -r /etc/nginx/snippets/security-headers.conf && test -r /etc/nginx/snippets/football-proxy.conf && test -r /etc/nginx/nginx.conf && test -x /etc/nginx/templates && test -x /etc/nginx/snippets'
   check "image: CA bundle exists and is non-empty" docker run --rm --entrypoint sh "$IMG" -c 'test -s /etc/ssl/certs/ca-certificates.crt'
   check "image: no sourcemaps" docker run --rm --entrypoint sh "$IMG" -c 'test -z "$(find /usr/share/nginx/html -name "*.map")"'
   check "image: web root has no index.html" docker run --rm --entrypoint sh "$IMG" -c '! test -e /usr/share/nginx/html/index.html'
@@ -272,11 +332,14 @@ test_container() {
   local g=(docker run --rm --entrypoint sh "${RUNFLAGS[@]}" -e CASINO_GUARD_TEST=1 -e CASINO_INDEX_SRC=/opt/casino/index.html -e CASINO_RUNTIME_DIR=/tmp/g/web
     -e NGINX_ENVSUBST_OUTPUT_DIR=/tmp/g/conf -e CASINO_NGINX_TMP=/tmp/g/tmp -e NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 -e "NGINX_ENVSUBST_FILTER=$FILTER"
     -e CASINO_ALLOWED_ORIGIN=$me)
-  local gout; gout="$("${g[@]}" -e BACKEND_HOST=$host -e CASINO_ENVIRONMENT=uat "$IMG" /docker-entrypoint.d/05-casino-guard.sh 2>&1)" && grep -q 'casino-guard: ok marker=uat' <<<"$gout" && ok "in-image guard: uat marker rewrite and byte-compare pass" || bad "in-image guard uat: $gout"
+  local gout; gout="$("${g[@]}" -e BACKEND_HOST=$host -e FOOTBALL_BACKEND_HOST=$fhost -e CASINO_ENVIRONMENT=uat "$IMG" /docker-entrypoint.d/05-casino-guard.sh 2>&1)" && grep -q 'casino-guard: ok marker=uat' <<<"$gout" && ok "in-image guard: uat marker rewrite and byte-compare pass" || bad "in-image guard uat: $gout"
   gout="$("${g[@]}" -e BACKEND_HOST=$host "$IMG" /docker-entrypoint.d/05-casino-guard.sh 2>&1)" && grep -q 'casino-guard: ok marker=empty' <<<"$gout" && ok "in-image guard: empty marker passes" || bad "in-image guard empty: $gout"
   fails_with "in-image guard: bad BACKEND_HOST is rejected" 'BACKEND_HOST is not an allowed' "${g[@]}" -e BACKEND_HOST=evil.com "$IMG" /docker-entrypoint.d/05-casino-guard.sh
   fails_with "in-image guard: bad CASINO_ENVIRONMENT is rejected" 'CASINO_ENVIRONMENT must be uat or empty' "${g[@]}" -e BACKEND_HOST=$host -e CASINO_ENVIRONMENT=prod "$IMG" /docker-entrypoint.d/05-casino-guard.sh
-  gout="$(docker run --rm --entrypoint sh "${RUNFLAGS[@]}" -e CASINO_GUARD_TEST=1 -e CASINO_RENDERED_CONF=/tmp/c.conf "$IMG" -c "printf '  resolver 127.0.0.11 valid=30s ipv6=off;\n  set \$backend_host \"a.onrender.com\";\n' > /tmp/c.conf && /docker-entrypoint.d/25-casino-verify.sh" 2>&1)" && grep -q 'casino-verify: ok' <<<"$gout" && ok "in-image verify: accepts a well-formed rendered config" || bad "in-image verify: $gout"
+  fails_with "in-image guard: uat without FOOTBALL_BACKEND_HOST is rejected" 'FOOTBALL_BACKEND_HOST is required' "${g[@]}" -e BACKEND_HOST=$host -e CASINO_ENVIRONMENT=uat "$IMG" /docker-entrypoint.d/05-casino-guard.sh
+  fails_with "in-image guard: bad FOOTBALL_BACKEND_HOST is rejected" 'FOOTBALL_BACKEND_HOST is not an allowed' "${g[@]}" -e BACKEND_HOST=$host -e CASINO_ENVIRONMENT=uat -e FOOTBALL_BACKEND_HOST=evil.com "$IMG" /docker-entrypoint.d/05-casino-guard.sh
+  gout="$(docker run --rm --entrypoint sh "${RUNFLAGS[@]}" -e CASINO_GUARD_TEST=1 -e CASINO_RENDERED_CONF=/tmp/c.conf "$IMG" -c "printf '  resolver 127.0.0.11 valid=30s ipv6=off;\n  set \$backend_host \"a.onrender.com\";\n  set \$football_backend_host \"football-uat-sportsbook.onrender.com\";\n' > /tmp/c.conf && /docker-entrypoint.d/25-casino-verify.sh" 2>&1)" && grep -q 'casino-verify: ok' <<<"$gout" && ok "in-image verify: accepts a well-formed rendered config" || bad "in-image verify: $gout"
+  gout="$(docker run --rm --entrypoint sh "${RUNFLAGS[@]}" -e CASINO_GUARD_TEST=1 -e CASINO_ENVIRONMENT=uat -e CASINO_RENDERED_CONF=/tmp/c.conf "$IMG" -c "printf '  resolver 127.0.0.11 valid=30s ipv6=off;\n  set \$backend_host \"a.onrender.com\";\n  set \$football_backend_host \"\";\n' > /tmp/c.conf && /docker-entrypoint.d/25-casino-verify.sh" 2>&1 || true)" && grep -q 'football backend host line is malformed' <<<"$gout" && ok "in-image verify: uat rejects an empty football host" || bad "in-image verify uat empty football: $gout"
   # --- fail closed: bad config exits non-zero (never a timeout) and the entrypoint never reports ready (N1)
   local n=0 spec words
   while IFS= read -r spec; do
@@ -293,6 +356,12 @@ test_container() {
 -e BACKEND_HOST=
 -e CASINO_ENVIRONMENT=prod
 -e CASINO_ENVIRONMENT=UAT
+-e CASINO_ENVIRONMENT=uat
+-e CASINO_ENVIRONMENT=uat -e FOOTBALL_BACKEND_HOST=evil.com
+-e CASINO_ENVIRONMENT=uat -e FOOTBALL_BACKEND_HOST=
+-e FOOTBALL_BACKEND_HOST=-a.onrender.com
+-e FOOTBALL_BACKEND_HOST=a.onrender.com.evil.com
+-e FOOTBALL_BACKEND_HOST=A.onrender.com
 -e CASINO_ALLOWED_ORIGIN=http://x.onrender.com
 -e CASINO_ALLOWED_ORIGIN=https://x.onrender.com:443
 -e NGINX_ENVSUBST_FILTER=^.*$
@@ -309,6 +378,9 @@ SPECS
   openssl req -newkey rsa:2048 -nodes -subj "/CN=$host" -keyout "$WORK/s.key" -out "$WORK/s.csr" >/dev/null 2>&1
   printf 'subjectAltName=DNS:%s\n' "$host" > "$WORK/san.ext"
   openssl x509 -req -in "$WORK/s.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial -days 1 -extfile "$WORK/san.ext" -out "$WORK/s.crt" >/dev/null 2>&1
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$fhost" -keyout "$WORK/f.key" -out "$WORK/f.csr" >/dev/null 2>&1
+  printf 'subjectAltName=DNS:%s\n' "$fhost" > "$WORK/f.san.ext"
+  openssl x509 -req -in "$WORK/f.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -days 1 -extfile "$WORK/f.san.ext" -out "$WORK/f.crt" >/dev/null 2>&1
   cat > "$WORK/stub.conf" <<'CONF'
 server {
   listen 443 ssl;
@@ -330,15 +402,18 @@ server {
   }
 }
 CONF
+  sed -e 's|/certs/s\.crt|/certs/f.crt|' -e 's|/certs/s\.key|/certs/f.key|' "$WORK/stub.conf" > "$WORK/fbstub.conf"
   chmod 0644 "$WORK"/*; chmod 0755 "$WORK"
   docker run -d --name "casino-stub-$$" --label "casino-test=$$" --network "$NET" --network-alias "$host" \
     -v "$WORK/stub.conf:/etc/nginx/conf.d/default.conf:ro" -v "$WORK:/certs:ro" "$STUBBASE" >/dev/null
   docker run -d --name "casino-stub2-$$" --label "casino-test=$$" --network "$NET" --network-alias "$host2" \
     -v "$WORK/stub.conf:/etc/nginx/conf.d/default.conf:ro" -v "$WORK:/certs:ro" "$STUBBASE" >/dev/null
+  docker run -d --name "casino-fbstub-$$" --label "casino-test=$$" --network "$NET" --network-alias "$fhost" \
+    -v "$WORK/fbstub.conf:/etc/nginx/conf.d/default.conf:ro" -v "$WORK:/certs:ro" "$STUBBASE" >/dev/null
   sleep 2
   local ca=(-v "$WORK/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro")
   # --- marker on, SPA fallback, headers, proxy, XFF (trust store replaced by the test CA)
-  fe_start casino-on-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me -e CASINO_ENVIRONMENT=uat "${ca[@]}" || { bad "start marker-on container"; return; }
+  fe_start casino-on-$$ -e BACKEND_HOST=$host -e FOOTBALL_BACKEND_HOST=$fhost -e CASINO_ALLOWED_ORIGIN=$me -e CASINO_ENVIRONMENT=uat "${ca[@]}" || { bad "start marker-on container"; return; }
   local p; for p in / /index.html /lobby /lobby/deep/link; do
     r="$(req "http://127.0.0.1:$PORT$p")"
     [ "$(grep -oF 'content="uat" />' <<<"$r" | wc -l | tr -d ' ')" = 1 ] && ok "marker on: $p serves uat once" || bad "marker on: $p"
@@ -367,8 +442,49 @@ CONF
   hdr_val "$r" Cache-Control | grep -q '^no-store$' && ok "proxy: backend Cache-Control passes through" || bad "proxy cache-control stripped"
   grep -qi 'stub-hdr' <<<"$(grep -vi '^X-Stub-Seen:' <<<"$r")" && bad "a backend security header reached the client" || ok "proxy: none of the seven backend security headers reaches the client"
   grep -qi '^Set-Cookie: rt=abc; Path=/; HttpOnly; Secure; SameSite=Strict' <<<"$r" && ok "proxy: Set-Cookie returns unchanged" || bad "proxy Set-Cookie changed"
+  # --- Football same-origin proxy (ai-task-board#439): Sportsbook exact routes, cleared headers/cookie
+  local u="http://127.0.0.1:$PORT"
+  r="$(req "$u/v1/matches" -H 'X-Forwarded-For: 6.6.6.6' -H 'X-Real-IP: 7.7.7.7' -H "Origin: $me" -H 'Cookie: __Secure-casino_rt=secret')"
+  head -1 <<<"$r" | grep -q ' 200 ' && ok "football proxy: GET /v1/matches 200 from the Sportsbook stub over verified TLS" || bad "football /v1/matches: $(head -1 <<<"$r")"
+  assert_headers "football GET /v1/matches" "$r"
+  grep -q "xff=\[\] xri=\[\] host=\[$fhost\] origin=\[$me\] cookie=\[\]" <<<"$r" && ok "football /v1/matches: Host is the Sportsbook host, Cookie and forwarding headers cleared, Origin forwarded" || bad "football /v1/matches forwarding: $(hdr_val "$r" X-Stub-Seen)"
+  hdr_val "$r" Cache-Control | grep -q '^no-store$' && ok "football: backend Cache-Control passes through" || bad "football cache-control stripped"
+  grep -qi 'stub-hdr' <<<"$(grep -vi '^X-Stub-Seen:' <<<"$r")" && bad "a backend security header reached the client on football" || ok "football: none of the seven backend security headers reaches the client"
+  r="$(req -X POST -d '{}' -H "Origin: $me" -H 'Cookie: rt=abc123' -H 'X-Casino-Client: web' "$u/v1/bets")"
+  head -1 <<<"$r" | grep -q ' 200 ' && ok "football proxy: POST /v1/bets 200 from the Sportsbook stub" || bad "football POST /v1/bets: $(head -1 <<<"$r")"
+  assert_headers "football POST /v1/bets" "$r"
+  grep -q "xff=\[\] xri=\[\] host=\[$fhost\] origin=\[$me\] cookie=\[\] client=\[web\] method=\[POST\]" <<<"$r" && ok "football /v1/bets: POST reaches Sportsbook with Host=football, Cookie cleared, Origin/X-Casino-Client kept, method kept" || bad "football POST /v1/bets forwarding: $(hdr_val "$r" X-Stub-Seen)"
+  for p in '/v1/bets?page=0&pageSize=20' '/v1/bets/bet-123' '/v1/bets/'; do
+    r="$(req "$u$p" -H "Origin: $me" -H 'Cookie: rt=abc123')"
+    expect "football proxy: GET $p reaches Sportsbook" "$r" 200 yes
+    grep -q "host=\[$fhost\]" <<<"$(hdr_val "$r" X-Stub-Seen)" && ! grep -q 'cookie=\[rt=' <<<"$(hdr_val "$r" X-Stub-Seen)" && ok "football $p: Host=football and Cookie cleared" || bad "football $p forwarding: $(hdr_val "$r" X-Stub-Seen)"
+  done
+  # Engine API paths and non-exact matches must NOT go to the Sportsbook (stay on /v1/ -> BACKEND_HOST)
+  for p in /v1/matches/active /v1/matches/series-1/snapshot /v1/matches/ /v1/matchesX /v1/betsX; do
+    r="$(req "$u$p" -H "Origin: $me")"
+    expect "non-Sportsbook path $p stays on the casino backend" "$r" 200 yes
+    grep -q "host=\[$host\]" <<<"$(hdr_val "$r" X-Stub-Seen)" && ! grep -qF "$fhost" <<<"$(hdr_val "$r" X-Stub-Seen)" && ok "$p routed to BACKEND_HOST, not Sportsbook" || bad "$p routing: $(hdr_val "$r" X-Stub-Seen)"
+  done
+  # --- Origin edge rule applies unchanged to the football routes
+  for p in /v1/matches /v1/bets /v1/bets/bet-123; do
+    for m in GET POST; do
+      if [ "$m" = POST ]; then r="$(req -X POST -d '{}' -H 'Origin: https://evil.example' "$u$p")"; else r="$(req -H 'Origin: https://evil.example' "$u$p")"; fi
+      expect "foreign Origin $m $p refused at the edge" "$r" 403 no; assert_headers "football 403 $m $p" "$r"
+    done
+  done
+  expect "football near-miss Origin refused at the edge" "$(req -X POST -d '{}' -H "Origin: $me.evil.example" "$u/v1/bets")" 403 no
+  # --- internal API edge deny (ai-task-board#439): 404 on the normalized path, never reaches a stub
+  for p in /v1/internal /v1/internal/ /v1/internal/wallets/player-1/wagers /v1/internal/wallets/player-1/refunds /v1/internal/wallets/player-1/payouts; do
+    r="$(req -X POST -d '{}' -H "Origin: $me" "$u$p")"
+    expect "edge denies $p with 404" "$r" 404 no; assert_headers "internal 404 $p" "$r"
+  done
+  for p in '//v1/internal/wallets/player-1/wagers' '/v1/foo/../internal/wallets/player-1/wagers' '/%76%31/internal/wallets/player-1/wagers'; do
+    r="$(req --path-as-is -X POST -d '{}' -H "Origin: $me" "$u$p")"
+    expect "edge denies normalized internal path $p with 404" "$r" 404 no; assert_headers "internal normalized 404" "$r"
+  done
+  expect "internal deny ignores a foreign Origin (still 404, not proxied)" "$(req -X POST -d '{}' -H 'Origin: https://evil.example' "$u/v1/internal/wallets/player-1/wagers")" 404 no
   # --- Origin edge rule (built for ALL methods; the owner decision on safe methods is pending)
-  local u="http://127.0.0.1:$PORT" m o
+  local m o
   expect "no Origin GET /v1/x" "$(req "$u/v1/x")" 200 yes
   expect "no Origin POST /v1/x" "$(req -X POST -d '{}' "$u/v1/x")" 200 yes
   expect "matching Origin GET /v1/x" "$(req -H "Origin: $me" "$u/v1/x")" 200 yes
@@ -410,8 +526,9 @@ CONF
   local cfg; cfg="$(docker exec casino-on-$$ nginx -T 2>/dev/null)"
   grep -qE '^\s*resolver [0-9\[]' <<<"$cfg" && ok "resolver rendered with an address" || bad "resolver not rendered"
   grep -q '\${' <<<"$(docker exec casino-on-$$ cat /tmp/casino-nginx/casino.conf)" && bad "unreplaced \${} in rendered config" || ok "rendered config fully substituted"
+  docker exec casino-on-$$ cat /tmp/casino-nginx/casino.conf | grep -qF "set \$football_backend_host \"$fhost\";" && ok "rendered config substitutes FOOTBALL_BACKEND_HOST" || bad "rendered config missing football host"
   alog="$(docker logs casino-on-$$ 2>&1 || true)" # re-captured after the nginx -T and cat execs
-  log_clean "$alog" "$host|$me|PATH=" && ok "logs are non-empty and contain no hostnames, origins or env dumps" || bad "logs empty or leak config"
+  log_clean "$alog" "$host|$fhost|$me|PATH=" && ok "logs are non-empty and contain no hostnames, origins or env dumps" || bad "logs empty or leak config"
   # --- marker off (unset), read-only flags already applied
   fe_start casino-off-$$ -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start marker-off container"; return; }
   for p in / /lobby; do
@@ -429,9 +546,14 @@ CONF
   fe_start casino-san-$$ -e BACKEND_HOST=$host2 -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start SAN-mismatch container"; return; }
   r="$(req "http://127.0.0.1:$PORT/v1/ping")"
   expect "certificate for a different SAN is refused (hostname verification)" "$r" 502 no
+  fe_start casino-fb-san-$$ -e BACKEND_HOST=$host -e FOOTBALL_BACKEND_HOST=$host2 -e CASINO_ALLOWED_ORIGIN=$me "${ca[@]}" || { bad "start football SAN-mismatch container"; return; }
+  r="$(req "http://127.0.0.1:$PORT/v1/matches")"
+  expect "football certificate for a different SAN is refused (hostname verification)" "$r" 502 no
+  r="$(req "http://127.0.0.1:$PORT/v1/ping")"
+  expect "backend route still reaches BACKEND_HOST while football TLS is refused" "$r" 200 yes
   # --- restart without tmpfs: stale read-only files from the first start must not break the second
   docker run -d --name "casino-rst-$$" --label "casino-test=$$" --network "$NET" -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges \
-    -e BACKEND_HOST=$host -e CASINO_ALLOWED_ORIGIN=$me -e CASINO_ENVIRONMENT=uat "$IMG" >/dev/null
+    -e BACKEND_HOST=$host -e FOOTBALL_BACKEND_HOST=$fhost -e CASINO_ALLOWED_ORIGIN=$me -e CASINO_ENVIRONMENT=uat "$IMG" >/dev/null
   PORT="$(docker port "casino-rst-$$" 8080/tcp | head -1 | sed 's/.*://')"; wait_health "$PORT" || bad "first start before restart"
   docker restart "casino-rst-$$" >/dev/null
   PORT="$(docker port "casino-rst-$$" 8080/tcp | head -1 | sed 's/.*://')" # the published port can change on restart

@@ -44,11 +44,20 @@ case "$origin" in *[!a-z0-9.:/-]*) die "CASINO_ALLOWED_ORIGIN has forbidden char
 printf '%s\n' "$origin" | grep -Eq '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' || die "CASINO_ALLOWED_ORIGIN is not an https origin"
 
 # 3. Template filter must be exactly the variable list, so env substitution cannot widen (N2).
-[ "${NGINX_ENVSUBST_FILTER:-}" = '^(BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$' ] || die "NGINX_ENVSUBST_FILTER was changed"
+[ "${NGINX_ENVSUBST_FILTER:-}" = '^(BACKEND_HOST|FOOTBALL_BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$' ] || die "NGINX_ENVSUBST_FILTER was changed"
 
 # 4. Environment marker allowlist: uat or empty (unset counts as empty); anything else fails.
 env="${CASINO_ENVIRONMENT:-}"
 case "$env" in "" | uat) ;; *) die "CASINO_ENVIRONMENT must be uat or empty" ;; esac
+
+# 4b. FOOTBALL_BACKEND_HOST: required in uat; optional (empty) outside uat so the shared image still
+# starts; when set it must have the same one-label onrender.com shape as BACKEND_HOST (#439/#435).
+fb="${FOOTBALL_BACKEND_HOST:-}"
+if [ "$env" = uat ] && [ -z "$fb" ]; then die "FOOTBALL_BACKEND_HOST is required when CASINO_ENVIRONMENT is uat"; fi
+if [ -n "$fb" ]; then
+  case "$fb" in *[!a-z0-9.-]*) die "FOOTBALL_BACKEND_HOST has forbidden characters" ;; esac
+  printf '%s\n' "$fb" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.onrender\.com$' || die "FOOTBALL_BACKEND_HOST is not an allowed onrender.com host"
+fi
 
 # 5. Exactly one marker element, and exactly one empty marker, in the built index.html.
 [ -f "$SRC" ] || die "built index.html is missing"
