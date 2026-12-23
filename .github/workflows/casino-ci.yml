@@ -404,3 +404,11 @@ jobs:
       - name: Frontend dependency audit (production deps, high and critical)
         working-directory: casino/frontend
         run: npm audit --omit=dev --audit-level=high
+      # CVE-2026-118028 follow-up: slot-engine has no image scan here, so scan its locked dependencies. Blocking.
+      - name: Trivy scan slot-engine dependency lockfile
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: casino-games/slot-engine/backend/gradle.lockfile
+          severity: CRITICAL,HIGH
+          exit-code: "1"
