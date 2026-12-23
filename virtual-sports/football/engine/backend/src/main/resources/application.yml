@@ -21,6 +21,8 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     admin:
       auto-create: ${KAFKA_ADMIN_AUTO_CREATE:false}
+    properties:
+      security.protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
     producer:
       acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer

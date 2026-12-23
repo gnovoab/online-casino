@@ -1,0 +1,468 @@
+package com.gnovoab.virtualsports.football.engine.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.Objects;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.bootstrap.DefaultBootstrapContext;
+import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.mock.env.MockPropertySource;
+
+@DisplayName("Engine UAT startup guard (board #441 / #435)")
+class FootballUatStartupValidatorTest {
+
+  private static final String NEON = "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech";
+  private static final String DB =
+      NEON
+          + "/football_engine?sslmode=verify-full"
+          + "&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory";
+  private static final String ERRORS = "https://uat.example.test/errors";
+
+  private static MockEnvironment valid() {
+    MockEnvironment env = new MockEnvironment();
+    env.setActiveProfiles("uat");
+    env.setProperty("server.port", "8081");
+    env.setProperty("management.endpoints.web.exposure.include", "health");
+    env.setProperty("management.endpoint.health.show-details", "never");
+    env.setProperty("management.endpoint.health.probes.enabled", "true");
+    env.setProperty("spring.datasource.url", DB);
+    env.setProperty("spring.datasource.username", "football_engine_app");
+    env.setProperty("spring.datasource.password", "db-password");
+    env.setProperty("spring.flyway.user", "football_engine_flyway");
+    env.setProperty("spring.flyway.password", "flyway-password");
+    env.setProperty("spring.datasource.hikari.connection-init-sql", "SET lock_timeout = '5000ms'");
+    env.setProperty("spring.kafka.bootstrap-servers", "seed-uat.redpanda.com:9092");
+    env.setProperty("spring.kafka.properties.security.protocol", "SASL_SSL");
+    env.setProperty("spring.kafka.properties.sasl.mechanism", "SCRAM-SHA-256");
+    env.setProperty("spring.kafka.properties.sasl.jaas.config", "jaas-config");
+    env.setProperty("football.errors.problem-type-base-uri", ERRORS);
+    env.setProperty("engine.scheduler.enabled", "true");
+    env.setProperty("engine.relay.enabled", "true");
+    env.setProperty("engine.scheduler.replica-id", "engine-uat-1");
+    env.setProperty("engine.scheduler.match-duration-minutes", "5");
+    env.setProperty("engine.scheduler.fixture-lead-minutes", "5");
+    env.setProperty("engine.scheduler.lease-ttl-seconds", "30");
+    env.setProperty("engine.scheduler.odds-refresh-seconds", "10");
+    env.setProperty("engine.scheduler.odds-validity-seconds", "30");
+    env.setProperty("engine.scheduler.claim-batch-size", "5");
+    return env;
+  }
+
+  private static void rejected(Consumer<MockEnvironment> mutation, String fragment) {
+    MockEnvironment env = valid();
+    mutation.accept(env);
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed): ")
+        .hasMessageContaining(fragment);
+  }
+
+  private static void rejected(String key, String value, String fragment) {
+    rejected(e -> e.setProperty(key, value), fragment);
+  }
+
+  private static MockEnvironment without(String key) {
+    MockEnvironment env = valid();
+    MockPropertySource source =
+        (MockPropertySource)
+            Objects.requireNonNull(
+                env.getPropertySources()
+                    .get(MockPropertySource.MOCK_PROPERTIES_PROPERTY_SOURCE_NAME));
+    source.getSource().remove(key);
+    return env;
+  }
+
+  @Test
+  @DisplayName("a fully valid uat configuration starts")
+  void validConfigurationAccepted() {
+    assertThatCode(() -> FootballUatStartupValidator.validate(valid())).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("non-uat environments are ignored")
+  void nonUatIgnored() {
+    MockEnvironment env = new MockEnvironment();
+    env.setActiveProfiles("dev");
+    env.setProperty("spring.datasource.url", "jdbc:postgresql://localhost/engine");
+    assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("listener validates the prepared environment")
+  void listenerValidatesEnvironment() {
+    MockEnvironment bad = valid();
+    bad.setProperty("spring.datasource.url", "jdbc:postgresql://localhost/engine");
+    ApplicationEnvironmentPreparedEvent event =
+        new ApplicationEnvironmentPreparedEvent(
+            new DefaultBootstrapContext(), new SpringApplication(), new String[0], bad);
+    assertThatThrownBy(() -> new FootballUatStartupValidator().onApplicationEvent(event))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("spring.datasource.url");
+  }
+
+  @Test
+  @DisplayName("every violation is reported together and values never appear")
+  void reportsAllViolationsWithoutValues() {
+    MockEnvironment env = valid();
+    env.setProperty("spring.datasource.password", "super-secret-password");
+    env.setProperty("spring.kafka.properties.sasl.jaas.config", "super-secret-jaas");
+    env.setProperty("spring.datasource.url", NEON + "/engine?sslmode=disable");
+    env.setProperty("football.errors.problem-type-base-uri", "http://localhost/errors");
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+        .hasMessageContaining("spring.datasource.url")
+        .hasMessageContaining("football.errors.problem-type-base-uri")
+        .hasMessageNotContaining("super-secret")
+        .hasMessageNotContaining("localhost")
+        .hasMessageNotContaining("sslmode=disable")
+        .hasMessageNotContaining("ep-uat-1");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"spring.kafka.properties.sasl.jaas.config"})
+  @DisplayName("Kafka jaas secret value is never echoed")
+  void jaasValueNotEchoed(String key) {
+    MockEnvironment env = valid();
+    env.setProperty(key, "   ");
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+        .hasMessageContaining(key)
+        .hasMessageNotContaining("   ");
+  }
+
+  @Test
+  @DisplayName("uat combined with dev or preview is rejected")
+  void profilesRejected() {
+    rejected(e -> e.setActiveProfiles("uat", "dev"), "dev profile");
+    rejected(e -> e.setActiveProfiles("uat", "preview"), "preview profile");
+    rejected("football.preview.enabled", "true", "football.preview.enabled");
+  }
+
+  @Test
+  @DisplayName("management exposure must be health only and health details never")
+  void managementPostureEnforced() {
+    rejected("management.endpoints.web.exposure.include", "health,prometheus", "exposure.include");
+    rejected("management.endpoints.web.exposure.include", "*", "exposure.include");
+    rejected("management.endpoints.web.exposure.include", "", "exposure.include");
+    rejected("management.endpoint.health.show-details", "always", "show-details");
+    rejected("management.endpoint.health.show-details", "", "show-details");
+    rejected("management.endpoint.health.probes.enabled", "false", "probes.enabled");
+    rejected(e -> e.setProperty("management.endpoint.health.probes.enabled", ""), "probes.enabled");
+    MockEnvironment env = valid();
+    env.setProperty("management.endpoints.web.exposure.include", " HEALTH ");
+    env.setProperty("management.endpoint.health.show-details", "NEVER");
+    assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("springdoc and insecure-http switches are rejected when truthy")
+  void unsafeSwitchesRejected() {
+    for (String key :
+        new String[] {
+          "football.security.allow-insecure-http",
+          "springdoc.api-docs.enabled",
+          "springdoc.swagger-ui.enabled",
+          "spring.kafka.admin.auto-create",
+          "football.kafka.topics.auto-create",
+          "engine.snapshot.enabled"
+        }) {
+      rejected(key, "true", key);
+    }
+    for (String truthy : new String[] {"true", "TRUE", "1", "yes", "on"}) {
+      rejected("football.security.allow-insecure-http", truthy, "allow-insecure-http");
+    }
+    for (String falsy : new String[] {"false", "0", "no", "off"}) {
+      MockEnvironment env = valid();
+      env.setProperty("football.security.allow-insecure-http", falsy);
+      assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+    }
+    rejected("springdoc.api-docs.enabled", "maybe", "must be a boolean value");
+  }
+
+  @Test
+  @DisplayName("server.port must be a valid TCP port and missing server.port is rejected")
+  void serverPortValidated() {
+    rejected("server.port", "0", "server.port");
+    rejected("server.port", "65536", "server.port");
+    rejected("server.port", "abc", "server.port");
+    rejected("server.port", " ", "server.port");
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(without("server.port")))
+        .hasMessageContaining("server.port");
+  }
+
+  @Test
+  @DisplayName("missing, blank or unresolved datasource URL is reported as must be set")
+  void datasourceUrlMissing() {
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(without("spring.datasource.url")))
+        .hasMessageContaining("spring.datasource.url must be set");
+    rejected("spring.datasource.url", "   ", "spring.datasource.url must be set");
+    rejected("spring.datasource.url", "${DB_URL}", "spring.datasource.url must be set");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "mysql://ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=verify-full",
+        "jdbc:postgresql://localhost:5432/football_engine?sslmode=verify-full",
+        "jdbc:postgresql://127.0.0.1/football_engine?sslmode=verify-full",
+        "jdbc:postgresql://ep-uat-1-pooler.eu-west-2.aws.neon.tech/football_engine?sslmode=verify-full",
+        "jdbc:postgresql://user@ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=verify-full",
+        "jdbc:postgresql://user:pw@ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=verify-full",
+        "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech.evil.test/football_engine?sslmode=verify-full",
+        "jdbc:postgresql:///football_engine?sslmode=verify-full",
+        "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=verify-full ",
+        " jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=verify-full"
+      })
+  @DisplayName("bad datasource URL hosts, schemes or whitespace are rejected")
+  void datasourceUrlRejected(String url) {
+    rejected("spring.datasource.url", url, "spring.datasource.url");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "?sslmode=disable",
+        "?sslmode=verify-full-not",
+        "?sslmode=verify-full&sslmode=verify-full",
+        "?sslmode=verify-full&sslmode=disable",
+        "?sslmode=verify-full&foo=bar",
+        "?sslmode=verify-full&connectTimeout=",
+        "?sslmode=verify-full&connectTimeout",
+        "?sslmode=verify-full&",
+        "?sslmode=verify-full&&connectTimeout=10",
+        "?sslmode=verify-full&sslfactory=com.evil.Factory",
+        "?sslmode=verify-full&sslfactory=org.postgresql.ssl.NonValidatingFactory",
+        "?sslmode=verify-full&sslfactory=",
+        "?foo=sslmode=verify-full",
+        "?SSLMODE=verify-full"
+      })
+  @DisplayName("datasource URL parameters must be unique, allowlisted and verify-full")
+  void datasourceParamsRejected(String query) {
+    rejected("spring.datasource.url", NEON + "/football_engine" + query, "spring.datasource.url");
+  }
+
+  @Test
+  @DisplayName("direct Neon URLs with allowlisted parameters are accepted")
+  void datasourceUrlAcceptedVariants() {
+    for (String url :
+        new String[] {
+          NEON + "/football_engine?sslmode=verify-full",
+          NEON + "/football_engine?sslmode=verify-full&sslfactory=org.postgresql.ssl.LibPQFactory",
+          NEON + ":5432/football_engine?sslmode=verify-full&connectTimeout=10&socketTimeout=30",
+          "jdbc:postgresql://ep-uat-1.c-2.us-east-2.aws.neon.tech/football_engine?sslmode=verify-full"
+        }) {
+      MockEnvironment env = valid();
+      env.setProperty("spring.datasource.url", url);
+      assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"spring.datasource.hikari.jdbc-url", "spring.flyway.url"})
+  @DisplayName("alternate datasource URL overrides are rejected")
+  void datasourceOverridesRejected(String key) {
+    rejected(key, "jdbc:postgresql://evil.example/football_engine", key);
+    MockEnvironment env = valid();
+    env.setProperty(key, "");
+    assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("Hikari data-source-properties map is rejected when non-empty")
+  void dataSourcePropertiesRejected() {
+    rejected(
+        "spring.datasource.hikari.data-source-properties.sslmode",
+        "disable",
+        "data-source-properties");
+  }
+
+  @Test
+  @DisplayName("connection-init-sql must keep a positive lock_timeout")
+  void connectionInitSqlValidated() {
+    rejected(
+        "spring.datasource.hikari.connection-init-sql", "SET lock_timeout = '0ms'", "lock_timeout");
+    rejected("spring.datasource.hikari.connection-init-sql", "SELECT 1", "connection-init-sql");
+    rejected("spring.datasource.hikari.connection-init-sql", "", "connection-init-sql");
+  }
+
+  @Test
+  @DisplayName("runtime and Flyway roles and passwords are validated")
+  void databaseRolesAndPasswordsValidated() {
+    rejected("spring.datasource.username", "other_user", "spring.datasource.username");
+    rejected("spring.flyway.user", "other_user", "spring.flyway.user");
+    rejected("spring.datasource.password", " ", "spring.datasource.password");
+    rejected("spring.flyway.password", "", "spring.flyway.password");
+    assertThatThrownBy(
+            () -> FootballUatStartupValidator.validate(without("spring.datasource.password")))
+        .hasMessageContaining("spring.datasource.password");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "localhost:9092",
+        "127.0.0.1:9092",
+        "0.0.0.0:9092",
+        "broker:9092",
+        "broker.example:",
+        "broker.example:0",
+        "broker.example:65536",
+        "broker.example:abc",
+        "broker.example:123456",
+        ":9092",
+        "broker.example:9092,"
+      })
+  @DisplayName("Kafka bootstrap servers must be non-local host:port entries")
+  void kafkaBootstrapRejected(String bootstrap) {
+    rejected("spring.kafka.bootstrap-servers", bootstrap, "bootstrap-servers");
+  }
+
+  @Test
+  @DisplayName("Kafka bootstrap accepts one or more external brokers")
+  void kafkaBootstrapAccepted() {
+    MockEnvironment env = valid();
+    env.setProperty(
+        "spring.kafka.bootstrap-servers",
+        "seed-1.uat.redpanda.com:9092,seed-2.uat.redpanda.com:9093");
+    assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("Kafka protocol must be SASL_SSL or SSL and SCRAM mechanism with jaas")
+  void kafkaSecurityValidated() {
+    rejected("spring.kafka.properties.security.protocol", "PLAINTEXT", "security.protocol");
+    rejected("spring.kafka.properties.security.protocol", "", "security.protocol");
+    rejected("spring.kafka.properties.sasl.mechanism", "PLAIN", "sasl.mechanism");
+    rejected("spring.kafka.properties.sasl.mechanism", "SCRAM-SHA-1", "sasl.mechanism");
+    rejected("spring.kafka.properties.sasl.mechanism", "", "sasl.mechanism");
+    rejected("spring.kafka.properties.sasl.jaas.config", "   ", "sasl.jaas.config");
+    MockEnvironment validScram512 = valid();
+    validScram512.setProperty("spring.kafka.properties.sasl.mechanism", "SCRAM-SHA-512");
+    assertThatCode(() -> FootballUatStartupValidator.validate(validScram512))
+        .doesNotThrowAnyException();
+    MockEnvironment ssl = valid();
+    ssl.setProperty("spring.kafka.properties.security.protocol", "SSL");
+    ssl.setProperty("spring.kafka.properties.sasl.mechanism", "");
+    ssl.setProperty("spring.kafka.properties.sasl.jaas.config", "");
+    assertThatCode(() -> FootballUatStartupValidator.validate(ssl)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("per-client Kafka security overrides are rejected in uat")
+  void kafkaPerClientOverridesRejected() {
+    for (String type : new String[] {"admin", "producer", "consumer"}) {
+      for (String prop : new String[] {"security.protocol", "sasl.mechanism", "sasl.jaas.config"}) {
+        String key = "spring.kafka." + type + ".properties." + prop;
+        rejected(key, "override", key);
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("error base URI must be a non-loopback https URL")
+  void errorBaseUriValidated() {
+    for (String bad :
+        new String[] {
+          "",
+          "   ",
+          "http://uat.example.test/errors",
+          "https://localhost/errors",
+          "https://127.0.0.1/errors",
+          "https://[::1]/errors",
+          "https://*.example.test/errors",
+          "https://user:pw@uat.example.test/errors",
+          " https://uat.example.test/errors",
+          "https://uat.example.test/errors ",
+          "https://",
+          "not a uri"
+        }) {
+      rejected("football.errors.problem-type-base-uri", bad, "problem-type-base-uri");
+    }
+    assertThatThrownBy(() ->
+            FootballUatStartupValidator.validate(without("football.errors.problem-type-base-uri")))
+        .hasMessageContaining("problem-type-base-uri");
+    MockEnvironment env = valid();
+    env.setProperty("football.errors.problem-type-base-uri", "HTTPS://UAT.EXAMPLE.TEST/errors");
+    assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("scheduler and relay switches must be true")
+  void engineRunSwitchesRequired() {
+    rejected("engine.scheduler.enabled", "false", "engine.scheduler.enabled");
+    rejected("engine.relay.enabled", "no", "engine.relay.enabled");
+    rejected("engine.scheduler.enabled", "maybe", "must be a boolean value");
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(without("engine.relay.enabled")))
+        .hasMessageContaining("engine.relay.enabled");
+  }
+
+  @Test
+  @DisplayName("replica id must be non-blank and not engine-local")
+  void replicaIdValidated() {
+    rejected("engine.scheduler.replica-id", "", "replica-id");
+    rejected("engine.scheduler.replica-id", "   ", "replica-id");
+    rejected("engine.scheduler.replica-id", "engine-local", "replica-id");
+    MockEnvironment env = valid();
+    env.setProperty("engine.scheduler.replica-id", "engine-uat-2");
+    assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("match duration and fixture lead must be practical and ordered")
+  void schedulerDurationsValidated() {
+    rejected("engine.scheduler.match-duration-minutes", "0", "match-duration-minutes");
+    rejected("engine.scheduler.match-duration-minutes", "16", "match-duration-minutes");
+    rejected("engine.scheduler.fixture-lead-minutes", "0", "fixture-lead-minutes");
+    rejected(
+        e -> {
+          e.setProperty("engine.scheduler.match-duration-minutes", "4");
+          e.setProperty("engine.scheduler.fixture-lead-minutes", "5");
+        },
+        "fixture-lead-minutes");
+    rejected("engine.scheduler.match-duration-minutes", "abc", "must be an integer value");
+    rejected("engine.scheduler.claim-batch-size", "abc", "must be an integer value");
+    assertThatThrownBy(() ->
+            FootballUatStartupValidator.validate(
+                without("engine.scheduler.match-duration-minutes")))
+        .hasMessageContaining("match-duration-minutes");
+    MockEnvironment bounds = valid();
+    bounds.setProperty("engine.scheduler.match-duration-minutes", "1");
+    bounds.setProperty("engine.scheduler.fixture-lead-minutes", "1");
+    assertThatCode(() -> FootballUatStartupValidator.validate(bounds)).doesNotThrowAnyException();
+    MockEnvironment upper = valid();
+    upper.setProperty("engine.scheduler.match-duration-minutes", "15");
+    upper.setProperty("engine.scheduler.fixture-lead-minutes", "15");
+    assertThatCode(() -> FootballUatStartupValidator.validate(upper)).doesNotThrowAnyException();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "engine.scheduler.lease-ttl-seconds",
+        "engine.scheduler.odds-refresh-seconds",
+        "engine.scheduler.odds-validity-seconds",
+        "engine.scheduler.claim-batch-size"
+      })
+  @DisplayName("engine scheduler positive integer bounds are enforced")
+  void schedulerPositiveIntegersEnforced(String key) {
+    rejected(key, "0", key);
+    rejected(key, "-1", key);
+    rejected(key, "junk", "must be an integer value");
+  }
+
+  @Test
+  @DisplayName("engine topic constants match ADR-FB-04")
+  void topicConstantsMatchAdrFb04() {
+    assertThat(KafkaTopicConfig.MATCH_EVENTS_TOPIC).isEqualTo("vs.soccer.match-events.v1");
+    assertThat(KafkaTopicConfig.CONTROL_TOPIC).isEqualTo("vs.soccer.control.v1");
+  }
+}
