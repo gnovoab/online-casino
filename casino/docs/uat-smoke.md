@@ -93,3 +93,5 @@ The window expiry or the kill switch (`UAT_ENABLED=false`) stops this workflow t
 It is not yet in `casino-ci.yml` (that file is shared with the deploy PR; adding the line is a tracked board follow-up).
 The tests assert, among others, that the workflow has no `environment:` key, that `dry_run` defaults to true and `run_ip_probe` to false, and that curl is only
 called with an allow-list of flags.
+
+An agent can start this workflow without an owner click through `casino/scripts/uat/uat-dispatch.sh` (GitHub App `casino-uat-dispatch`, Actions write on this repository only; ai-task-board#276). It starts `uat-smoke.yml` on `main` only. Its tests are `bash casino/scripts/uat/uat-dispatch.test.sh` (offline, not yet in `casino-ci.yml`: tracked follow-up).
