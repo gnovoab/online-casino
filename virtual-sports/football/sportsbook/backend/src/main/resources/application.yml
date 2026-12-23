@@ -21,8 +21,7 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     admin:
       auto-create: ${KAFKA_ADMIN_AUTO_CREATE:false}
-    properties:
-      security.protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+    properties: {security.protocol: "${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}"}
     consumer:
       group-id: virtual-football-sportsbook-v1
       auto-offset-reset: earliest

@@ -314,10 +314,15 @@ class FootballUatStartupValidatorTest {
         "",
         "localhost:9092",
         "localhost.:9092",
+        "localhost..:9092",
+        "uat.localhost:9092",
         "127.0.0.1:9092",
         "[::ffff:127.0.0.1]:9092",
         "foo.localhost:9092",
         "localhost.localdomain:9092",
+        "0x7f.0.0.1:9092",
+        "0177.0.0.1:9092",
+        "127.1:9092",
         "0.0.0.0:9092",
         "broker:9092",
         "broker.example:",
@@ -435,6 +440,68 @@ class FootballUatStartupValidatorTest {
   }
 
   @Test
+  @DisplayName("bracket-indexed Kafka map keys and indexed bootstrap overrides are rejected")
+  void kafkaBracketAndIndexedOverridesRejected() {
+    for (String key :
+        new String[] {
+          "spring.kafka.properties.[security.protocol]",
+          "spring.kafka.properties[bootstrap.servers]",
+          "spring.kafka.consumer.properties[security.protocol]",
+          "spring.kafka.consumer.properties.[ssl.endpoint.identification.algorithm]",
+          "spring.kafka.producer.properties.[bootstrap.servers]",
+          "spring.kafka.streams.properties.[security.protocol]",
+          "spring.kafka.admin.bootstrap-servers[0]",
+          "spring.kafka.consumer.bootstrap-servers[0]",
+          "spring.kafka.producer.bootstrap-servers[0]",
+          "spring.kafka.bootstrap-servers[0]"
+        }) {
+      rejected(key, "value", key.replace('-', '.'));
+    }
+    MockEnvironment env = valid();
+    env.getPropertySources()
+        .addFirst(
+            new MockPropertySource("spring.application.json")
+                .withProperty("spring.kafka.properties.[security.protocol]", "PLAINTEXT"));
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("spring.kafka.properties.[security.protocol]")
+        .hasMessageNotContaining("PLAINTEXT");
+  }
+
+  @Test
+  @DisplayName("dash-omitted env bootstrap overrides are rejected")
+  void kafkaDashOmittedEnvBootstrapRejected() {
+    for (String envKey :
+        new String[] {
+          "SPRING_KAFKA_PRODUCER_BOOTSTRAPSERVERS",
+          "SPRING_KAFKA_ADMIN_BOOTSTRAPSERVERS",
+          "SPRING_KAFKA_CONSUMER_BOOTSTRAPSERVERS",
+          "SPRING_KAFKA_STREAMS_BOOTSTRAPSERVERS"
+        }) {
+      MockEnvironment env = valid();
+      env.getPropertySources()
+          .addFirst(
+              new SystemEnvironmentPropertySource(
+                  "testSystemEnvironment", Map.<String, Object>of(envKey, "localhost:9092")));
+      assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageNotContaining("localhost");
+    }
+  }
+
+  @Test
+  @DisplayName("consumer properties map cannot override guarded consumer invariants")
+  void consumerPropertiesMapOverridesRejected() {
+    for (String prop : new String[] {"enable.auto.commit", "group.id", "auto.offset.reset"}) {
+      rejected(
+          "spring.kafka.consumer.properties." + prop,
+          "override",
+          "spring.kafka.consumer.properties." + prop);
+      rejected("spring.kafka.properties." + prop, "override", "spring.kafka.properties." + prop);
+    }
+  }
+
+  @Test
   @DisplayName("present blank dedicated and property-map Kafka overrides are rejected")
   void kafkaDedicatedBlankOverridesRejected() {
     for (String key :
@@ -509,7 +576,9 @@ class FootballUatStartupValidatorTest {
             "http://uat.example.test/path",
             "https://localhost/path",
             "https://localhost./path",
+            "https://localhost../path",
             "https://foo.localhost/path",
+            "https://uat.localhost/path",
             "https://localhost.localdomain/path",
             "https://foo.localhost.localdomain/path",
             "https://127.0.0.1/path",
@@ -519,6 +588,11 @@ class FootballUatStartupValidatorTest {
             "https://[::ffff:127.0.0.1]/path",
             "https://[::ffff:7f00:1]/path",
             "https://2130706433/path",
+            "https://0x7f000001/path",
+            "https://0x7f.0.0.1/path",
+            "https://0177.0.0.1/path",
+            "https://127.1/path",
+            "https://[0:0:0:0:0:ffff:127.0.0.1]/path",
             "https://*.example.test/path",
             "https://user:pw@uat.example.test/path",
             " https://uat.example.test/path",
