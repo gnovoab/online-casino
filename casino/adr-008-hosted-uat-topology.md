@@ -1,8 +1,8 @@
 # ADR-008: Hosted UAT Topology, Trust Boundaries, Client-IP Contract, Expand/Contract Rule, Expiry and Teardown
 
-- **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 21 December 2026 (sources in §9); this ADR records them, it does not make new ones. §11 item 2 (`uat-release` environment) was **resolved by owner decision on 22 December 2026** (§7.1.1); two items remain **OPEN** and undecided and are listed in §11 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
-- **Date:** 21 December 2026, last amended 22 December 2026.
-- **Changelog:** 22 December 2026: §11 item 2 resolved (§7.1.1); setup-check wording corrected (Security L7); R3 agent dispatch (§6); new §7.4 API provisioning (directive recorded on #240 comment 7970850587); revisions 1 to 3 per the Security Reviewer and Code Reviewer findings on online-casino PR #134.
+- **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 21 December 2026 (sources in §9); this ADR records them, it does not make new ones. §11 item 2 (`uat-release` environment) was **resolved by owner decision on 22 December 2026** (§7.1.1); synthetic journey accounts were **approved by owner decision on 23 December 2026** (§7.5); two items remain **OPEN** and undecided and are listed in §11 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
+- **Date:** 21 December 2026, last amended 23 December 2026.
+- **Changelog:** 23 December 2026: new §7.5 synthetic journey accounts (owner decision); §11 item 4 (weekly schedule) opened. 22 December 2026: §11 item 2 resolved (§7.1.1); setup-check wording corrected (Security L7); R3 agent dispatch (§6); new §7.4 API provisioning (directive recorded on #240 comment 7970850587); revisions 1 to 3 per the Security Reviewer and Code Reviewer findings on online-casino PR #134.
 - **Author Role:** Software Architect (`agents/02-design/architect.md`), with the DevOps / CI-CD design revision 2 (`agents/03-build/devops-cicd.md`) as input
 - **Work Item:** [ai-task-board#279](https://github.com/gnovoab/ai-task-board/issues/279) (design: [#240](https://github.com/gnovoab/ai-task-board/issues/240))
 - **Supersedes / Extends:** Extends `ADR-005` in [`architecture-phase-1.md`](architecture-phase-1.md) (same-site cookie constraint, Slice 1.4 edge controls). Supersedes nothing.
@@ -177,7 +177,7 @@ The order matters:
 
 - The attestations are also recorded in the public Sigstore transparency log, which cannot be deleted.
 
-The `uat` profile and `UatStartupValidator` stay in the code and are inert unless the profile is activated. The evidenced checklist is #244.
+The `uat` profile and `UatStartupValidator` stay in the code and are inert unless the profile is activated. The evidenced checklist is #244. Synthetic journey accounts (§7.5) are not removed separately: step 2 (deleting the Neon project) removes them.
 
 ### 7.4 API provisioning with account keys (owner directive of 22 December 2026, recorded on #240)
 
@@ -238,6 +238,21 @@ Agents create the two Render services and the Neon project by API, so the owner 
 - Generated secrets pass through a GitHub-hosted runner, and log masking is GitHub's best-effort filter.
 - Revocation by the morning is an owner action; nothing checks it (the setup check reads no secrets, §7.1.1).
 
+### 7.5 Synthetic journey accounts (owner decision of 23 December 2026)
+
+Owner decision, verbatim: "Approved: synthetic test accounts with example.invalid emails, created by automated UAT journey runs against casino-uat only, never production, containing no real personal data, left in place, at most about 10 registrations per run."
+
+- **Smoke stays read-only.** `uat-smoke` still creates no account and changes no data (`docs/uat-smoke.md`). A separate journey workflow (not built; Product QA journeys) is the only place where synthetic accounts are created.
+- **Data.** Emails use only the reserved `example.invalid` domain; names and other fields are generated and hold no real personal data.
+- **Target.** `casino-uat` only, through the host allow-list used by the smoke; never production or any non-UAT environment (a non-UAT target is a §4.6 trigger).
+- **Lifetime.** Accounts stay in place: no reset and no delete path. They are removed only by the owner's teardown (§7.3 step 2, Neon project delete).
+- **Volume and pacing.** At most about 10 registrations per run, paced under the shared per-IP limits of §4.4 (register and login 5 per 60 s, shared by every tester on the frontend path, §4.3). The run stops on the first 429 and never retries it. One concurrency group, cancel-in-progress off; the run never overlaps a deploy, rollback or provisioning run.
+- **Credentials.** No GitHub environment, no secret and no Render or Neon key in the workflow; the only credentials are the synthetic accounts it creates, kept in memory for the run.
+- **Evidence.** One artifact per run, bound to the frontend and backend image digests under test; a run that cannot name both is reported as unbound, not as a pass. Evidence never contains request or response bodies, tokens or cookies.
+- **Triggers.** Manual dispatch; `workflow_run` after a successful `uat-deploy`; weekly schedule (the schedule is OPEN, §11 item 4). Every job first runs the fail-closed guard: `refs/heads/main`, `UAT_ENABLED` exactly `true`, `UAT_EXPIRES_ON` a real, unexpired date (§7.2).
+- **Neon role waiver and expiry.** Registrations write through the single DB role waived by [#245](https://github.com/gnovoab/ai-task-board/issues/245) (expires at the first hosted deploy, backstop 2027-01-31, renewal in writing); they need no new privilege, and journey runs need that waiver in force or separate roles. The guard stops every run after `UAT_EXPIRES_ON` (initially 5 January 2027); accounts created before then stay until teardown.
+- **Authority.** Product QA evidence is never a merge gate. The workflow PR needs Code Reviewer and Security Reviewer on the same head SHA; the owner merges.
+
 ## 8. Consequences
 
 **Positive:** same-origin cookies work as in ADR-005; the deployed bytes are the attested, scanned digests; edge controls live in one file; every publish, deploy, rollback, seed/reset and provisioning run needs the owner account's approval (under R3 agents dispatch under the same account and never approve, so this is not a technical separation until #276, §6 and §7.1.1; the exception is `uat-smoke`, which runs outside the protected environments; a `uat-release` publish waits for approval in the protected `uat-release` environment, §7.1.1); expiry and teardown are explicit.
@@ -284,8 +299,9 @@ Agents create the two Render services and the Neon project by API, so the owner 
 
 ## 11. Open Items for the Code Owner
 
-Items 1 and 3 are **OPEN** and undecided. This ADR does not decide them; the Code Owner does, at or before sign-off. Item 2 is resolved.
+Items 1, 3 and 4 are **OPEN** and undecided. This ADR does not decide them; the Code Owner does, at or before sign-off. Item 2 is resolved.
 
 1. **OPEN: probe P3 outcome.** If the frontend path shows separate buckets instead of one shared bucket (§4.5), no rule exists. The owner needs to choose one.
 2. **RESOLVED by owner decision on 22 December 2026: `uat-release` environment.** The `uat-release` publish path is gated by its own protected environment `uat-release` (on the `push` job): no secrets, the owner as the only required reviewer, prevent self-review off, admin bypass off, deployment branches `protected_branches` (equivalent to `main` only while `main` is the ONLY protected branch; not checked by the setup check, proposed W1b [#331](https://github.com/gnovoab/ai-task-board/issues/331)). The environment is not what blocks a run; the fail-closed repository-variable guard is. A credential-free read-only setup check reports the checked settings and lists what it does not check, and renewal is pull-based. Details and record: §7.1.1, §7.2, §9.
 3. **OPEN: rollback-limit wording.** "A rollback never reverts the schema; if N-1 cannot run on the current schema no rollback is possible and the owner decides" (§6) is derived from the expand/contract rule, not an explicit owner decision. It is PROVISIONAL until the owner confirms it at sign-off.
+4. **OPEN: weekly journey schedule.** §7.5 lists a weekly schedule trigger, which the 23 December 2026 decision does not name. §7.2 says no scheduled workflow is added (the framework allows no scheduler or daemon). Until the owner decides, the journey workflow runs on manual dispatch and `workflow_run` only.
