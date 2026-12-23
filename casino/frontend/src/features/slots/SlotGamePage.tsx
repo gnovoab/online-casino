@@ -6,19 +6,17 @@ import { useAuth } from "../../auth/authContext";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { Skeleton } from "../../components/Skeleton";
+import { formatPlay } from "./formatPlay";
+import { SlotCabinet } from "./SlotCabinet";
+import "./slots.css";
 import { useSlotRequest } from "./useSlotRequest";
-
-const BALANCE_FORMATTER = new Intl.NumberFormat("en-GB", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
 
 /** Authoritative balance, read from `casino` directly, never through slot-engine. */
 async function getBalance(): Promise<string> {
   const wallet = await apiRequest<WalletResponse>("GET", "/v1/wallets/me");
   if (!Number.isFinite(wallet.balance) || wallet.currency !== "PLAY")
     throw new Error("Malformed wallet response");
-  return `${BALANCE_FORMATTER.format(wallet.balance)} ${wallet.currency}`;
+  return formatPlay(wallet.balance);
 }
 
 /** The `gameId` path pattern of `casino-games/slot-engine/openapi.yaml`. */
@@ -123,11 +121,13 @@ function SlotGame({ gameId }: { gameId: string }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const retryConfig = useRetryThenFocus(config, titleRef);
   const retryBalance = useRetryThenFocus(balance, titleRef);
+  const [missing, setMissing] = useState(false);
+  const onNotFound = useCallback(() => setMissing(true), []);
 
   // Session cleared mid-flight (401 refresh failure / 403 exclusion): the guard redirects.
   if (!session) return null;
 
-  if (config.error instanceof ApiError && config.error.errorCode === "GAME_NOT_FOUND")
+  if (missing || (config.error instanceof ApiError && config.error.errorCode === "GAME_NOT_FOUND"))
     return <GameNotFound />;
   if (config.error) return <LoadError {...config} retry={retryConfig} />;
   if (!config.data)
@@ -144,10 +144,13 @@ function SlotGame({ gameId }: { gameId: string }) {
         {config.data.displayName}
       </h1>
       <p>For-Fun Play-Money (PLAY Credits) Only — No Real Money</p>
-      <dl className="profile-details">
-        <dt>Balance</dt>
-        <dd aria-live="polite">{balance.data ?? "— PLAY"}</dd>
-      </dl>
+      <SlotCabinet
+        config={config.data}
+        walletBalance={balance.data}
+        refetchBalance={balance.retry}
+        refetchConfig={config.retry}
+        onNotFound={onNotFound}
+      />
       {Boolean(balance.error) && (
         <>
           {balance.cooldown > 0 ? (
