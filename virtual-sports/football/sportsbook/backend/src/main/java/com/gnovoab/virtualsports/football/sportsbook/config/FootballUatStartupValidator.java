@@ -32,7 +32,7 @@ public class FootballUatStartupValidator
   private static final Pattern LOCK = Pattern.compile("SET lock_timeout = '[1-9][0-9]*ms'");
   private static final Set<String> SASL = Set.of("SCRAM-SHA-256,SCRAM-SHA-512".split(",", -1));
   private static final String[] LISTS =
-      "football.errors.problem-type-base-uri,football.auth.jwks-uri,football.wallet.base-url,football.feed.snapshot-base-url;spring.datasource.username=football_sportsbook_app,spring.flyway.user=football_sportsbook_flyway,football.auth.issuer=casino-uat,football.auth.audience=casino-uat-api,football.wallet.game-id=virtual-football,football.feed.topic=vs.soccer.match-events.v1,football.feed.dlq-topic=vs.soccer.sportsbook.dlq.v1,spring.kafka.consumer.group-id=virtual-football-sportsbook-v1,spring.kafka.consumer.auto-offset-reset=earliest;spring.datasource.password,spring.flyway.password,football.wallet.service-jwt.kid;football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,football.feed.snapshot-enabled,spring.kafka.consumer.enable-auto-commit"
+      "football.errors.problem-type-base-uri,football.auth.jwks-uri,football.wallet.base-url,football.feed.snapshot-base-url;spring.datasource.username=football_sportsbook_app,spring.flyway.user=football_sportsbook_flyway,football.auth.issuer=casino-uat,football.auth.audience=casino-uat-api,football.wallet.game-id=virtual-football,football.feed.topic=vs.soccer.match-events.v1,football.feed.dlq-topic=vs.soccer.sportsbook.dlq.v1,spring.kafka.consumer.group-id=virtual-football-sportsbook-v1,spring.kafka.consumer.auto-offset-reset=earliest,management.endpoint.health.probes.enabled=true;spring.datasource.password,spring.flyway.password,football.wallet.service-jwt.kid;football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,football.feed.snapshot-enabled,spring.kafka.consumer.enable-auto-commit;spring.datasource.hikari.jdbc-url,spring.flyway.url,spring.datasource.jndi-name,spring.datasource.type,spring.datasource.driver-class-name,spring.datasource.hikari.connection-test-query,spring.datasource.hikari.data-source-jndi,spring.datasource.hikari.username,spring.datasource.hikari.password,spring.datasource.hikari.driver-class-name,spring.datasource.hikari.data-source-class-name,spring.datasource.hikari.data-source-j-n-d-i"
           .split(";");
 
   @Override
@@ -51,6 +51,7 @@ public class FootballUatStartupValidator
     one(env, v, "football.wallet.allowed-game-ids", "virtual-football");
     String mapping = "management.endpoints.web.path-mapping";
     ok(v, mapping, trimmed(get(env, mapping)).isEmpty() && keys(env, mapping).isEmpty());
+    ok(v, "spring.ssl.bundle", keys(env, "spring.ssl.bundle").isEmpty());
     String baseKey = "management.endpoints.web.base-path";
     ok(v, baseKey, trimmed(get(env, baseKey)).matches("(?i)(|/actuator)"));
     String accessKey = "management.endpoint.heapdump.access";
@@ -67,8 +68,7 @@ public class FootballUatStartupValidator
     String dsProps = "spring.datasource.hikari.data-source-properties";
     var ds = Binder.get(env).bind(dsProps, Bindable.mapOf(String.class, String.class));
     ok(v, dsProps, ds.isBound() ? ds.get().isEmpty() : true);
-    List.of("spring.datasource.hikari.jdbc-url,spring.flyway.url".split(",", -1))
-        .forEach(key -> ok(v, key, trimmed(get(env, key)).isEmpty()));
+    List.of(LISTS[4].split(",", -1)).forEach(key -> ok(v, key, trimmed(get(env, key)).isEmpty()));
     String initKey = "spring.datasource.hikari.connection-init-sql";
     ok(v, initKey, LOCK.matcher(trimmed(get(env, initKey))).matches());
     for (String pair : LISTS[1].split(",", -1)) {
@@ -90,9 +90,6 @@ public class FootballUatStartupValidator
     }
     if (Boolean.TRUE.equals(flag(env, "football.preview.enabled", v))) {
       v.add("football.preview.enabled must be false in uat");
-    }
-    if (!Boolean.TRUE.equals(flag(env, "management.endpoint.health.probes.enabled", v))) {
-      v.add("management.endpoint.health.probes.enabled must be true in uat");
     }
     kafka(env, v);
     long port = integer(env, "server.port", v);
@@ -131,13 +128,11 @@ public class FootballUatStartupValidator
       }
     }
     ok(v, urlKey, valid);
-    ok(
-        v,
-        urlKey,
+    boolean sslFactory =
         !seen.containsKey("sslfactory")
-            || List.of(
-                    "org.postgresql.ssl.DefaultJavaSSLFactory", "org.postgresql.ssl.LibPQFactory")
-                .contains(seen.get("sslfactory")));
+            || "org.postgresql.ssl.DefaultJavaSSLFactory".equals(seen.get("sslfactory"))
+            || "org.postgresql.ssl.LibPQFactory".equals(seen.get("sslfactory"));
+    ok(v, urlKey, sslFactory);
     ok(v, urlKey, "verify-full".equals(seen.get("sslmode")));
   }
 
@@ -154,14 +149,13 @@ public class FootballUatStartupValidator
         .forEach(key -> v.add(key.replace('-', '.') + " is invalid in uat"));
     try {
       var k = Binder.get(env).bindOrCreate("spring.kafka", KafkaProperties.class);
-      ok(
-          v,
-          "spring.kafka.effective",
-          kafkaMap(k, k.getProperties())
+      boolean maps =
+          kafkaMap(k, new HashMap<>(k.getProperties()))
               && kafkaMap(k, k.buildAdminProperties())
               && kafkaMap(k, k.buildProducerProperties())
               && kafkaMap(k, k.buildConsumerProperties())
-              && kafkaMap(k, k.buildStreamsProperties()));
+              && kafkaMap(k, k.buildStreamsProperties());
+      ok(v, "spring.kafka.effective", maps);
     } catch (RuntimeException ex) {
       ok(v, "spring.kafka.effective", false);
     }
@@ -197,8 +191,7 @@ public class FootballUatStartupValidator
         || (!client.isEmpty() && rest.startsWith(client + "bootstrap"))) {
       return true;
     }
-    String prefix = client + "properties.";
-    String p = rest.startsWith(prefix) ? rest.substring(prefix.length()) : "";
+    String p = rest.replaceFirst("^(?:(?:admin|producer|consumer|streams)\\.)?properties\\.", "");
     return p.matches(
             "bootstrap\\.servers|(?:security|sasl|ssl)\\..*|enable\\.auto\\.commit|group\\.id|auto\\.offset\\.reset")
         && !(client.isEmpty()
@@ -207,7 +200,7 @@ public class FootballUatStartupValidator
                     && "https".equals(trimmed(get(env, key))))));
   }
 
-  private static boolean kafkaMap(KafkaProperties kp, Map<String, ?> m) {
+  private static boolean kafkaMap(KafkaProperties kp, Map<String, Object> m) {
     Object p = m.get("security.protocol");
     return ("SSL".equals(p)
             || ("SASL_SSL".equals(p)
@@ -219,10 +212,14 @@ public class FootballUatStartupValidator
         && !m.containsKey("properties")
         && (!m.containsKey("group.id")
             || "virtual-football-sportsbook-v1".equals(m.get("group.id")))
-        && (!m.containsKey("enable.auto.commit")
-            || "false".equalsIgnoreCase(String.valueOf(m.get("enable.auto.commit"))))
-        && (!m.containsKey("auto.offset.reset")
-            || "earliest".equals(String.valueOf(m.get("auto.offset.reset"))))
+        && "false".equalsIgnoreCase(String.valueOf(m.getOrDefault("enable.auto.commit", false)))
+        && "earliest".equals(String.valueOf(m.getOrDefault("auto.offset.reset", "earliest")))
+        && !present(kp.getSsl().getBundle())
+        && !present(kp.getAdmin().getSsl().getBundle())
+        && !present(kp.getProducer().getSsl().getBundle())
+        && !present(kp.getConsumer().getSsl().getBundle())
+        && !present(kp.getStreams().getSsl().getBundle())
+        && !kp.getJaas().isEnabled()
         && m.keySet().stream()
             .filter(k -> k.matches("(?:security|sasl|ssl)\\..*"))
             .allMatch(k ->
@@ -242,12 +239,14 @@ public class FootballUatStartupValidator
         if (source instanceof EnumerablePropertySource<?> enumerable) {
           boolean envSource = source instanceof SystemEnvironmentPropertySource;
           for (String name : enumerable.getPropertyNames()) {
-            var adapted = ConfigurationPropertyName.adapt(name, envSource ? '_' : '.');
-            String canon = adapted.toString();
-            boolean exact = name.equals(envSource ? envRoot : root);
-            if (rootName.isAncestorOf(adapted)
-                || (!exact && (rootName.equals(adapted) || canon.startsWith(dotted)))) {
-              keys.add(envSource ? canon : name);
+            for (char sep : envSource ? new char[] {'_', '.'} : new char[] {'.'}) {
+              var adapted = ConfigurationPropertyName.adapt(name, sep);
+              String canon = adapted.toString();
+              if (rootName.isAncestorOf(adapted)
+                  || (!(envSource ? canon.equals(root) || name.equals(envRoot) : name.equals(root))
+                      && (rootName.equals(adapted) || canon.startsWith(dotted)))) {
+                keys.add(envSource ? canon : name);
+              }
             }
           }
         }

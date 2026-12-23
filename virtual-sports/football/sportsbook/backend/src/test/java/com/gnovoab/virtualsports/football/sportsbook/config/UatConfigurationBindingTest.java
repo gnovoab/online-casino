@@ -725,4 +725,137 @@ class UatConfigurationBindingTest {
           .isEqualTo("health");
     }
   }
+
+  @Test
+  @DisplayName("non-standard environment source dot aliases abort before beans")
+  void nonStandardEnvironmentDotAliasesRejectedBeforeBeans() {
+    Map<String, Object> attacks = new HashMap<>();
+    attacks.put("spring.kafka.ssl.bundle", "bundle-secret-value");
+    attacks.put("spring.kafka.producer.ssl.bundle", "producer-bundle-secret");
+    attacks.put("spring.kafka.consumer.ssl.bundle", "consumer-bundle-secret");
+    attacks.put("spring.kafka.admin.ssl.bundle", "admin-bundle-secret");
+    attacks.put("spring.kafka.streams.ssl.bundle", "streams-bundle-secret");
+    attacks.put("spring.kafka.jaas.enabled", "true");
+    attacks.put("spring.kafka.jaas.login-module", "evil.LoginModule");
+    attacks.put("spring.kafka.jaas.options.principal", "jaas-secret-value");
+    attacks.put("spring.kafka.properties.ssl.endpoint.identification.algorithm", "");
+    attacks.put("spring.ssl.bundle.pem.evil.certificate", "secret-certificate");
+    attacks.put("management.endpoints.web.exposure.in-clude", "health");
+    attacks.put("management.endpoints.web.path-mapping.health", "health/heapdump");
+    attacks.put("football.wallet.allowed-game-ids[0]", "other-game");
+    assertThatThrownBy(() ->
+            startWithSource(new SystemEnvironmentPropertySource("testSystemEnvironment", attacks)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.ssl.bundle")
+        .hasMessageContaining("spring.kafka.producer.ssl.bundle")
+        .hasMessageContaining("spring.kafka.consumer.ssl.bundle")
+        .hasMessageContaining("spring.kafka.admin.ssl.bundle")
+        .hasMessageContaining("spring.kafka.streams.ssl.bundle")
+        .hasMessageContaining("spring.kafka.jaas.enabled")
+        .hasMessageContaining("spring.kafka.jaas.login")
+        .hasMessageContaining("spring.kafka.jaas.options.principal")
+        .hasMessageContaining("spring.kafka.properties.ssl.endpoint.identification.algorithm")
+        .hasMessageContaining("spring.kafka.effective")
+        .hasMessageContaining("spring.ssl.bundle")
+        .hasMessageContaining("management.endpoints.web.exposure.include")
+        .hasMessageContaining("management.endpoints.web.path-mapping")
+        .hasMessageContaining("football.wallet.allowed-game-ids")
+        .hasMessageNotContaining("bundle-secret-value")
+        .hasMessageNotContaining("producer-bundle-secret")
+        .hasMessageNotContaining("jaas-secret-value")
+        .hasMessageNotContaining("secret-certificate")
+        .hasMessageNotContaining("health/heapdump")
+        .hasMessageNotContaining("other-game");
+    assertThatThrownBy(() ->
+            startWithSource(
+                new SystemEnvironmentPropertySource(
+                    "test-systemEnvironment",
+                    Map.of("SPRING_KAFKA_SSL_BUNDLE", "bundle-secret-value"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.ssl.bundle")
+        .hasMessageNotContaining("bundle-secret-value");
+    assertThatThrownBy(
+            () -> startWithSource(new MapPropertySource("attack", new HashMap<>(attacks))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.ssl.bundle")
+        .hasMessageContaining("spring.kafka.producer.ssl.bundle")
+        .hasMessageContaining("spring.kafka.jaas.enabled")
+        .hasMessageContaining("spring.kafka.properties.ssl.endpoint.identification.algorithm")
+        .hasMessageContaining("spring.ssl.bundle")
+        .hasMessageContaining("management.endpoints.web.exposure.include")
+        .hasMessageContaining("management.endpoints.web.path-mapping")
+        .hasMessageContaining("football.wallet.allowed-game-ids")
+        .hasMessageNotContaining("bundle-secret-value")
+        .hasMessageNotContaining("jaas-secret-value")
+        .hasMessageNotContaining("secret-certificate");
+    String json =
+        "{"
+            + "\"spring.kafka.ssl.bundle\":\"bundle-secret-value\","
+            + "\"spring.kafka.producer.ssl.bundle\":\"producer-bundle-secret\","
+            + "\"spring.kafka.jaas.enabled\":\"true\","
+            + "\"spring.kafka.jaas.login-module\":\"evil.LoginModule\","
+            + "\"spring.kafka.jaas.options.principal\":\"jaas-secret-value\","
+            + "\"spring.kafka.properties.ssl.endpoint.identification.algorithm\":\"\","
+            + "\"spring.ssl.bundle.pem.evil.certificate\":\"secret-certificate\","
+            + "\"management.endpoints.web.exposure.in-clude\":\"health\","
+            + "\"management.endpoints.web.path-mapping.health\":\"health/heapdump\","
+            + "\"football.wallet.allowed-game-ids[0]\":\"other-game\"}";
+    assertThatThrownBy(() ->
+            startWithSource(new MapPropertySource("json", Map.of("SPRING_APPLICATION_JSON", json))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.ssl.bundle")
+        .hasMessageContaining("spring.kafka.jaas.enabled")
+        .hasMessageContaining("spring.kafka.jaas.login")
+        .hasMessageContaining("spring.kafka.properties.ssl.endpoint.identification.algorithm")
+        .hasMessageContaining("spring.ssl.bundle")
+        .hasMessageContaining("management.endpoints.web.exposure.include")
+        .hasMessageContaining("management.endpoints.web.path-mapping")
+        .hasMessageContaining("football.wallet.allowed-game-ids")
+        .hasMessageNotContaining("bundle-secret-value")
+        .hasMessageNotContaining("jaas-secret-value")
+        .hasMessageNotContaining("secret-certificate")
+        .hasMessageNotContaining("other-game");
+    try (ConfigurableApplicationContext ignored =
+        startWithSource(
+            new SystemEnvironmentPropertySource(
+                "testSystemEnvironment",
+                Map.of("management.endpoints.web.exposure.include", "health")))) {
+      assertThat(ignored.getEnvironment().getProperty("management.endpoints.web.exposure.include"))
+          .isEqualTo("health");
+    }
+    try (ConfigurableApplicationContext ignored =
+        startWithSource(
+            new SystemEnvironmentPropertySource(
+                "test-systemEnvironment",
+                Map.of("FOOTBALL_WALLET_ALLOWEDGAMEIDS", "virtual-football")))) {
+      assertThat(ignored.getBean(WalletProperties.class).allowedGameIds())
+          .containsExactly("virtual-football");
+    }
+  }
+
+  @Test
+  @DisplayName("forbidden datasource and Hikari overrides abort before beans")
+  void forbiddenDatasourceOverridesRejectedBeforeBeans() {
+    for (String key :
+        List.of(
+            "spring.datasource.jndi-name",
+            "spring.datasource.type",
+            "spring.datasource.driver-class-name",
+            "spring.datasource.hikari.username",
+            "spring.datasource.hikari.password",
+            "spring.datasource.hikari.connection-test-query",
+            "spring.datasource.hikari.data-source-jndi",
+            "spring.datasource.hikari.data-source-class-name")) {
+      assertThatThrownBy(
+              () -> startWithSource(new MapPropertySource("attack", Map.of(key, "override-value"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining(key)
+          .hasMessageNotContaining("override-value");
+    }
+  }
 }
