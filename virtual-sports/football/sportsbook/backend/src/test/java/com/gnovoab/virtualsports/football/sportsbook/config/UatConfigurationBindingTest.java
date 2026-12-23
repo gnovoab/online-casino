@@ -18,7 +18,9 @@ import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 @DisplayName("Sportsbook UAT profile config-data & Kafka binding (board #441)")
 class UatConfigurationBindingTest {
@@ -76,6 +78,17 @@ class UatConfigurationBindingTest {
         .web(WebApplicationType.NONE)
         .profiles("uat")
         .properties(props)
+        .run();
+  }
+
+  private static ConfigurableApplicationContext startWithSource(PropertySource<?> source) {
+    StandardEnvironment environment = new StandardEnvironment();
+    environment.getPropertySources().addFirst(source);
+    return new SpringApplicationBuilder(UatTestConfig.class)
+        .web(WebApplicationType.NONE)
+        .profiles("uat")
+        .environment(environment)
+        .properties(uatEnvironment())
         .run();
   }
 
@@ -263,5 +276,74 @@ class UatConfigurationBindingTest {
           .hasMessageContaining(attack.getKey().replace('-', '.'))
           .hasMessageNotContaining(attack.getValue());
     }
+  }
+
+  @Test
+  @DisplayName("dash-less env aliases for guarded scalar properties abort before beans")
+  void dashlessEnvironmentScalarAliasesRejectedBeforeBeans() {
+    Map<String, Object> attacks =
+        Map.<String, Object>ofEntries(
+            Map.entry(
+                "SPRING_DATASOURCE_HIKARI_JDBCURL",
+                "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_sportsbook?sslmode=disable"),
+            Map.entry(
+                "SPRING_FLYWAY_URL",
+                "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_sportsbook"),
+            Map.entry("SPRING_DATASOURCE_HIKARI_CONNECTIONINITSQL", "SET lock_timeout = '0ms'"),
+            Map.entry("MANAGEMENT_ENDPOINT_HEALTH_SHOWDETAILS", "always"),
+            Map.entry("FOOTBALL_ERRORS_PROBLEMTYPEBASEURI", "http://localhost/errors"),
+            Map.entry("FOOTBALL_WALLET_BASEURL", "http://localhost:8080"),
+            Map.entry("FOOTBALL_AUTH_JWKSURI", "http://localhost/jwks"),
+            Map.entry("SPRING_KAFKA_CONSUMER_GROUPID", "other-group"),
+            Map.entry("SPRING_KAFKA_CONSUMER_AUTOOFFSETRESET", "latest"),
+            Map.entry("SPRING_KAFKA_CONSUMER_ENABLEAUTOCOMMIT", "true"));
+    assertThatThrownBy(() ->
+            startWithSource(new SystemEnvironmentPropertySource("test-systemEnvironment", attacks)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+        .hasMessageContaining("spring.flyway.url")
+        .hasMessageContaining("spring.datasource.hikari.connection-init-sql")
+        .hasMessageContaining("management.endpoint.health.show-details")
+        .hasMessageContaining("football.errors.problem-type-base-uri")
+        .hasMessageContaining("football.wallet.base-url")
+        .hasMessageContaining("football.auth.jwks-uri")
+        .hasMessageContaining("spring.kafka.consumer.group-id")
+        .hasMessageContaining("spring.kafka.consumer.auto-offset-reset")
+        .hasMessageContaining("spring.kafka.consumer.enable-auto-commit")
+        .hasMessageNotContaining("sslmode=disable")
+        .hasMessageNotContaining("always");
+  }
+
+  @Test
+  @DisplayName("high-precedence camelCase scalar aliases abort before beans")
+  void camelCaseScalarAliasesRejectedBeforeBeans() {
+    Map<String, Object> attacks =
+        Map.<String, Object>ofEntries(
+            Map.entry(
+                "spring.datasource.hikari.jdbcUrl",
+                "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_sportsbook?sslmode=disable"),
+            Map.entry("spring.datasource.hikari.connectionInitSql", "SET lock_timeout = '0ms'"),
+            Map.entry("management.endpoint.health.showDetails", "always"),
+            Map.entry("football.errors.problemTypeBaseUri", "http://localhost/errors"),
+            Map.entry("football.wallet.baseUrl", "http://localhost:8080"),
+            Map.entry("football.auth.jwksUri", "http://localhost/jwks"),
+            Map.entry("spring.kafka.consumer.groupId", "other-group"),
+            Map.entry("spring.kafka.consumer.autoOffsetReset", "latest"),
+            Map.entry("spring.kafka.consumer.enableAutoCommit", "true"));
+    assertThatThrownBy(() -> startWithSource(new MapPropertySource("attack", attacks)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+        .hasMessageContaining("spring.datasource.hikari.connection-init-sql")
+        .hasMessageContaining("management.endpoint.health.show-details")
+        .hasMessageContaining("football.errors.problem-type-base-uri")
+        .hasMessageContaining("football.wallet.base-url")
+        .hasMessageContaining("football.auth.jwks-uri")
+        .hasMessageContaining("spring.kafka.consumer.group-id")
+        .hasMessageContaining("spring.kafka.consumer.auto-offset-reset")
+        .hasMessageContaining("spring.kafka.consumer.enable-auto-commit")
+        .hasMessageNotContaining("sslmode=disable")
+        .hasMessageNotContaining("always");
   }
 }

@@ -372,8 +372,9 @@ public class FootballUatStartupValidator
 
   private static @Nullable String get(Environment env, String key) {
     try {
-      return env.getProperty(key);
-    } catch (IllegalArgumentException ex) {
+      String value = Binder.get(env).bind(key, String.class).orElse(null);
+      return value == null || value.contains("${") ? null : value;
+    } catch (BindException | IllegalArgumentException ex) {
       return null;
     }
   }
