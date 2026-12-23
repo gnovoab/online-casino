@@ -1,6 +1,4 @@
 # Build context: virtual-sports/football (multi-project Gradle root).
-# Base images pinned by multi-arch index digest (amd64+arm64), same digests as casino/backend/Dockerfile
-# (re-pin deliberately: update tag and digest together).
 FROM eclipse-temurin:21-jdk-alpine@sha256:c07bb82e004a166b5d3d63b84ad70e2e822f228505e2e0c0b8dfdc2890d22f13 AS build
 WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties settings-gradle.lockfile ./

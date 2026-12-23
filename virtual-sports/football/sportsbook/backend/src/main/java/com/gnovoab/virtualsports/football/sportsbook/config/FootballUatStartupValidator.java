@@ -1,7 +1,9 @@
 package com.gnovoab.virtualsports.football.sportsbook.config;
 
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.http.ServiceJwtMinter;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,8 +36,6 @@ public class FootballUatStartupValidator
               .split(","));
   private static final Set<String> SSL =
       Set.of("org.postgresql.ssl.DefaultJavaSSLFactory,org.postgresql.ssl.LibPQFactory".split(","));
-  private static final Set<String> LOCAL =
-      Set.of("localhost,127.0.0.1,::1,[::1],0.0.0.0,[::]".split(","));
   private static final Set<String> SASL = Set.of("SCRAM-SHA-256,SCRAM-SHA-512".split(","));
 
   @Override
@@ -226,6 +226,16 @@ public class FootballUatStartupValidator
         }
       }
     }
+    if (!"virtual-football-sportsbook-v1"
+        .equals(trimmed(get(env, "spring.kafka.consumer.group-id")))) {
+      v.add("spring.kafka.consumer.group-id must be virtual-football-sportsbook-v1 in uat");
+    }
+    if (!"earliest".equals(trimmed(get(env, "spring.kafka.consumer.auto-offset-reset")))) {
+      v.add("spring.kafka.consumer.auto-offset-reset must be earliest in uat");
+    }
+    if (flag(env, "spring.kafka.consumer.enable-auto-commit", v)) {
+      v.add("spring.kafka.consumer.enable-auto-commit must be false in uat");
+    }
     String protocol = trimmed(get(env, "spring.kafka.properties.security.protocol"));
     if (!"SASL_SSL".equals(protocol) && !"SSL".equals(protocol)) {
       v.add("spring.kafka.properties.security.protocol must be SASL_SSL or SSL in uat");
@@ -271,8 +281,20 @@ public class FootballUatStartupValidator
   }
 
   private static boolean loopback(String host) {
-    String normalized = host.toLowerCase(Locale.ROOT);
-    return LOCAL.contains(normalized) || normalized.startsWith("127.");
+    String h = host.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
+    h = h.endsWith(".") ? h.substring(0, h.length() - 1) : h;
+    if (h.equals("localhost") || h.startsWith("127.") || h.equals("0.0.0.0")) {
+      return true;
+    }
+    if (!h.contains(":") && !h.matches("[0-9.]+")) {
+      return false;
+    }
+    try {
+      InetAddress address = InetAddress.getByName(h);
+      return address.isLoopbackAddress() || address.isAnyLocalAddress();
+    } catch (UnknownHostException ex) {
+      return true;
+    }
   }
 
   private static boolean flag(Environment env, String key, List<String> v) {

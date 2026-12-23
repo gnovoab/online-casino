@@ -116,6 +116,10 @@ class UatConfigurationBindingTest {
             .containsEntry("sasl.mechanism", "SCRAM-SHA-256")
             .containsEntry("sasl.jaas.config", JAAS);
       }
+      assertThat(kafka.buildConsumerProperties())
+          .containsEntry("group.id", "virtual-football-sportsbook-v1")
+          .containsEntry("auto.offset.reset", "earliest")
+          .containsEntry("enable.auto.commit", false);
 
       AuthProperties auth = context.getBean(AuthProperties.class);
       assertThat(auth.jwksUri().toString())

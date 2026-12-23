@@ -45,6 +45,9 @@ class FootballUatStartupValidatorTest {
     env.setProperty("spring.flyway.password", "flyway-password");
     env.setProperty("spring.datasource.hikari.connection-init-sql", "SET lock_timeout = '5000ms'");
     env.setProperty("spring.kafka.bootstrap-servers", "seed-uat.redpanda.com:9092");
+    env.setProperty("spring.kafka.consumer.group-id", "virtual-football-sportsbook-v1");
+    env.setProperty("spring.kafka.consumer.auto-offset-reset", "earliest");
+    env.setProperty("spring.kafka.consumer.enable-auto-commit", "false");
     env.setProperty("spring.kafka.properties.security.protocol", "SASL_SSL");
     env.setProperty("spring.kafka.properties.sasl.mechanism", "SCRAM-SHA-256");
     env.setProperty("spring.kafka.properties.sasl.jaas.config", "jaas-config");
@@ -300,7 +303,9 @@ class FootballUatStartupValidatorTest {
       strings = {
         "",
         "localhost:9092",
+        "localhost.:9092",
         "127.0.0.1:9092",
+        "[::ffff:127.0.0.1]:9092",
         "0.0.0.0:9092",
         "broker:9092",
         "broker.example:",
@@ -347,6 +352,31 @@ class FootballUatStartupValidatorTest {
   }
 
   @Test
+  @DisplayName("Kafka consumer group, offset reset and auto-commit posture are enforced")
+  void kafkaConsumerPostureValidated() {
+    rejected("spring.kafka.consumer.group-id", "other-group", "spring.kafka.consumer.group-id");
+    rejected("spring.kafka.consumer.group-id", "", "spring.kafka.consumer.group-id");
+    rejected(
+        "spring.kafka.consumer.auto-offset-reset",
+        "latest",
+        "spring.kafka.consumer.auto-offset-reset");
+    rejected(
+        "spring.kafka.consumer.auto-offset-reset", "", "spring.kafka.consumer.auto-offset-reset");
+    rejected(
+        "spring.kafka.consumer.enable-auto-commit", "true", "enable-auto-commit must be false");
+    rejected("spring.kafka.consumer.enable-auto-commit", "1", "enable-auto-commit must be false");
+    rejected("spring.kafka.consumer.enable-auto-commit", "maybe", "must be a boolean value");
+    assertThatThrownBy(
+            () -> FootballUatStartupValidator.validate(without("spring.kafka.consumer.group-id")))
+        .hasMessageContaining("spring.kafka.consumer.group-id");
+    MockEnvironment explicit = valid();
+    explicit.setProperty("spring.kafka.consumer.enable-auto-commit", "false");
+    explicit.setProperty("spring.kafka.consumer.group-id", "virtual-football-sportsbook-v1");
+    explicit.setProperty("spring.kafka.consumer.auto-offset-reset", "earliest");
+    assertThatCode(() -> FootballUatStartupValidator.validate(explicit)).doesNotThrowAnyException();
+  }
+
+  @Test
   @DisplayName("per-client Kafka security overrides are rejected in uat")
   void kafkaPerClientOverridesRejected() {
     for (String type : new String[] {"admin", "producer", "consumer"}) {
@@ -378,8 +408,14 @@ class FootballUatStartupValidatorTest {
             "   ",
             "http://uat.example.test/path",
             "https://localhost/path",
+            "https://localhost./path",
             "https://127.0.0.1/path",
+            "https://127.0.0.1./path",
             "https://[::1]/path",
+            "https://[0:0:0:0:0:0:0:1]/path",
+            "https://[::ffff:127.0.0.1]/path",
+            "https://[::ffff:7f00:1]/path",
+            "https://2130706433/path",
             "https://*.example.test/path",
             "https://user:pw@uat.example.test/path",
             " https://uat.example.test/path",

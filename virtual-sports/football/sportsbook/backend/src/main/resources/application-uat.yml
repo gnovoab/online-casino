@@ -1,8 +1,3 @@
-# Hosted UAT profile (board #441 / #435 item 8): thin overlay on the hardened base
-# application.yml. Activated alone via SPRING_PROFILES_ACTIVE=uat; FootballUatStartupValidator
-# rejects uat+dev/preview and every unsafe combination before the application context starts.
-# No secrets or hostnames here: every environment-specific value is supplied via environment
-# variables (see configuration.md and docs/config-matrix.md).
 server:
   port: ${PORT:8082}
   shutdown: graceful
@@ -10,7 +5,6 @@ server:
 spring:
   datasource:
     hikari:
-      # Free-tier Neon cold start: wait up to 90 s for the first connection, 30 s per checkout.
       initialization-fail-timeout: 90000
       connection-timeout: 30000
       maximum-pool-size: 5
@@ -39,15 +33,12 @@ football:
   security:
     allow-insecure-http: false
   errors:
-    # Required at deploy: https problem type base URI (no hostname default in uat).
     problem-type-base-uri: ${FOOTBALL_ERROR_TYPE_BASE_URI:}
   auth:
-    # Required at deploy: UAT player-JWT issuer/audience and https JWKS URI (no defaults in uat).
     jwks-uri: ${CASINO_JWKS_URI:}
     issuer: ${CASINO_JWT_ISSUER:}
     audience: ${CASINO_JWT_AUDIENCE:}
   wallet:
-    # Required at deploy: https casino internal base URL (no loopback default in uat).
     base-url: ${CASINO_INTERNAL_BASE_URL:}
     rate-limits:
       wager-per-minute: ${FOOTBALL_WALLET_WAGER_RATE_PER_MINUTE:480}
@@ -55,10 +46,8 @@ football:
       refund-per-minute: ${FOOTBALL_WALLET_REFUND_RATE_PER_MINUTE:480}
       lookup-per-minute: ${FOOTBALL_WALLET_LOOKUP_RATE_PER_MINUTE:480}
     service-jwt:
-      # Required at deploy: Service JWT base64 PKCS#8 RSA private key (>=2048-bit) and kid.
       kid: ${FOOTBALL_SERVICE_JWT_KID:}
       private-key: ${FOOTBALL_SERVICE_JWT_PRIVATE_KEY:}
   feed:
-    # Required at deploy: https Engine Snapshot base URL (validated even while snapshot is off).
     snapshot-base-url: ${ENGINE_SNAPSHOT_BASE_URL:}
     snapshot-enabled: ${ENGINE_SNAPSHOT_CLIENT_ENABLED:false}
