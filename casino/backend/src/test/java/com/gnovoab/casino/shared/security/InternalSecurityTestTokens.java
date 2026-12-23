@@ -31,4 +31,9 @@ public final class InternalSecurityTestTokens {
     return ServiceJwtTestSupport.signServiceToken(
         SERVICE_KEY, KID, ISSUER, now.getEpochSecond(), null);
   }
+
+  public static String tokenFor(KeyPair key, String kid, String issuer) {
+    return ServiceJwtTestSupport.signServiceToken(
+        key, kid, issuer, Instant.now().getEpochSecond(), null);
+  }
 }

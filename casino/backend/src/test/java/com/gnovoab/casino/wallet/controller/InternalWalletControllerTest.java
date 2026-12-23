@@ -494,7 +494,8 @@ class InternalWalletControllerTest {
             UUID.randomUUID().toString(),
             allowedGameIds,
             new BigDecimal("1000.00"),
-            new BigDecimal("250000.00"));
+            new BigDecimal("250000.00"),
+            null);
     return new UsernamePasswordAuthenticationToken(principal, null, List.of());
   }
 }

@@ -7,6 +7,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Clock;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -56,6 +58,8 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
   private final FixedWindowCounter refundCounters;
   private final FixedWindowCounter lookupCounters;
   private final Semaphore bulkheadSemaphore;
+  private final Map<String, Semaphore> clientBulkheads = new ConcurrentHashMap<>();
+  private final int perClientPermits;
 
   public InternalRateLimitFilter(
       InternalSecurityProperties properties,
@@ -72,6 +76,7 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
     // Bulkhead: 60% of HikariCP max pool size
     int permits = (int) Math.max(1, maxPoolSize * properties.bulkheadMaxPoolRatio());
     this.bulkheadSemaphore = new Semaphore(permits, true);
+    this.perClientPermits = Math.max(1, permits - 1);
   }
 
   @Override
@@ -98,19 +103,18 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
       return;
     }
 
-    // Check bulkhead
+    // Per-client bulkhead reserves capacity for every other game service, then global cap.
+    Semaphore clientBulkhead =
+        clientBulkheads.computeIfAbsent(serviceId, id -> new Semaphore(perClientPermits, true));
+    if (!clientBulkhead.tryAcquire()) {
+      writeServiceUnavailable(
+          response, "Internal service client bulkhead saturated. Please retry shortly.");
+      return;
+    }
     if (!bulkheadSemaphore.tryAcquire()) {
-      response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
-      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-      response
-          .getWriter()
-          .write(
-              "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
-                  + "\"title\":\"Service Unavailable\","
-                  + "\"status\":503,"
-                  + "\"detail\":\"Internal service bulkhead saturated. Please retry shortly.\","
-                  + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}");
+      clientBulkhead.release();
+      writeServiceUnavailable(
+          response, "Internal service bulkhead saturated. Please retry shortly.");
       return;
     }
 
@@ -125,6 +129,7 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
       filterChain.doFilter(request, response);
     } finally {
       bulkheadSemaphore.release();
+      clientBulkhead.release();
     }
   }
 
@@ -162,13 +167,7 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
           case LOOKUP -> lookupCounters;
         };
 
-    int limit =
-        switch (type) {
-          case WAGER -> properties.wagerRateLimitPerMinute();
-          case PAYOUT -> properties.payoutRateLimitPerMinute();
-          case REFUND -> properties.refundRateLimitPerMinute();
-          case LOOKUP -> properties.lookupRateLimitPerMinute();
-        };
+    int limit = limitFor(serviceId, type);
 
     String bucketKey = serviceId + ":" + type.name();
 
@@ -201,19 +200,49 @@ public class InternalRateLimitFilter extends OncePerRequestFilter {
       return new RateLimitDecision(false, limit, remaining, resetSeconds);
     } catch (RuntimeException ex) {
       LOG.warn("Internal rate-limit counter failed: {}", ex.getClass().getName());
-      response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
-      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-      response
-          .getWriter()
-          .write(
-              "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
-                  + "\"title\":\"Service Unavailable\","
-                  + "\"status\":503,"
-                  + "\"detail\":\"Service temporarily unavailable. Please retry shortly.\","
-                  + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}");
+      writeServiceUnavailable(response, "Service temporarily unavailable. Please retry shortly.");
       return new RateLimitDecision(true, 0, 0, 0);
     }
+  }
+
+  private int limitFor(String serviceId, EndpointType type) {
+    InternalSecurityProperties.ClientConfig client =
+        properties.clients() == null ? null : properties.clients().get(serviceId);
+    if (client != null && client.enabled()) {
+      Integer configured =
+          switch (type) {
+            case WAGER -> client.wagerRateLimitPerMinute();
+            case PAYOUT -> client.payoutRateLimitPerMinute();
+            case REFUND -> client.refundRateLimitPerMinute();
+            case LOOKUP -> client.lookupRateLimitPerMinute();
+          };
+      if (configured != null) {
+        return configured;
+      }
+    }
+    return switch (type) {
+      case WAGER -> properties.wagerRateLimitPerMinute();
+      case PAYOUT -> properties.payoutRateLimitPerMinute();
+      case REFUND -> properties.refundRateLimitPerMinute();
+      case LOOKUP -> properties.lookupRateLimitPerMinute();
+    };
+  }
+
+  private static void writeServiceUnavailable(HttpServletResponse response, String detail)
+      throws IOException {
+    response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
+    response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+    response
+        .getWriter()
+        .write(
+            "{\"type\":\"https://casino.gnovoab.com/errors/service-unavailable\","
+                + "\"title\":\"Service Unavailable\","
+                + "\"status\":503,"
+                + "\"detail\":\""
+                + detail
+                + "\","
+                + "\"errorCode\":\"SERVICE_UNAVAILABLE\"}");
   }
 
   private enum EndpointType {
