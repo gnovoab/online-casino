@@ -14,8 +14,8 @@ const BALANCE_FORMATTER = new Intl.NumberFormat("en-GB", {
 });
 
 /** Authoritative balance, read from `casino` directly, never through slot-engine. */
-async function getBalance(): Promise<string> {
-  const wallet = await apiRequest<WalletResponse>("GET", "/v1/wallets/me");
+async function getBalance(signal: AbortSignal): Promise<string> {
+  const wallet = await apiRequest<WalletResponse>("GET", "/v1/wallets/me", { signal });
   if (!Number.isFinite(wallet.balance) || wallet.currency !== "PLAY")
     throw new Error("Malformed wallet response");
   return `${BALANCE_FORMATTER.format(wallet.balance)} ${wallet.currency}`;
@@ -118,7 +118,9 @@ function LoadError({ loading, cooldown, retry }: RetryProps) {
 
 function SlotGame({ gameId }: { gameId: string }) {
   const { session } = useAuth();
-  const config = useSlotRequest(useCallback(() => getSlotConfig(gameId), [gameId]));
+  const config = useSlotRequest(
+    useCallback((signal: AbortSignal) => getSlotConfig(gameId, signal), [gameId]),
+  );
   const balance = useSlotRequest(getBalance);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const retryConfig = useRetryThenFocus(config, titleRef);
