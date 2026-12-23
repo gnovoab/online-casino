@@ -2,9 +2,11 @@
 # ai-task-board#276 (ADR-008 s6): start ONE allow-listed UAT workflow on gnovoab/online-casino as the GitHub App "casino-uat-dispatch".
 #
 # Usage: uat-dispatch.sh uat-smoke.yml main base_url=https://casino-uat-frontend.onrender.com dry_run=true|false [run_ip_probe=true|false]
+#        uat-dispatch.sh uat-journeys.yml main base_url=<url> dry_run=true|false backend_digest=sha256:<64 hex> frontend_digest=sha256:<64 hex> digest_provenance=<one line>
 #
 # Contract (Security Reviewer conditions C1-C9, board #276):
-#  - Allow-list is code, not configuration: workflow uat-smoke.yml only, ref main only, inputs base_url, dry_run, run_ip_probe only.
+#  - Allow-list is code, not configuration: exactly two workflows (uat-smoke.yml, uat-journeys.yml), ref main only, and per workflow only its own inputs
+#    (smoke: base_url, dry_run, run_ip_probe; journeys: base_url, dry_run, backend_digest, frontend_digest, digest_provenance, all required).
 #    uat-deploy, uat-rollback, uat-release and uat-provision (incl. force_rotate) are NOT startable here; adding one is a reviewed code change.
 #  - Every argument is validated BEFORE the key is touched and before any network call.
 #  - Pure bash + openssl + curl. No jq, no eval, no sourced files, no `set -x`, no temporary files.
@@ -28,8 +30,9 @@ OPENSSL=/usr/bin/openssl
 
 readonly OWNER_REPO='gnovoab/online-casino'
 readonly REPO_NAME='online-casino'
-readonly ALLOWED_WORKFLOW='uat-smoke.yml'
 readonly ALLOWED_REF='main'
+readonly DIGEST_RE='^sha256:[0-9a-f]{64}$'
+readonly PROV_RE='^[A-Za-z0-9 ._:,;/#()+=@%-]{1,200}$'
 readonly BASE_URL_RE='^https://casino-uat-frontend(-[a-z0-9]{1,8})?\.onrender\.com$'
 readonly API='https://api.github.com'
 readonly TOKEN_REQUEST='{"repositories":["online-casino"],"permissions":{"actions":"write"}}'
@@ -38,12 +41,12 @@ refuse() { printf 'uat-dispatch: refused: %s\n' "$1" >&2; exit 2; }
 fail() { printf 'uat-dispatch: failed: %s\n' "$1" >&2; exit 1; }
 
 # ---- 1. argument validation (no key, no network) --------------------------------------------------------------------------------------------
-[ "$#" -ge 2 ] || refuse 'usage: uat-dispatch.sh uat-smoke.yml main base_url=<url> dry_run=<true|false> [run_ip_probe=<true|false>]'
+[ "$#" -ge 2 ] || refuse 'usage: uat-dispatch.sh <uat-smoke.yml|uat-journeys.yml> main name=value ...'
 workflow="$1"; ref="$2"; shift 2
-[ "$workflow" = "$ALLOWED_WORKFLOW" ] || refuse "workflow is not on the allow-list (only $ALLOWED_WORKFLOW)"
+[ "$workflow" = uat-smoke.yml ] || [ "$workflow" = uat-journeys.yml ] || refuse 'workflow is not on the allow-list (only uat-smoke.yml, uat-journeys.yml)'
 [ "$ref" = "$ALLOWED_REF" ] || refuse "ref must be exactly $ALLOWED_REF"
 
-base_url=''; dry_run=''; run_ip_probe=''
+base_url=''; dry_run=''; run_ip_probe=''; backend_digest=''; frontend_digest=''; provenance=''
 for arg in "$@"; do
   case "$arg" in *=*) ;; *) refuse 'inputs must be name=value' ;; esac
   name="${arg%%=*}"; value="${arg#*=}"
@@ -57,16 +60,31 @@ for arg in "$@"; do
       [ "$value" = true ] || [ "$value" = false ] || refuse 'dry_run must be true or false'
       dry_run="$value" ;;
     run_ip_probe)
+      [ "$workflow" = uat-smoke.yml ] || refuse 'run_ip_probe is an input of uat-smoke.yml only'
       [ -z "$run_ip_probe" ] || refuse 'duplicate input run_ip_probe'
       [ "$value" = true ] || [ "$value" = false ] || refuse 'run_ip_probe must be true or false'
       run_ip_probe="$value" ;;
-    *) refuse 'input name is not on the allow-list (base_url, dry_run, run_ip_probe)' ;;
+    backend_digest|frontend_digest|digest_provenance)
+      [ "$workflow" = uat-journeys.yml ] || refuse "$name is an input of uat-journeys.yml only"
+      case "$name" in
+        backend_digest) [ -z "$backend_digest" ] || refuse 'duplicate input backend_digest'
+          [[ "$value" =~ $DIGEST_RE ]] || refuse 'backend_digest must be sha256:<64 lowercase hex>'; backend_digest="$value" ;;
+        frontend_digest) [ -z "$frontend_digest" ] || refuse 'duplicate input frontend_digest'
+          [[ "$value" =~ $DIGEST_RE ]] || refuse 'frontend_digest must be sha256:<64 lowercase hex>'; frontend_digest="$value" ;;
+        *) [ -z "$provenance" ] || refuse 'duplicate input digest_provenance'
+          [[ "$value" =~ $PROV_RE ]] || refuse 'digest_provenance must be one printable line of at most 200 safe characters'; provenance="$value" ;;
+      esac ;;
+    *) refuse 'input name is not on the allow-list for this workflow' ;;
   esac
 done
 [ -n "$base_url" ] || refuse 'base_url is required'
 [ -n "$dry_run" ] || refuse 'dry_run is required (never rely on the workflow default)'
 
+if [ "$workflow" = uat-journeys.yml ]; then
+  [ -n "$backend_digest" ] && [ -n "$frontend_digest" ] && [ -n "$provenance" ] || refuse 'uat-journeys.yml requires backend_digest, frontend_digest and digest_provenance'
+fi
 body="{\"ref\":\"$ALLOWED_REF\",\"inputs\":{\"base_url\":\"$base_url\",\"dry_run\":\"$dry_run\""
+[ -z "$backend_digest" ] || body="$body,\"backend_digest\":\"$backend_digest\",\"frontend_digest\":\"$frontend_digest\",\"digest_provenance\":\"$provenance\""
 [ -z "$run_ip_probe" ] || body="$body,\"run_ip_probe\":\"$run_ip_probe\""
 body="$body}}"
 
@@ -145,12 +163,12 @@ repo_count="$(printf '%s' "$compact" | grep -o '"full_name":"' | wc -l | tr -d '
 [ "$repo_count" = 1 ] && case "$compact" in *"\"full_name\":\"$OWNER_REPO\""*) true ;; *) false ;; esac || fail 'installation token covers other repositories; not used'
 unset compact perms perm_list
 
-raw="$(post "$token" "$API/repos/$OWNER_REPO/actions/workflows/$ALLOWED_WORKFLOW/dispatches" "$body")" || raw=$'\n000'
+raw="$(post "$token" "$API/repos/$OWNER_REPO/actions/workflows/$workflow/dispatches" "$body")" || raw=$'\n000'
 unset token
 split_response "$raw"; unset raw resp_body
 
 case "$code" in
-  204) printf 'HTTP 204\nhttps://github.com/%s/actions/workflows/%s\n' "$OWNER_REPO" "$ALLOWED_WORKFLOW" ;;
+  204) printf 'HTTP 204\nhttps://github.com/%s/actions/workflows/%s\n' "$OWNER_REPO" "$workflow" ;;
   403) fail 'dispatch: HTTP 403 (App lacks Actions write, or the repository blocks it; if Actions write is granted, Contents read may be required)' ;;
   404) fail 'dispatch: HTTP 404 (workflow not found on main, or the installation does not cover the repository)' ;;
   422) fail 'dispatch: HTTP 422 (the workflow rejected the inputs or ref)' ;;
