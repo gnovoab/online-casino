@@ -405,4 +405,81 @@ class UatConfigurationBindingTest {
           .hasMessageNotContaining("token-");
     }
   }
+
+  @Test
+  @DisplayName("indexed exposure and sensitive endpoint overrides abort before beans")
+  void endpointExposureAndSensitiveOverridesRejectedBeforeBeans() {
+    for (String value : List.of("*", "prometheus")) {
+      assertThatThrownBy(() ->
+              startWithSource(
+                  new SystemEnvironmentPropertySource(
+                      "test-systemEnvironment",
+                      Map.<String, Object>of(
+                          "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE_0", value))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("management.endpoints.web.exposure.include")
+          .hasMessageNotContaining(value);
+    }
+    assertThatThrownBy(() ->
+            startWithSource(
+                new SystemEnvironmentPropertySource(
+                    "test-systemEnvironment",
+                    Map.<String, Object>of(
+                        "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE_1", "prometheus"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("management.endpoints.web.exposure.include")
+        .hasMessageNotContaining("prometheus");
+    for (String key :
+        List.of(
+            "management.endpoints.web.exposure.include[0]",
+            "management.endpoints.web.exposure.include.0")) {
+      assertThatThrownBy(() -> startWithSource(new MapPropertySource("attack", Map.of(key, "*"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("management.endpoints.web.exposure.include")
+          .hasMessageNotContaining("*");
+    }
+    for (String key :
+        List.of(
+            "MANAGEMENT_ENDPOINTS_WEB_PATH_MAPPING_HEAPDUMP",
+            "MANAGEMENT_ENDPOINTS_WEB_PATHMAPPING_HEAPDUMP")) {
+      assertThatThrownBy(() ->
+              startWithSource(
+                  new SystemEnvironmentPropertySource(
+                      "test-systemEnvironment", Map.<String, Object>of(key, "health/heapdump"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("management.endpoints.web.path-mapping")
+          .hasMessageNotContaining("health/heapdump");
+    }
+    assertThatThrownBy(() ->
+            startWithSource(
+                new SystemEnvironmentPropertySource(
+                    "test-systemEnvironment",
+                    Map.<String, Object>of("MANAGEMENT_ENDPOINTS_WEB_BASEPATH", "/evil"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("management.endpoints.web.base-path")
+        .hasMessageNotContaining("/evil");
+    assertThatThrownBy(() ->
+            startWithSource(
+                new SystemEnvironmentPropertySource(
+                    "test-systemEnvironment",
+                    Map.<String, Object>of(
+                        "MANAGEMENT_ENDPOINT_HEAPDUMP_ACCESS",
+                        "UNRESTRICTED",
+                        "MANAGEMENT_ENDPOINTS_WEB_PATHMAPPING_HEAPDUMP",
+                        "health/heapdump"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("management.endpoint.heapdump.access")
+        .hasMessageContaining("management.endpoints.web.path-mapping")
+        .hasMessageNotContaining("UNRESTRICTED")
+        .hasMessageNotContaining("health/heapdump");
+    assertThatThrownBy(() ->
+            startWithSource(
+                new MapPropertySource(
+                    "attack",
+                    Map.of("management.endpoints.web.exposure.include", "health,prometheus"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("management.endpoints.web.exposure.include")
+        .hasMessageNotContaining("prometheus");
+  }
 }
