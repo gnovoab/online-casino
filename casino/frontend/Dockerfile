@@ -18,6 +18,8 @@ RUN npm run build \
 FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 ARG GIT_SHA=unknown
 ARG RELEASE_RUN_ID=unknown
+# Alpine 3.24 busybox/busybox-binsh/ssl_client HIGH CVEs are fixed in the repo but not in the pinned base: upgrade, as the backend image does.
+RUN apk upgrade --no-cache
 LABEL org.opencontainers.image.revision="${GIT_SHA}" \
       org.opencontainers.image.source="https://github.com/gnovoab/online-casino" \
       org.opencontainers.image.title="casino-frontend"

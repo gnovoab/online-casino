@@ -1,0 +1,95 @@
+# ai-task-board#240 (ADR-008 s2, s7): create the hosted UAT by API: one Neon project and two Render free web services (Frankfurt), image BY DIGEST.
+# The ONLY place the Render and Neon account keys exist is the environment `uat-provision` (owner creates it; deployment branch main only; owner sole reviewer).
+# They are never on `uat`, so uat-deploy, uat-rollback and uat-smoke never see them. Dry run (default) sends GET requests only, but still needs the approval
+# (it holds the keys to prove the API field names). Generated secrets never leave the one provisioning step (casino/docs/uat-provision.md).
+name: UAT Provision
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend_digest:
+        description: "Backend image digest from the uat-release manifest (sha256:<64 hex>)"
+        required: true
+        type: string
+      frontend_digest:
+        description: "Frontend image digest from the uat-release manifest (sha256:<64 hex>)"
+        required: true
+        type: string
+      dry_run:
+        description: "true: GET requests only, print the plan (default). false: create what is missing"
+        required: true
+        type: boolean
+        default: true
+      force_rotate:
+        description: "DANGER, default false. true: regenerate the JWT key pair and pepper and re-read the DB credentials of an EXISTING backend: all sessions end, identity hashes break. Needs a RECORDED owner decision before dispatch. A failure mid-way can leave a mismatched key pair; recovery is a re-run with force_rotate=true. Also the only recovery after a failed first provision (secrets unwritten)"
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+  UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  REGISTRY_OWNER: ${{ github.repository_owner }}
+  BACKEND_DIGEST: ${{ inputs.backend_digest }}
+  FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+  DRY_RUN: ${{ inputs.dry_run }}
+  FORCE_ROTATE: ${{ inputs.force_rotate }}
+  # Deploy wait: 120 polls of 5 s (about 10 minutes) per service; the job timeout below covers two waits plus the creates.
+  WAIT_POLLS: "120"
+# One serialized group for hosted operations (ADR-008 7.1); a running provision is never cancelled.
+concurrency:
+  group: uat-hosted-ops
+  cancel-in-progress: false
+
+jobs:
+  # No environment, no key: guard, input shape, attestations, revision and run binding (same checks as uat-deploy), before any key is released.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard, verify attestations and bind digest, revision and run
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-provision.sh
+          guard
+          refuse_debug
+          export OUT_DIR="$RUNNER_TEMP/out"
+          verify_release
+  # The owner approves on `uat-provision` before any step runs (also for a dry run). Re-checks after the approval delay in a step without keys.
+  provision:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: uat-provision
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard again and verify again (no key in this step)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-provision.sh
+          guard
+          refuse_debug
+          export OUT_DIR="$RUNNER_TEMP/out"
+          verify_release
+      - name: Provision (only the two account keys; first-party actions only, none sees them)
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-provision.sh
+          provision
