@@ -179,8 +179,9 @@ describe("slot game route", () => {
     ["503", problem(503, "SERVICE_UNAVAILABLE")],
     ["a malformed body", { status: 200, body: { balance: "100", currency: "PLAY" } }],
   ])("keeps the game page and offers Retry when the balance fails with %s", async (_n, bad) => {
-    // The shell header reads the same endpoint first, so it consumes one failure too.
-    serve({ [WALLET]: [bad, bad, wallet] });
+    // The shell header and the page each read the wallet on mount, then again after the
+    // previous-spin check, so four reads fail before the player's Retry.
+    serve({ [WALLET]: [bad, bad, bad, bad, wallet] });
     renderRouter(ROUTE);
 
     await heading("Classic 3-Reel");
