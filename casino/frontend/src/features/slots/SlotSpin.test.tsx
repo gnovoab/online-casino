@@ -9,12 +9,14 @@ import {
   wipeSession,
 } from "../../auth/sessionStore";
 import { renderRouter } from "../../test/renderRouter";
+import { exhaustPolling } from "../../test/exhaustPolling";
 import { slotConfig } from "../../test/slotTestData";
 
 const BASE = "/v1/slots/classic-3reel";
 const ROUNDS = `${BASE}/rounds`;
 const LATEST = `${ROUNDS}/latest`;
 const BY_ID = `${ROUNDS}/r-1`;
+const exhaust = () => exhaustPolling(BY_ID);
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | "offline";
 
@@ -108,8 +110,14 @@ async function spin(routes: Record<string, Reply[]>) {
   return game;
 }
 
-beforeEach(() => wipeSession(false));
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  wipeSession(false);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("slot spin", () => {
   it("sends the bet only, then shows the server's grid, wins and balance", async () => {
@@ -222,6 +230,7 @@ describe("slot spin", () => {
     expect(balance()).toHaveTextContent("99.00 PLAY");
     expect(await spinButton()).toBeDisabled();
 
+    await exhaust();
     const refresh = () => user.click(screen.getByRole("button", { name: "Refresh Status" }));
     await refresh();
     await text(/couldn’t refresh the status/);
@@ -242,6 +251,7 @@ describe("slot spin", () => {
     });
     await text("Completing previous spin…");
     expect(await spinButton()).toBeDisabled();
+    await exhaust();
     await user.click(screen.getByRole("button", { name: "Refresh Status" }));
     await text("Total win: 5.00 PLAY");
     expect(spins(fetchFn)).toHaveLength(1);
@@ -277,7 +287,7 @@ describe("slot spin", () => {
     });
     await text(/couldn’t check your previous spin/);
     expect(await spinButton()).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Refresh Status" }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(async () => expect(await spinButton()).toBeEnabled());
   });
 
@@ -397,6 +407,7 @@ describe("slot spin", () => {
       [`GET ${BY_ID}`]: [ok(round("PAYOUT_PENDING")), ok(round("SETTLED"))],
     });
     await announced("Total win 5.00 PLAY. Payout settling. Balance 99.00 PLAY.");
+    await exhaust();
     await user.click(screen.getByRole("button", { name: "Refresh Status" }));
     await announced("Still settling. Your win is saved. You can refresh status again shortly.");
     await user.click(screen.getByRole("button", { name: "Refresh Status" }));
@@ -411,6 +422,7 @@ describe("slot spin", () => {
         [`GET ${BY_ID}`]: [ok(round(status))],
       });
       await announced("Total win 5.00 PLAY. Payout settling. Balance 99.00 PLAY.");
+      await exhaust();
       await user.click(screen.getByRole("button", { name: "Refresh Status" }));
 
       await waitFor(async () => expect(await spinButton()).toBeEnabled());

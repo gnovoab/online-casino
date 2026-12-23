@@ -47,6 +47,10 @@ export function SlotCabinet({
 
   const pending = phase === "unresolved";
   const settling = pending && round?.status === "PAYOUT_PENDING";
+  const exhausted = pending && game.exhausted;
+  const exhaustedText = settling
+    ? "Settlement is taking longer than usual — your win is saved. Refresh status or check Wallet shortly."
+    : "This spin is still confirming. Refresh status or check Wallet shortly.";
   // Each round is worded once, so a later balance change does not announce it again.
   const [spoken, setSpoken] = useState<{ round: SlotRound; text: string } | null>(null);
   if (round && !loading && (settling || phase === "ready") && spoken?.round !== round) {
@@ -64,7 +68,10 @@ export function SlotCabinet({
   let announcement = "";
   if (betChanged) announcement = `Total bet ${totalBet}.`;
   else if (phase === "spinning") announcement = `Spin started. Total bet ${totalBet}.`;
+  // Emptied while a settling round is re-read, so the same answer is announced again.
+  else if (settling && game.refreshing) announcement = "";
   else if (notice?.tone === "info") announcement = notice.text;
+  else if (exhausted) announcement = exhaustedText;
   else if (round) announcement = spoken?.round === round ? spoken.text : "";
   else if (pending) announcement = "Completing previous spin. Spin is disabled until it finishes.";
   else if (phase === "ready" && !notice) announcement = "Ready to spin.";
@@ -124,7 +131,7 @@ export function SlotCabinet({
         </Button>
       </div>
       {phase === "checking" && <p>Checking your previous spin…</p>}
-      {pending && (
+      {pending && !exhausted && (
         <div className="banner banner-info">
           {settling
             ? "Payout settling… Your win is saved and will be added once settlement completes."
@@ -146,7 +153,21 @@ export function SlotCabinet({
           Retry
         </Button>
       )}
-      {(pending || phase === "check-failed") && (
+      {exhausted && (
+        <div className="banner banner-warning" role="group" aria-label="Spin status">
+          <p>{exhaustedText}</p>
+          <Button
+            type="button"
+            variant="secondary"
+            loading={game.refreshing}
+            disabled={cooldown > 0}
+            onClick={game.refresh}
+          >
+            Refresh Status
+          </Button>
+        </div>
+      )}
+      {phase === "check-failed" && (
         <Button
           type="button"
           variant="secondary"
@@ -154,7 +175,7 @@ export function SlotCabinet({
           disabled={cooldown > 0}
           onClick={game.refresh}
         >
-          Refresh Status
+          Retry
         </Button>
       )}
       <ReelResult config={config} round={round} ready={phase === "ready"} />

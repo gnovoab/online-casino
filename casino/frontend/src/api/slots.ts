@@ -1,4 +1,4 @@
-import { apiRequest } from "./client";
+import { apiRequest, apiRequestDetailed, type RequestOptions } from "./client";
 
 /**
  * Hand-written subset of `casino-games/slot-engine/openapi.yaml`, limited to the
@@ -40,6 +40,8 @@ export interface SlotRound {
   /** `grid[reel][row]`; set only on `SETTLED` and `PAYOUT_PENDING`. */
   grid: string[][] | null;
   lineWins: LineWin[];
+  /** From the reply's `Retry-After` header; delays the next status read. */
+  retryAfterSeconds?: number;
 }
 
 type Step = Partial<LineWin> & { type?: string; grid?: string[][] };
@@ -99,31 +101,40 @@ function toRound(raw: unknown, config: SlotGameConfig): SlotRound {
 export async function getLatestRound(
   gameId: string,
   config: SlotGameConfig,
+  signal?: AbortSignal,
 ): Promise<SlotRound | null> {
-  const raw = await apiRequest<unknown>("GET", `${base(gameId)}/rounds/latest`, { headers });
+  const path = `${base(gameId)}/rounds/latest`;
+  const raw = await apiRequest<unknown>("GET", path, { headers, signal });
   return raw === undefined ? null : toRound(raw, config);
 }
 
-export async function getRound(
+async function readRound(
+  method: "GET" | "POST",
+  path: string,
+  options: RequestOptions,
+  config: SlotGameConfig,
+): Promise<SlotRound> {
+  const { data, retryAfterSeconds } = await apiRequestDetailed<unknown>(method, path, options);
+  return { ...toRound(data, config), retryAfterSeconds };
+}
+
+export function getRound(
   gameId: string,
   roundId: string,
   config: SlotGameConfig,
+  signal?: AbortSignal,
 ): Promise<SlotRound> {
   const path = `${base(gameId)}/rounds/${encodeURIComponent(roundId)}`;
-  return toRound(await apiRequest<unknown>("GET", path, { headers }), config);
+  return readRound("GET", path, { headers, signal }, config);
 }
 
 /** The server decides the outcome; the body carries the bet only. */
-export async function postSpin(
+export function postSpin(
   gameId: string,
   coinValueMinorUnits: number,
   idempotencyKey: string,
   config: SlotGameConfig,
 ): Promise<SlotRound> {
-  const raw = await apiRequest<unknown>("POST", `${base(gameId)}/rounds`, {
-    headers,
-    idempotencyKey,
-    body: { coinValueMinorUnits },
-  });
-  return toRound(raw, config);
+  const options = { headers, idempotencyKey, body: { coinValueMinorUnits } };
+  return readRound("POST", `${base(gameId)}/rounds`, options, config);
 }
