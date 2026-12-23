@@ -35,6 +35,7 @@ class SingleRoleMigrationIntegrationTest {
     Flyway flyway = new FlywayConfig().flyway(env);
     assertThat(flyway.migrate().success).isTrue();
     assertThat(flyway.getConfiguration().getIgnoreMigrationPatterns()).hasSize(1);
+    assertThat(flyway.getConfiguration().getConnectRetries()).isEqualTo(6);
 
     try (Connection app =
             DriverManager.getConnection(

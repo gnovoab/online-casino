@@ -6,7 +6,8 @@ server:
 spring:
   datasource:
     hikari:
-      # Free-tier Neon cold start: wait up to 90 s for the first connection, 30 s per checkout.
+      # Free-tier Neon cold start: the runtime pool waits up to 90 s to initialise and 30 s per
+      # checkout. Flyway connects first, outside this pool, and has its own retries (FlywayConfig).
       initialization-fail-timeout: 90000
       connection-timeout: 30000
       maximum-pool-size: 5
@@ -30,7 +31,7 @@ slot:
     issuer: ${SLOT_AUTH_ISSUER:}
     audience: ${SLOT_AUTH_AUDIENCE:}
     jwks-url: ${SLOT_JWKS_URL:}
-  # One switch for both: the sweeper must run exactly when the wallet client does.
+  # Wallet and sweeper are locked off in uat: SlotUatStartupValidator refuses anything but false.
   sweeper:
     enabled: ${SLOT_WALLET_ENABLED:false}
   wallet:

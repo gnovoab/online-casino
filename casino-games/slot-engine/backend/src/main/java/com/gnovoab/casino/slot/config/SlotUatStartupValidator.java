@@ -44,11 +44,33 @@ public class SlotUatStartupValidator
           "ApplicationName",
           "channelBinding");
 
-  private static final Set<String> FORBIDDEN_DB_KEYS =
+  /**
+   * Settings that must be absent or blank. The PEMs stay refused while the wallet is locked off.
+   */
+  private static final Set<String> FORBIDDEN_KEYS =
       Set.of(
+          "spring.datasource.jndi-name",
           "spring.datasource.hikari.jdbc-url",
           "spring.datasource.hikari.username",
-          "spring.datasource.hikari.password");
+          "spring.datasource.hikari.password",
+          "spring.datasource.hikari.data-source-class-name",
+          "slot.wallet.signing-private-key-pem",
+          "slot.wallet.signing-public-key-pem");
+
+  /** Nothing at or below these may be set. */
+  private static final List<String> FORBIDDEN_MAPS =
+      List.of(
+          "spring.datasource.hikari.data-source-properties", "management.endpoint.health.group");
+
+  /** Optional settings: when set, only this value is allowed. */
+  private static final Map<String, String> ALLOWED_IF_SET =
+      Map.ofEntries(
+          Map.entry("management.endpoint.health.show-components", "never"),
+          Map.entry("spring.main.lazy-initialization", "false"),
+          Map.entry("spring.datasource.type", "com.zaxxer.hikari.HikariDataSource"));
+
+  /** The profile's own init SQL, with a positive lock timeout. */
+  private static final Pattern INIT_SQL = Pattern.compile("SET lock_timeout = '[1-9][0-9]{0,8}ms'");
 
   /** Effective settings that must have exactly this value. */
   private static final Map<String, String> PINNED =
@@ -56,6 +78,9 @@ public class SlotUatStartupValidator
           Map.entry("slot.auth.issuer", "casino-uat"),
           Map.entry("slot.auth.audience", "casino-uat-api"),
           Map.entry("slot.auth.jwks-url", BACKEND_URL + "/.well-known/jwks.json"),
+          // Owner condition: wallet and sweeper stay off until the controls are built and reviewed.
+          Map.entry("slot.wallet.enabled", "false"),
+          Map.entry("slot.sweeper.enabled", "false"),
           Map.entry("slot.wallet.base-url", BACKEND_URL),
           Map.entry("slot.wallet.issuer", "slot-engine"),
           Map.entry("slot.wallet.audience", "casino-wallet-internal"),
@@ -64,7 +89,8 @@ public class SlotUatStartupValidator
           Map.entry("spring.datasource.username", DB_ROLE),
           Map.entry("spring.flyway.user", DB_ROLE),
           Map.entry("spring.datasource.hikari.maximum-pool-size", "5"),
-          Map.entry("management.endpoints.web.exposure.include", "health"),
+          Map.entry("spring.jpa.hibernate.ddl-auto", "validate"),
+          Map.entry("spring.flyway.enabled", "true"),
           Map.entry("management.endpoint.health.show-details", "never"),
           Map.entry("springdoc.api-docs.enabled", "false"),
           Map.entry("springdoc.swagger-ui.enabled", "false"));
@@ -93,7 +119,7 @@ public class SlotUatStartupValidator
         violations.add(pin.getKey() + " is missing or is not the required uat value");
       }
     }
-    checkWalletSwitch(env, violations);
+    checkSettings(env, violations);
     checkDatabase(env, violations);
     if (!violations.isEmpty()) {
       throw new IllegalStateException(
@@ -102,34 +128,76 @@ public class SlotUatStartupValidator
     }
   }
 
-  private static void checkWalletSwitch(Environment env, List<String> violations) {
-    String wallet = get(env, "slot.wallet.enabled");
-    if (wallet == null || !("true".equals(wallet) || "false".equals(wallet))) {
-      violations.add("slot.wallet.enabled must be true or false");
-    } else if (!wallet.equals(get(env, "slot.sweeper.enabled"))) {
-      violations.add("slot.sweeper.enabled must equal slot.wallet.enabled");
-    }
-    // Key strength and pair match are checked by ServiceJwtMinter when the wallet starts.
-    if ("true".equals(wallet)
-        && (blank(get(env, "slot.wallet.signing-private-key-pem"))
-            || blank(get(env, "slot.wallet.signing-public-key-pem")))) {
-      violations.add("slot.wallet signing private and public key PEM must both be supplied");
-    }
-  }
-
-  private static void checkDatabase(Environment env, List<String> violations) {
-    for (String key : FORBIDDEN_DB_KEYS) {
+  private static void checkSettings(Environment env, List<String> violations) {
+    for (String key : FORBIDDEN_KEYS) {
       if (!blank(get(env, key))) {
         violations.add(key + " must not be set in uat");
       }
     }
-    if (Binder.get(env)
-        .bind(
-            "spring.datasource.hikari.data-source-properties",
-            Bindable.mapOf(String.class, String.class))
-        .isBound()) {
-      violations.add("spring.datasource.hikari.data-source-properties.* must not be set in uat");
+    for (String key : FORBIDDEN_MAPS) {
+      if (isSet(env, key)) {
+        violations.add(key + ".* must not be set in uat");
+      }
     }
+    for (Map.Entry<String, String> only : ALLOWED_IF_SET.entrySet()) {
+      String value = get(env, only.getKey());
+      if (value != null && !only.getValue().equals(value)) {
+        violations.add(only.getKey() + " is not an allowed uat value");
+      }
+    }
+    if (!exposesOnlyHealth(env)) {
+      violations.add("management.endpoints.web.exposure.include must be exactly health");
+    }
+    if (generatesSchema(env)) {
+      violations.add("spring.jpa.properties must not set hbm2ddl or schema generation in uat");
+    }
+    String initSql = get(env, "spring.datasource.hikari.connection-init-sql");
+    if (initSql == null || !INIT_SQL.matcher(initSql).matches()) {
+      violations.add(
+          "spring.datasource.hikari.connection-init-sql must be the profile's lock_timeout"
+              + " statement with a positive SLOT_LOCK_TIMEOUT_MS");
+    }
+  }
+
+  /** Bound as a list, like the application binds it, so indexed overrides are seen. */
+  private static boolean exposesOnlyHealth(Environment env) {
+    try {
+      List<String> include =
+          Binder.get(env)
+              .bind("management.endpoints.web.exposure.include", Bindable.listOf(String.class))
+              .orElseGet(List::of);
+      return include.equals(List.of("health"));
+    } catch (BindException ex) {
+      return false;
+    }
+  }
+
+  private static boolean generatesSchema(Environment env) {
+    try {
+      return Binder.get(env)
+          .bind("spring.jpa.properties", Bindable.mapOf(String.class, String.class))
+          .orElseGet(Map::of)
+          .keySet()
+          .stream()
+          .anyMatch(
+              key ->
+                  key.startsWith("hibernate.hbm2ddl.")
+                      || key.startsWith("jakarta.persistence.schema-generation."));
+    } catch (BindException ex) {
+      return true;
+    }
+  }
+
+  /** True when anything is set at or below the key, or it cannot be read. */
+  private static boolean isSet(Environment env, String key) {
+    try {
+      return Binder.get(env).bind(key, Bindable.mapOf(String.class, Object.class)).isBound();
+    } catch (BindException ex) {
+      return true;
+    }
+  }
+
+  private static void checkDatabase(Environment env, List<String> violations) {
     String password = get(env, "spring.datasource.password");
     if (password == null
         || password.isBlank()

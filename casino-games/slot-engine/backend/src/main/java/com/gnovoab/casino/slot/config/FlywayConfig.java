@@ -29,8 +29,10 @@ public class FlywayConfig {
             requireProperty(environment, "spring.flyway.user"),
             requireProperty(environment, "spring.flyway.password"));
     // *:future lets an older image start on a database a newer release already migrated (#278).
+    // connectRetries rides out a database cold start: Flyway connects before the Hikari pool does.
     return Flyway.configure()
         .dataSource(migrationDataSource)
+        .connectRetries(6)
         .locations(MIGRATION_LOCATION)
         .ignoreMigrationPatterns("*:future")
         .load();

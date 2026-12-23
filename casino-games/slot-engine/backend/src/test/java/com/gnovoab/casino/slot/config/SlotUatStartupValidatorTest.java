@@ -62,17 +62,25 @@ class SlotUatStartupValidatorTest {
   }
 
   @Test
-  void oneVariableSwitchesWalletAndSweeperOnWhenKeysArePresent() {
+  void walletCannotBeSwitchedOnEvenWithKeys() {
     Map<String, Object> vars = provisioned();
     vars.put("SLOT_WALLET_ENABLED", "true");
-    assertRejected(vars, "signing private and public key PEM");
+    assertRejected(vars, "slot.wallet.enabled");
 
     vars.put("SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM", "private");
     vars.put("SLOT_WALLET_SIGNING_PUBLIC_KEY_PEM", "public");
-    ConfigurableEnvironment env = environment(vars);
+    assertRejected(vars, "slot.sweeper.enabled");
+  }
 
-    assertThatCode(() -> SlotUatStartupValidator.validate(env)).doesNotThrowAnyException();
-    assertThat(env.getProperty("slot.sweeper.enabled")).isEqualTo("true");
+  @Test
+  void unreadableDataSourcePropertiesAreRefusedByNameOnly() {
+    Map<String, Object> vars = provisioned();
+    vars.put("SPRING_DATASOURCE_HIKARI_DATASOURCEPROPERTIES", "s3cret-scalar");
+
+    assertThatThrownBy(() -> SlotUatStartupValidator.validate(environment(vars)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("data-source-properties")
+        .hasMessageNotContaining("s3cret");
   }
 
   @ParameterizedTest
@@ -105,8 +113,24 @@ class SlotUatStartupValidatorTest {
     "SLOT_WALLET_BASE_URL, http://casino-uat-backend.onrender.com, slot.wallet.base-url",
     "SLOT_WALLET_JWTTTLSECONDS, 30, jwt-ttl-seconds",
     "SLOT_WALLET_SIGNINGKEYID, other-kid, signing-key-id",
-    "SLOT_SWEEPER_ENABLED, true, must equal slot.wallet.enabled",
-    "SLOT_WALLET_ENABLED, maybe, must be true or false",
+    "SLOT_SWEEPER_ENABLED, true, slot.sweeper.enabled",
+    "SLOT_WALLET_ENABLED, maybe, slot.wallet.enabled",
+    "SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM, private, signing-private-key-pem",
+    "SLOT_WALLET_SIGNING_PUBLIC_KEY_PEM, public, signing-public-key-pem",
+    "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE_0, prometheus, exposure.include",
+    "MANAGEMENT_ENDPOINT_HEALTH_SHOWCOMPONENTS, always, show-components",
+    "MANAGEMENT_ENDPOINT_HEALTH_GROUP_X_SHOWDETAILS, always, health.group",
+    "SPRING_JPA_HIBERNATE_DDLAUTO, update, ddl-auto",
+    "SPRING_JPA_PROPERTIES_HIBERNATE_HBM2DDL_AUTO, update, hbm2ddl",
+    "SPRING_FLYWAY_ENABLED, false, spring.flyway.enabled",
+    "SPRING_MAIN_LAZYINITIALIZATION, true, lazy-initialization",
+    "SPRING_DATASOURCE_TYPE, org.example.OtherDataSource, spring.datasource.type",
+    "SPRING_DATASOURCE_JNDINAME, java:comp/env/db, jndi-name",
+    "SPRING_DATASOURCE_HIKARI_DATASOURCECLASSNAME, org.example.Ds, data-source-class-name",
+    "SPRING_DATASOURCE_HIKARI_DATASOURCEPROPERTIES_USER, other, data-source-properties",
+    "SPRING_DATASOURCE_HIKARI_CONNECTIONINITSQL, SET role other, connection-init-sql",
+    "SLOT_LOCK_TIMEOUT_MS, 0, connection-init-sql",
+    "SLOT_LOCK_TIMEOUT_MS, -1, connection-init-sql",
     "DB_USER, neondb_owner, spring.datasource.username",
     "FLYWAY_DB_PASSWORD, different, one database role",
     "SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE, 20, maximum-pool-size",
