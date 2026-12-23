@@ -72,14 +72,13 @@ async function toApiError(res: Response): Promise<ApiError> {
   }
   const retryAfter = Number(res.headers.get("Retry-After"));
   const validRetryAfter = Number.isInteger(retryAfter) && retryAfter > 0;
+  const { roundId } = problem as { roundId?: unknown };
   return new ApiError(
     res.status,
     typeof problem.errorCode === "string" ? problem.errorCode : "UNKNOWN",
     Array.isArray(problem.fieldErrors) ? problem.fieldErrors : [],
     validRetryAfter ? Math.min(retryAfter, 3600) : undefined,
-    typeof (problem as { roundId?: unknown }).roundId === "string"
-      ? (problem as { roundId: string }).roundId
-      : undefined,
+    typeof roundId === "string" ? roundId : undefined,
   );
 }
 
