@@ -61,9 +61,6 @@ const danger = (text: string): Notice => ({ tone: "danger", text });
 export const rateLimitText = (subject: "spins" | "requests", seconds: number) =>
   `Too many ${subject} right now. Please wait ${seconds} ${seconds === 1 ? "second" : "seconds"} before trying again.`;
 
-/** The sign-in that started a request was wiped: nothing more may be sent for it. */
-const wiped = (session: number) => getAuthGeneration() !== session && !getStoredSession();
-
 /**
  * Spin controller (UI spec §4, §5): one in-memory idempotency key per intent, reused until a
  * terminal answer. Balances come only from the server; nothing here computes an outcome.
@@ -147,16 +144,27 @@ export function useSpin(
   );
 
   const recover = useCallback(
-    async (notice: Notice | null = null) => {
+    async function check(notice: Notice | null = null) {
       const mine = ++generation.current;
       const session = getAuthGeneration();
+      /** True for a superseded check; after a new sign-in, checks again as that player. */
+      const discard = () => {
+        if (mine !== generation.current) return true;
+        if (getAuthGeneration() === session) return false;
+        if (getStoredSession()) {
+          intent.current = null;
+          setState({ ...IDLE, phase: "checking" });
+          void check();
+        }
+        return true;
+      };
       try {
         const round = await getLatestRound(gameId, latest.current.config);
-        if (mine !== generation.current || wiped(session)) return;
+        if (discard()) return;
         if (round) return apply(round, true, notice);
         setState({ ...IDLE, notice });
       } catch (error) {
-        if (mine !== generation.current || wiped(session)) return;
+        if (discard()) return;
         const missing = error instanceof ApiError && error.errorCode === "GAME_NOT_FOUND";
         setState({
           ...IDLE,
@@ -290,7 +298,7 @@ export function useSpin(
     try {
       if (state.phase === "check-failed" || !state.roundId) return await recover();
       const round = await getRound(gameId, state.roundId, latest.current.config);
-      if (!mounted.current || wiped(session)) return;
+      if (!mounted.current || dropIfStale({ session })) return;
       apply(
         round,
         false,
@@ -299,6 +307,7 @@ export function useSpin(
           : null,
       );
     } catch (error) {
+      if (!mounted.current || dropIfStale({ session })) return;
       const lost = error instanceof ApiError && error.errorCode === "ROUND_NOT_FOUND";
       const notice = failure(error, "requests", COULD_NOT_REFRESH);
       setState((s) => ({
