@@ -346,4 +346,70 @@ class UatConfigurationBindingTest {
         .hasMessageNotContaining("sslmode=disable")
         .hasMessageNotContaining("always");
   }
+
+  @Test
+  @DisplayName("placeholder-bearing forbidden overrides abort before beans without value leakage")
+  void placeholderForbiddenOverridesRejectedBeforeBeans() {
+    for (String placeholder : List.of("${UNSET}", "${UNSET")) {
+      Map<String, Object> attacks =
+          Map.<String, Object>ofEntries(
+              Map.entry(
+                  "SPRING_DATASOURCE_HIKARI_JDBCURL",
+                  "jdbc:postgresql://attacker.example:5432/football_engine?ApplicationName="
+                      + placeholder),
+              Map.entry(
+                  "SPRING_FLYWAY_URL",
+                  "jdbc:postgresql://attacker.example:5432/football_engine" + placeholder),
+              Map.entry("SPRING_DATASOURCE_JNDINAME", "java:comp/env/" + placeholder),
+              Map.entry("SPRING_DATASOURCE_HIKARI_USERNAME", placeholder),
+              Map.entry("SPRING_DATASOURCE_HIKARI_PASSWORD", placeholder),
+              Map.entry("SPRING_DATASOURCE_HIKARI_DRIVERCLASSNAME", placeholder),
+              Map.entry("SPRING_DATASOURCE_HIKARI_DATASOURCECLASSNAME", placeholder),
+              Map.entry("SPRING_DATASOURCE_HIKARI_DATASOURCEJNDI", placeholder),
+              Map.entry("ENGINE_SNAPSHOT_ENABLED", placeholder),
+              Map.entry("SPRING_KAFKA_BOOTSTRAPSERVERS", "seed." + placeholder + ":9092"),
+              Map.entry("PORT", placeholder));
+      assertThatThrownBy(() ->
+              startWithSource(
+                  new SystemEnvironmentPropertySource("test-systemEnvironment", attacks)))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+          .hasMessageContaining("spring.flyway.url")
+          .hasMessageContaining("spring.datasource.jndi-name")
+          .hasMessageContaining("spring.datasource.hikari.username")
+          .hasMessageContaining("spring.datasource.hikari.password")
+          .hasMessageContaining("spring.datasource.hikari.driver-class-name")
+          .hasMessageContaining("spring.datasource.hikari.data-source-class-name")
+          .hasMessageContaining("spring.datasource.hikari.data-source-j-n-d-i")
+          .hasMessageContaining("engine.snapshot.enabled")
+          .hasMessageContaining("spring.kafka.bootstrap-servers")
+          .hasMessageContaining("server.port")
+          .hasMessageNotContaining(placeholder)
+          .hasMessageNotContaining("attacker.example");
+    }
+  }
+
+  @Test
+  @DisplayName("high-precedence placeholder canonical forbidden overrides abort before beans")
+  void placeholderCanonicalForbiddenOverridesRejectedBeforeBeans() {
+    for (String placeholder : List.of("${UNSET}", "${UNSET")) {
+      Map<String, Object> attacks =
+          Map.<String, Object>of(
+              "spring.datasource.hikari.jdbc-url",
+              "jdbc:postgresql://attacker.example:5432/football_engine" + placeholder,
+              "spring.flyway.url",
+              "jdbc:postgresql://attacker.example:5432/football_engine" + placeholder,
+              "spring.datasource.jndi-name",
+              "java:comp/env/" + placeholder);
+      assertThatThrownBy(() -> startWithSource(new MapPropertySource("attack", attacks)))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("spring.datasource.hikari.jdbc-url")
+          .hasMessageContaining("spring.flyway.url")
+          .hasMessageContaining("spring.datasource.jndi-name")
+          .hasMessageNotContaining(placeholder)
+          .hasMessageNotContaining("attacker.example");
+    }
+  }
 }

@@ -67,7 +67,7 @@ public class FootballUatStartupValidator
     String errorKey = "football.errors.problem-type-base-uri";
     ok(v, errorKey, https(get(env, errorKey)));
     String url = get(env, "spring.datasource.url");
-    if (url == null || url.isBlank()) {
+    if (url == null || !present(url)) {
       v.add("spring.datasource.url must be set");
     } else {
       jdbc(url, v);
@@ -85,7 +85,7 @@ public class FootballUatStartupValidator
     String flywayKey = "spring.flyway.user";
     ok(v, flywayKey, "football_engine_flyway".equals(trimmed(get(env, flywayKey))));
     List.of("spring.datasource.password,spring.flyway.password".split(",", -1))
-        .forEach(key -> ok(v, key, !blank(get(env, key))));
+        .forEach(key -> ok(v, key, present(get(env, key))));
     List.of(
             "football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,football.preview.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,engine.snapshot.enabled"
                 .split(",", -1))
@@ -98,7 +98,7 @@ public class FootballUatStartupValidator
     long port = integer(env, "server.port", v);
     ok(v, "server.port", port >= 1 && port <= 65535);
     String replica = trimmed(get(env, "engine.scheduler.replica-id"));
-    ok(v, "engine.scheduler.replica-id", !replica.isEmpty() && !"engine-local".equals(replica));
+    ok(v, "engine.scheduler.replica-id", present(replica) && !"engine-local".equals(replica));
     long duration = integer(env, "engine.scheduler.match-duration-minutes", v);
     ok(v, "engine.scheduler.match-duration-minutes", duration >= 1 && duration <= 15);
     long lead = integer(env, "engine.scheduler.fixture-lead-minutes", v);
@@ -162,21 +162,19 @@ public class FootballUatStartupValidator
       String mechKey = "spring.kafka.properties.sasl.mechanism";
       ok(v, mechKey, SASL.contains(trimmed(get(env, mechKey))));
       String jaasKey = "spring.kafka.properties.sasl.jaas.config";
-      ok(v, jaasKey, !blank(get(env, jaasKey)));
+      ok(v, jaasKey, present(get(env, jaasKey)));
     }
   }
 
   private static void ok(List<String> v, String key, boolean condition) {
-    if (!condition) {
-      v.add(key + " is invalid in uat");
-    }
+    v.addAll(condition ? List.of() : List.of(key + " is invalid in uat"));
   }
 
   private static boolean broker(String server) {
     int colon = server.lastIndexOf(':');
     String host = colon > 0 ? server.substring(0, colon).toLowerCase(Locale.ROOT) : "";
     String port = colon > 0 ? server.substring(colon + 1) : "";
-    if (host.isEmpty() || port.isEmpty() || !port.matches("[0-9]{1,5}")) {
+    if (host.isEmpty() || host.contains("${") || port.isEmpty() || !port.matches("[0-9]{1,5}")) {
       return false;
     }
     int parsed = Integer.parseInt(port);
@@ -372,11 +370,14 @@ public class FootballUatStartupValidator
 
   private static @Nullable String get(Environment env, String key) {
     try {
-      String value = Binder.get(env).bind(key, String.class).orElse(null);
-      return value == null || value.contains("${") ? null : value;
+      return Binder.get(env).bind(key, String.class).orElse(null);
     } catch (BindException | IllegalArgumentException ex) {
-      return null;
+      return "${invalid}";
     }
+  }
+
+  private static boolean present(@Nullable String v) {
+    return !blank(v) && !String.valueOf(v).contains("${");
   }
 
   private static boolean blank(@Nullable String value) {
