@@ -29,7 +29,7 @@ env:
   # Optional exact-host pin (owner step once the Render frontend service exists); empty or unset: the allow-list pattern alone applies.
   UAT_FRONTEND_HOST: ${{ vars.UAT_FRONTEND_HOST }}
 concurrency:
-  group: uat-smoke
+  group: uat-hosted-ops
   cancel-in-progress: false
 
 jobs:

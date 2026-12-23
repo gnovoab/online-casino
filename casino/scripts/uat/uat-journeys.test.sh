@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Offline tests for uat-journeys: a stub curl and a stub sleep serve fixtures, no network, no credential, no real wait.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+JOUR="$ROOT/casino/scripts/uat/uat-journeys.sh"; WF="$ROOT/.github/workflows/uat-journeys.yml"; SMK_WF="$ROOT/.github/workflows/uat-smoke.yml"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/uat-journeys-test.XXXXXX")"; trap 'rm -rf "${tmp:?}"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+FIX="$tmp/fix"; mkdir -p "$FIX" "$tmp/bin"; export FIX
+# Stub curl: fixture <METHOD>_<path with / as _>.{code,hdr,body}; <name>.<k>.{code,hdr,body} overrides call number k. Logs argv, the stdin config and the body file.
+cat > "$tmp/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+m=""; hf=""; of=""; url=""; args="$*"; K=0
+while [ $# -gt 0 ]; do case "$1" in -X) m="$2"; shift 2 ;; -D) hf="$2"; shift 2 ;; -o) of="$2"; shift 2 ;; -K) K=1; shift 2 ;; -w | --max-time | --max-filesize | --proto | -b | -c) shift 2 ;; https://*) url="$1"; shift ;; *) shift ;; esac; done
+echo "$args" >> "$FIX/calls.log"
+if [ "$K" = 1 ]; then conf="$(cat)"; printf '%s\n' "$conf" >> "$FIX/conf.log"; bf="$(printf '%s\n' "$conf" | sed -n 's/^data-binary = "@\(.*\)"$/\1/p')"; [ -z "$bf" ] || { cat "$bf"; echo; } >> "$FIX/bodies.log"; fi
+p="${url#https://*/}"; [ "$p" != "$url" ] || p=""; p="${p%%\?*}"; n="${m}_$(printf '%s' "$p" | tr '/' '_')"
+[ -f "$FIX/$n.code" ] || ls "$FIX/$n".*.code > /dev/null 2>&1 || { echo "no fixture $n" >&2; printf '000'; exit 7; }
+k=$(( $(cat "$FIX/$n.cnt" 2> /dev/null || echo 0) + 1 )); echo "$k" > "$FIX/$n.cnt"
+pick() { if [ -f "$FIX/$n.$k.$1" ]; then echo "$FIX/$n.$k.$1"; else echo "$FIX/$n.$1"; fi; }
+code="$(cat "$(pick code)")"; cat "$(pick hdr)" > "$hf" 2> /dev/null || : > "$hf"; cat "$(pick body)" > "$of" 2> /dev/null || : > "$of"; printf '%s' "$code"
+STUB
+printf '#!/usr/bin/env bash\necho "$*" >> "$FIX/sleeps.log"\n' > "$tmp/bin/sleep"; chmod +x "$tmp/bin/curl" "$tmp/bin/sleep"
+BASEU="https://casino-uat-frontend.onrender.com"
+SHA="$(printf 'a%.0s' $(seq 1 40))"; BD="sha256:$(printf 'b%.0s' $(seq 1 64))"; FD="sha256:$(printf 'c%.0s' $(seq 1 64))"
+TOKA="TOKEN-A-SECRET.jwt"; TOKB="TOKEN-B-SECRET.jwt"; COOKIE="rt_COOKIE_SECRET_VALUE"
+# fx <name> <code> [hdr extra] [body]; fk <name> <k> <code> [hdr extra] [body]: call number k only.
+fx() { printf '%s' "$2" > "$FIX/$1.code"; printf 'HTTP/2 %s\r\n%s' "$2" "${3-}" > "$FIX/$1.hdr"; printf '%s' "${4-}" > "$FIX/$1.body"; }
+fk() { fx "$1.$2" "$3" "${4-}" "${5-}"; }
+RL=$'ratelimit-remaining: 3\r\n'; CK="set-cookie: __Secure-casino_rt=$COOKIE; Path=/v1/auth; Secure; HttpOnly; SameSite=Strict"$'\r\n'
+HTML=$'content-type: text/html\r\n'; JSONH=$'content-type: application/json\r\n'
+tx() { printf '{"transactionId":"%s","balanceAfter":"1.00"}' "$1"; }
+bal() { printf '{"walletId":"w","balance":%s,"currency":"PLAY"}' "$1"; }
+good() {
+  rm -rf "${FIX:?}"/*; fx GET_healthz 200 "" ok; fx GET_ 200 "$HTML" '<html>spa</html>'; fx GET_v1_lobby_games 200 "$JSONH" '[]'
+  fk POST_v1_auth_register 1 201 "$RL" '{}'; fk POST_v1_auth_register 2 422 "$RL" '{}'; fk POST_v1_auth_register 3 409 "$RL" '{}'; fk POST_v1_auth_register 4 409 "$RL" '{}'
+  fk POST_v1_auth_register 5 400 "$RL" '{}'; fk POST_v1_auth_register 6 403 "$RL" '{}'; fk POST_v1_auth_register 7 201 "$RL" '{}'
+  fk POST_v1_auth_login 1 200 "$CK$RL" "{\"accessToken\":\"$TOKA\"}"; fk POST_v1_auth_login 2 401 "$RL" '{}'
+  fk POST_v1_auth_login 3 200 "$RL" "{\"accessToken\":\"$TOKB\"}"; fk POST_v1_auth_login 4 403 "$RL" '{}'
+  fk POST_v1_auth_refresh 1 200 "$CK" "{\"accessToken\":\"$TOKA\"}"; fk POST_v1_auth_refresh 2 401 "" '{}'; fx POST_v1_auth_logout 204 ""
+  fk GET_v1_wallets_me 1 200 "" "$(bal 0.00)"; fk GET_v1_wallets_me 2 200 "" "$(bal 10001.00)"; fk GET_v1_wallets_me 3 200 "" "$(bal 0.00)"; fk GET_v1_wallets_me 4 403 "" '{}'
+  fk POST_v1_wallets_me_deposits 1 200 "" "$(tx t1)"; fk POST_v1_wallets_me_deposits 2 200 "" "$(tx t2)"; fk POST_v1_wallets_me_deposits 3 200 "" "$(tx t1)"
+  fk POST_v1_wallets_me_deposits 4 409 "" '{}'; fk POST_v1_wallets_me_deposits 5 400 "" '{}'; fk POST_v1_wallets_me_deposits 6 400 "" '{}'
+  fk POST_v1_wallets_me_withdrawals 1 200 "" "$(tx w1)"; fk POST_v1_wallets_me_withdrawals 2 200 "" "$(tx w2)"; fk POST_v1_wallets_me_withdrawals 3 422 "" '{}'
+  fx GET_v1_wallets_me_transactions 200 "" '{"items":[{"type":"DEPOSIT","amount":1.00},{"type":"DEPOSIT","amount":10000.00},{"type":"WITHDRAWAL","amount":1.00},{"type":"WITHDRAWAL","amount":10000.00}]}'
+  fx POST_v1_players_me_self-exclusions 201 "" '{}'
+  fx GET_v1_v3_api-docs 401 ""; fx GET_v1_swagger-ui_index.html 403 ""; fx GET_v1_actuator_health 404 ""
+  fx GET_v3_api-docs 200 "$HTML" '<html>spa</html>'; fx GET_swagger-ui_index.html 200 "$HTML" '<html>spa</html>'; fx GET_actuator_health 200 "$HTML" '<html>spa</html>'
+  : > "$FIX/calls.log"; rm -rf "${tmp:?}/ev"; : > "$tmp/sum"
+}
+# t <name> <exit> <mode> <fragment>...: run `run <mode>` in a fixed environment; stdout and stderr in $tmp/o.
+t() {
+  local n="$1" want="$2" mode="$3" rc=0 f; shift 3
+  env PATH="$tmp/bin:$PATH" FIX="$FIX" GITHUB_REF="${REF-refs/heads/main}" UAT_ENABLED="${EN-true}" UAT_EXPIRES_ON="${EX-2099-01-01}" BASE_URL="${BU-$BASEU}" UAT_FRONTEND_HOST="" \
+    GITHUB_SHA="${SHAV-$SHA}" GITHUB_RUN_ID="${RUNID-4242}" GITHUB_RUN_ATTEMPT="${ATT-1}" BACKEND_DIGEST="${BDV-$BD}" FRONTEND_DIGEST="${FDV-$FD}" DIGEST_PROVENANCE="${PROVV-uat-deploy-record of run 99}" \
+    EVIDENCE_DIR="$tmp/ev" GITHUB_STEP_SUMMARY="$tmp/sum" RETRY_S=10 WAKE_FRONTEND_S=20 WAKE_BACKEND_S=30 REG_MAX="${REGMAX-10}" bash "$JOUR" run "$mode" > "$tmp/o" 2>&1 || rc=$?
+  [ "$rc" = "$want" ] || { cat "$tmp/o" >&2; fail "$n exit $rc, wanted $want"; }
+  for f in "$@"; do grep -qF -- "$f" "$tmp/o" || { cat "$tmp/o" >&2; fail "$n lacks: $f"; }; done
+  echo "PASS: $n"
+}
+nocalls() { [ ! -s "$FIX/calls.log" ] || fail "$1: a request was made"; }
+# guard, allow-list and input refusals: nothing is sent.
+good; REF=refs/heads/other t "ref guard" 1 journeys "must run from refs/heads/main"; nocalls "ref guard"
+good; EN=false t "kill switch" 1 journeys "UAT_ENABLED is not 'true'"; nocalls "kill switch"
+good; EX=2020-01-01 t "expired window fails closed" 1 journeys "UAT window expired"; nocalls "expired"
+good; EX= t "expiry unset fails closed" 1 plan "UAT_EXPIRES_ON missing"; nocalls "expiry unset"
+good; BU=https://evil.example t "foreign host refused" 1 journeys "allow-list"; nocalls "foreign host"
+good; BU=http://casino-uat-frontend.onrender.com t "http refused" 1 journeys "https://<host>"; nocalls "http"
+good; BU=https://casino-uat-backend.onrender.com t "backend host refused (frontend only)" 1 journeys "allow-list"; nocalls "backend host"
+good; BDV= t "backend digest required" 1 journeys "image digest missing or malformed"; nocalls "no digest"
+good; FDV=sha256:abc t "malformed frontend digest refused" 1 journeys "malformed"; nocalls "bad digest"
+good; PROVV= t "digest provenance required" 1 journeys "DIGEST_PROVENANCE is required"; nocalls "no provenance"
+good; SHAV=abc t "main sha validated" 1 journeys "40 lowercase hex"; nocalls "bad sha"
+good; RUNID=x t "run id must be numeric" 1 journeys "GITHUB_RUN_ID"; nocalls "bad run id"
+good; t "unknown mode refused" 1 other "unknown mode"; nocalls "unknown mode"
+rc=0; bash "$JOUR" journeys > "$tmp/o" 2>&1 || rc=$?; [ "$rc" = 1 ] && grep -q usage "$tmp/o" || fail "dispatcher allows more than run <plan|journeys>"; echo "PASS: dispatcher allow-list"
+# record_digests: only a real, triggered deploy record yields digests.
+REC="$tmp/rec.json"; mkrec() { jq -n --arg st "$1" --argjson dry "$2" --arg b "ghcr.io/o/casino-backend@$BD" --arg f "ghcr.io/o/casino-frontend@$FD" '{kind:"uat-deploy-record",status:$st,dry_run:$dry,release:{images:{backend:$b,frontend:$f}}}' > "$REC"; }
+mkrec triggered false; [ "$(bash "$JOUR" record_digests "$REC")" = "$(printf 'backend_digest=%s\nfrontend_digest=%s' "$BD" "$FD")" ] || fail "record digests not extracted"; echo "PASS: digests from a triggered record"
+mkrec verified true; ! bash "$JOUR" record_digests "$REC" > /dev/null 2>&1 || fail "dry-run record accepted"; mkrec partial false; ! bash "$JOUR" record_digests "$REC" > /dev/null 2>&1 || fail "partial record accepted"
+echo '{}' > "$REC"; ! bash "$JOUR" record_digests "$REC" > /dev/null 2>&1 || fail "empty record accepted"; echo "PASS: dry-run, partial and empty records refused"
+# dry run (plan): zero requests of any kind, so no account-creating request.
+good; t "dry run sends nothing" 0 plan "DONE: plan only (dry run), no request was sent" "Registrations: 7 requests, 2 accounts kept" "abort on any 429"
+nocalls "dry run"; [ ! -e "$tmp/ev" ] || fail "dry run wrote evidence"
+# green run.
+good; t "all journeys green" 0 journeys "DONE: all journeys passed" "Nothing needed from you." "Not covered:" "| J2 | register-valid |" "| J5 | balance-10001.00 |" "| J6 | history-sum-equals-balance |" "| J10 | hardening /v1/v3/api-docs |"
+! grep -q "| FAIL |" "$tmp/o" || fail "green run has a FAIL row"
+MD="$tmp/ev/uat-journeys-42421.md"; JS="$tmp/ev/uat-journeys-42421.json"; [ -s "$MD" ] && [ -s "$JS" ] || fail "evidence files missing"
+for f in "- run id: 42421" "- main sha: $SHA" "- frontend url: $BASEU" "- backend image digest: $BD" "- frontend image digest: $FD" "- digest provenance: uat-deploy-record of run 99" "- digest binding: Proxy" "- started UTC: 20"; do grep -qF -- "$f" "$MD" || fail "evidence header lacks: $f"; done
+jq -e --arg bd "$BD" --arg fd "$FD" --arg sha "$SHA" '.backend_image_digest == $bd and .frontend_image_digest == $fd and .main_sha == $sha and .digest_binding == "Proxy" and .status == "PASS" and (.steps | length > 30) and all(.steps[]; has("journey") and has("call") and has("status") and has("ratelimit_remaining") and has("utc"))' "$JS" > /dev/null || fail "json evidence shape"
+grep -qE '\| 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z \|$' "$MD" || fail "rows carry no UTC time"; grep -q "| 3 |" "$MD" || fail "RateLimit-Remaining not recorded"
+for j in J1 J2 J3 J4 J5 J6 J7 J10; do grep -q "^| $j |" "$MD" || fail "journey $j has no row"; done
+# pacing: 7 registrations and 4 logins, at most 4 per bucket per window, exactly one 65 s sleep between windows.
+[ "$(grep -c '^65$' "$FIX/sleeps.log")" = 1 ] && [ "$(wc -l < "$FIX/sleeps.log" | tr -d ' ')" = 1 ] || fail "expected exactly one 65 s pace sleep"; grep -q "pace: register bucket used 4 of 5" "$tmp/o" || fail "pace not announced"
+[ "$(grep -c 'POST .*auth/register' "$FIX/calls.log")" = 7 ] && [ "$(grep -c 'POST .*auth/login' "$FIX/calls.log")" = 4 ] || fail "request counts"
+# no secret, cookie, token or body anywhere in argv, output, summary or evidence; curl flags stay on the allow-list.
+PWS="$(jq -r '.password // .currentPassword // empty' "$FIX/bodies.log" | sort -u)"; [ "$(printf '%s\n' "$PWS" | wc -l | tr -d ' ')" -ge 3 ] || fail "test found no generated passwords"
+for s in $PWS "$TOKA" "$TOKB" "$COOKIE" "Bearer" "accessToken" "currentPassword" "firstName"; do
+  for f in "$tmp/o" "$tmp/sum" "$MD" "$JS" "$FIX/calls.log"; do ! grep -qF -- "$s" "$f" || fail "secret-like value '${s:0:8}...' found in $(basename "$f")"; done
+done
+for tok in $(cat "$FIX/calls.log"); do case "$tok" in -sS | --proto | --tlsv1.2 | --max-time | --max-filesize | -X | -D | -o | -w | -K | - | -b | -c) ;; -*) fail "curl flag outside the allow-list: $tok" ;; esac; done
+! grep -qE -- "--data| -d | -u |-H " "$FIX/calls.log" || fail "a body or header travelled in argv"; grep -q -- "-K -" "$FIX/calls.log" || fail "headers not read from stdin"
+grep -q -- "--proto =https" "$FIX/calls.log" && ! grep -q -- " -L\| --location" "$FIX/calls.log" || fail "not https-only or follows redirects"
+grep -q "^header = \"Origin: $BASEU\"" "$FIX/conf.log" && grep -q '^header = "X-Casino-Client: web"' "$FIX/conf.log" && grep -q '^header = "Content-Type: application/json"' "$FIX/conf.log" || fail "required headers missing"
+grep -q '^header = "Idempotency-Key: pqa-42421-d1"' "$FIX/conf.log" || fail "Idempotency-Key not sent on deposits"; [ "$(grep -c '^header = "Idempotency-Key' "$FIX/conf.log")" = 9 ] || fail "idempotency key count"
+# unique, synthetic accounts: example.invalid only, distinct per run, a gamstop-excluded prefix only on the refused one.
+EM="$(jq -r '.email // empty' "$FIX/bodies.log")"; [ "$(printf '%s\n' "$EM" | wc -l | tr -d ' ')" = 7 ] || fail "expected 7 register bodies"
+! printf '%s\n' "$EM" | grep -qv '@example\.invalid$' || fail "a non-example.invalid email was registered"
+[ "$(printf '%s\n' "$EM" | grep -c '^gamstop-excluded')" = 1 ] || fail "gamstop prefix count"
+[ "$(printf '%s\n' "$EM" | grep -v '^gamstop-excluded' | grep -vc '^pqa42421')" = 0 ] || fail "emails are not run-scoped"
+U1="$(jq -r '.username // empty' "$FIX/bodies.log" | sort)"; [ "$(printf '%s\n' "$U1" | sort -u | wc -l | tr -d ' ')" = 6 ] || fail "expected 6 distinct usernames (only the duplicate-username case repeats one)"
+! printf '%s\n' "$U1" | grep -vE '^[A-Za-z0-9_]{3,32}$' | grep -q . || fail "username outside [A-Za-z0-9_]{3,32}"
+good; ATT=2 t "second attempt" 0 journeys "DONE"; U2="$(jq -r '.username // empty' "$FIX/bodies.log" | sort)"; [ -z "$(comm -12 <(printf '%s\n' "$U1") <(printf '%s\n' "$U2"))" ] || fail "usernames repeat across attempts"; echo "PASS: unique accounts per run"
+# registration cap.
+good; REGMAX=3 t "registration cap" 1 journeys "registration cap 3 reached"; [ "$(grep -c 'POST .*auth/register' "$FIX/calls.log")" = 3 ] || fail "cap did not stop registrations"
+# 429 aborts at once, no retry, partial evidence kept.
+good; fk POST_v1_auth_register 2 429 "$RL"; t "429 on register aborts" 1 journeys "429 received on POST /v1/auth/register" "aborting without retry"
+[ "$(grep -c 'POST .*auth/register' "$FIX/calls.log")" = 2 ] && ! grep -q 'POST .*auth/login' "$FIX/calls.log" || fail "run continued after a 429"; [ ! -s "$FIX/sleeps.log" ] || fail "retry sleep after a 429"
+grep -q "ABORTED on 429" "$MD" && grep -q "| 429 |" "$MD" || fail "partial evidence missing after 429"
+good; fk POST_v1_auth_login 2 429 "$RL"; t "429 on login aborts" 1 journeys "429 received on POST /v1/auth/login"; [ "$(grep -c 'POST .*auth/login' "$FIX/calls.log")" = 2 ] || fail "login retried after 429"
+# failures are reported, not hidden.
+good; fk POST_v1_wallets_me_withdrawals 3 200 "" "$(tx w3)"; t "over-withdraw not refused" 1 journeys "WAITING ON YOU" "| J6 | over-withdraw-refused |"; grep -q "| FAIL |" "$tmp/o" || fail "no FAIL row"
+good; fk POST_v1_wallets_me_deposits 3 200 "" "$(tx other)"; t "replay credited twice" 1 journeys "| J5 | replay-same-transaction |"; grep -q "replay-same-transaction.*| FAIL |" "$MD" || fail "replay failure not recorded"
+good; fk POST_v1_auth_login 1 200 "set-cookie: __Secure-casino_rt=x; Path=/" "{\"accessToken\":\"$TOKA\"}"; t "cookie without Secure and HttpOnly" 1 journeys "| J3 | cookie-flags |"
+good; fk GET_v1_wallets_me 2 200 "" "$(bal 9999.00)"; t "balance mismatch" 1 journeys "| J5 | balance-10001.00 |"
+good; fx GET_v3_api-docs 200 "$JSONH" '{"openapi":"3.1.0"}'; t "api docs exposed via frontend" 1 journeys "| J10 | frontend /v3/api-docs |"
+good; fk POST_v1_auth_login 1 500 ""; t "login failure skips dependants" 1 journeys "prerequisite TOK_A missing"; grep -q "| SKIP |" "$MD" || fail "no SKIP row"
+# static checks on the workflow (ADR-008 s7.1, s10; same rules as uat-smoke).
+for ev in workflow_dispatch schedule workflow_run; do grep -qE "^  $ev:" "$WF" || fail "trigger $ev missing"; done
+! grep -qE 'pull_request|push:|workflow_call' "$WF" || fail "an unexpected trigger"; ! grep -qE '^ *environment *:' "$WF" || fail "an environment key is present"
+! grep -qE 'secrets\.' "$WF" || fail "workflow references a secret"; ! grep -rq "CASINO_GUARD_TEST" "$ROOT/.github" || fail "CASINO_GUARD_TEST under .github"
+awk '/^      dry_run:/ { f = 1; next } /^      [a-z_]+:/ { f = 0 } f && /default: true$/ { ok = 1 } END { exit !ok }' "$WF" || fail "dry_run does not default to true"
+awk '/^permissions:/ { f = 1; next } /^[a-z]/ { f = 0 } f' "$WF" | grep -q 'contents: read' && ! grep -qE 'contents: write|id-token|packages' "$WF" || fail "permissions are not contents: read (plus actions: read)"
+grep -qE '^  group: uat-hosted-ops$' "$WF" && grep -qE '^  group: uat-hosted-ops$' "$SMK_WF" && grep -q 'cancel-in-progress: false' "$WF" || fail "journeys and smoke must share the uat-hosted-ops concurrency group"
+awk '{ match($0, /^ */); ind = RLENGTH } /^ *(- )?run:/ { r = 1; ri = ind; if ($0 ~ /\$\{\{/) bad = 1; next } r && ind > ri { if ($0 ~ /\$\{\{/) bad = 1; next } { r = 0 } END { exit bad }' "$WF" || fail 'expression inside a run: line'
+! grep -E 'uses:' "$WF" | grep -vE '@[0-9a-f]{40}( |$)' || fail "an action is not pinned by full sha"
+grep -qxF '          guard' "$WF" && grep -q 'uat-journeys.sh run "\$MODE"' "$WF" && grep -q 'uat-journeys.test.sh' "$WF" && grep -q 'validate_base_url' "$WF" || fail "guard, validation, offline tests and the run step are required"
+grep -q "workflow_run.conclusion == 'success'" "$WF" && grep -q "head_branch == 'main'" "$WF" || fail "workflow_run must require a successful UAT Deploy on main"
+grep -q 'timeout-minutes:' "$WF" || fail "no timeout"
+echo "PASS: workflow static checks"

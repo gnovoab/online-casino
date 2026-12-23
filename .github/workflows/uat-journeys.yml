@@ -1,0 +1,106 @@
+# UAT journeys (Product QA catalogue J1-J10): customer journeys against the hosted UAT frontend and, through its same-origin /v1/, the backend.
+# OWNER DIRECTIVE 2026-12-23: synthetic accounts (example.invalid), casino-uat only, never production, no real personal data, left in place, about 10 registrations per run.
+# No secret, no GitHub environment, no vendor key (same pattern as uat-smoke). Triggers: manual (dry_run defaults to true), weekly, and after a successful UAT Deploy.
+# NOTE: schedule and workflow_run only fire from a workflow file on the default branch (main); merging this file is what arms them. The guard (main ref,
+# UAT_ENABLED, UAT_EXPIRES_ON) runs first in the job, so an expired or disabled UAT fails closed. dry_run=true (manual only) sends no request at all.
+name: UAT Journeys
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "https://<service>.onrender.com of the UAT FRONTEND (same allow-list as the smoke; no path, port or userinfo)"
+        required: true
+        type: string
+      backend_digest:
+        description: "Backend image digest under test (sha256:<64 hex>), from the uat-deploy record or the release manifest"
+        required: true
+        type: string
+      frontend_digest:
+        description: "Frontend image digest under test (sha256:<64 hex>), from the uat-deploy record or the release manifest"
+        required: true
+        type: string
+      digest_provenance:
+        description: "Where the two digests came from (for example: uat-deploy-record of run 123). Recorded in the evidence; the binding stays Proxy"
+        required: true
+        type: string
+      dry_run:
+        description: "true: guard, validate and print the plan, send NO request and create NO account (default). false: run the journeys"
+        required: true
+        type: boolean
+        default: true
+  schedule:
+    - cron: "17 6 * * 1" # weekly, Monday 06:17 UTC; needs the repository variable UAT_FRONTEND_HOST and a past real UAT Deploy record
+  workflow_run:
+    workflows: ["UAT Deploy"]
+    types: [completed]
+permissions:
+  contents: read
+env:
+  UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+  UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  UAT_FRONTEND_HOST: ${{ vars.UAT_FRONTEND_HOST }}
+# One group shared with the smoke and every other hosted operation (deploy, rollback, provision): journeys never overlap them, a deploy never starts mid-run.
+concurrency:
+  group: uat-hosted-ops
+  cancel-in-progress: false
+
+jobs:
+  journeys:
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
+    runs-on: ubuntu-latest
+    # Worst case: wake budgets 120 s + 300 s, about 40 requests of at most 30 s, one 65 s pause between rate-limit windows, optional 240 s settle: about 25 minutes.
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT: ${{ github.event_name }}
+      DEPLOY_RUN_ID: ${{ github.event.workflow_run.id }}
+      INPUT_BASE_URL: ${{ inputs.base_url }}
+      INPUT_BACKEND_DIGEST: ${{ inputs.backend_digest }}
+      INPUT_FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+      INPUT_PROVENANCE: ${{ inputs.digest_provenance }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard, resolve target and digests, run the offline tests
+        id: plan
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-release.sh
+          guard
+          if [ "$EVENT" = workflow_dispatch ]; then
+            BASE_URL="$INPUT_BASE_URL"; BACKEND_DIGEST="$INPUT_BACKEND_DIGEST"; FRONTEND_DIGEST="$INPUT_FRONTEND_DIGEST"; PROV="$INPUT_PROVENANCE"; MODE=plan
+            [ "$INPUT_DRY_RUN" = true ] || MODE=journeys
+          else
+            [ -n "${UAT_FRONTEND_HOST:-}" ] || die "UAT_FRONTEND_HOST (repository variable) is required for scheduled and post-deploy runs"
+            BASE_URL="https://$UAT_FRONTEND_HOST"; MODE=journeys
+            if [ "$EVENT" = workflow_run ]; then ids="$DEPLOY_RUN_ID"; else ids="$(gh run list --repo "$REPO" --workflow uat-deploy.yml --status success --limit 20 --json databaseId --jq '.[].databaseId')"; fi
+            found=""
+            for id in $ids; do
+              rm -rf rec; if gh run download "$id" --repo "$REPO" --name uat-deploy-record --dir rec > /dev/null 2>&1 && bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env 2> /dev/null; then found="$id"; break; fi
+            done
+            if [ -z "$found" ]; then echo "No real UAT Deploy record found (dry runs and failed deploys have none): nothing to test, journeys skipped" | tee -a "$GITHUB_STEP_SUMMARY"; echo "mode=skip" >> "$GITHUB_OUTPUT"; exit 0; fi
+            BACKEND_DIGEST="$(sed -n 's/^backend_digest=//p' digests.env)"; FRONTEND_DIGEST="$(sed -n 's/^frontend_digest=//p' digests.env)"; PROV="uat-deploy-record artifact of UAT Deploy run $found (digests triggered, not observed)"
+          fi
+          bash casino/scripts/uat/uat-smoke.sh validate_base_url "$BASE_URL" > /dev/null
+          bash casino/scripts/uat/uat-journeys.test.sh
+          { echo "mode=$MODE"; echo "base_url=$BASE_URL"; echo "backend_digest=$BACKEND_DIGEST"; echo "frontend_digest=$FRONTEND_DIGEST"; echo "provenance=$PROV"; } >> "$GITHUB_OUTPUT"
+      - name: Journeys (guard again, then the plan or the journeys)
+        if: ${{ steps.plan.outputs.mode != 'skip' }}
+        env:
+          MODE: ${{ steps.plan.outputs.mode }}
+          BASE_URL: ${{ steps.plan.outputs.base_url }}
+          BACKEND_DIGEST: ${{ steps.plan.outputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ steps.plan.outputs.frontend_digest }}
+          DIGEST_PROVENANCE: ${{ steps.plan.outputs.provenance }}
+          SETTLE_S: ${{ github.event_name == 'workflow_run' && '240' || '0' }}
+          EVIDENCE_DIR: ${{ runner.temp }}/uat-journey-evidence
+        run: bash casino/scripts/uat/uat-journeys.sh run "$MODE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.plan.outputs.mode == 'journeys' }}
+        with: { name: uat-journey-evidence, path: "${{ runner.temp }}/uat-journey-evidence", if-no-files-found: warn, retention-days: 90 }
