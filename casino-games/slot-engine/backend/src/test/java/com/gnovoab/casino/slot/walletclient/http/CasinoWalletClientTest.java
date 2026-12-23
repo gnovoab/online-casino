@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.mock.env.MockEnvironment;
 
 @DisplayName("CasinoWalletClient — casino internal wallet HTTP adapter")
 class CasinoWalletClientTest {
@@ -100,8 +101,10 @@ class CasinoWalletClientTest {
       Duration wagerRead,
       Duration payoutRead,
       Duration lookupRead) {
+    MockEnvironment environment = new MockEnvironment();
+    environment.setActiveProfiles("test");
     return new CasinoWalletClient(
-        baseUri,
+        WalletEndpoint.of(baseUri.toString(), environment),
         MINTER,
         resilienceToUse,
         () -> traceHeaders,
@@ -381,7 +384,7 @@ class CasinoWalletClientTest {
                   THREE_SECONDS,
                   SIX_SECONDS,
                   SIX_SECONDS))
-          .isInstanceOf(IllegalArgumentException.class);
+          .isInstanceOf(IllegalStateException.class);
     }
     URI local = URI.create(server.baseUrl() + "/");
     assertThat(
@@ -431,13 +434,7 @@ class CasinoWalletClientTest {
                 StubResponse.problem(403, problem("GAME_ACCESS_DENIED")),
                 WagerOutcome.PreCommitFailure.OTHER),
             new Case(
-                StubResponse.problem(403, problem("FORBIDDEN")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
                 StubResponse.problem(404, problem("PLAYER_NOT_FOUND")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
-                StubResponse.problem(404, problem("LEDGER_ENTRY_NOT_FOUND")),
                 WagerOutcome.PreCommitFailure.OTHER),
             new Case(
                 StubResponse.problem(409, problem("IDEMPOTENCY_KEY_CONFLICT")),
@@ -446,25 +443,7 @@ class CasinoWalletClientTest {
                 StubResponse.problem(409, problem("EXTERNAL_REFERENCE_CONFLICT")),
                 WagerOutcome.PreCommitFailure.OTHER),
             new Case(
-                StubResponse.problem(409, problem("GAME_MISMATCH")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
-                StubResponse.problem(409, problem("SETTLEMENT_CONFLICT")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
                 StubResponse.problem(413, problem("PAYLOAD_TOO_LARGE")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
-                StubResponse.problem(422, problem("WAGER_NOT_FOUND")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
-                StubResponse.problem(422, problem("PAYOUT_WINDOW_EXPIRED")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
-                StubResponse.problem(422, problem("REFUND_WINDOW_EXPIRED")),
-                WagerOutcome.PreCommitFailure.OTHER),
-            new Case(
-                StubResponse.problem(422, problem("REFUND_EXCEEDS_WAGER")),
                 WagerOutcome.PreCommitFailure.OTHER));
     for (Case testCase : cases) {
       server.enqueue(testCase.response());
@@ -854,5 +833,60 @@ class CasinoWalletClientTest {
     server.enqueue(StubResponse.of(500, "error"));
     assertThat(retrying.lookupWager(lookupCommand()))
         .isEqualTo(LookupOutcome.TransientFailure.INSTANCE);
+  }
+
+  @Test
+  @DisplayName("WAGER treats codes owned by other operations as ambiguous, never pre-commit")
+  void wagerCrossOperationCodesStayAmbiguous() {
+    Map<String, Integer> codes =
+        Map.of(
+            "FORBIDDEN", 403,
+            "LEDGER_ENTRY_NOT_FOUND", 404,
+            "GAME_MISMATCH", 409,
+            "SETTLEMENT_CONFLICT", 409,
+            "WAGER_NOT_FOUND", 422,
+            "PAYOUT_WINDOW_EXPIRED", 422,
+            "REFUND_WINDOW_EXPIRED", 422,
+            "REFUND_EXCEEDS_WAGER", 422);
+    codes.forEach((code, status) -> {
+      server.enqueue(StubResponse.problem(status, problem(code)));
+      assertThat(client.wager(wagerCommand(), () -> true))
+          .as(code)
+          .isEqualTo(WagerOutcome.Ambiguous.INSTANCE);
+    });
+    assertThat(server.requests()).hasSize(codes.size());
+  }
+
+  @Test
+  @DisplayName("PAYOUT halts only on its own verified codes; anything else stays pending unretried")
+  void payoutUnrecognized4xxStaysPending() {
+    List<StubResponse> responses =
+        List.of(
+            StubResponse.problem(403, problem("SELF_EXCLUDED")),
+            StubResponse.problem(404, problem("LEDGER_ENTRY_NOT_FOUND")),
+            StubResponse.problem(409, problem("IDEMPOTENCY_KEY_CONFLICT")),
+            StubResponse.problem(409, problem("SETTLEMENT_CONFLICT")),
+            StubResponse.problem(422, problem("INSUFFICIENT_FUNDS")),
+            StubResponse.problem(422, problem("REFUND_WINDOW_EXPIRED")),
+            StubResponse.json(422, problem("PAYOUT_WINDOW_EXPIRED")),
+            StubResponse.of(403, "denied by proxy"));
+    for (StubResponse response : responses) {
+      server.enqueue(response);
+      assertThat(client.payout(payoutCommand()))
+          .as("status %s", response.status())
+          .isEqualTo(PayoutOutcome.TransientFailure.INSTANCE);
+    }
+    assertThat(server.requests()).hasSize(responses.size());
+  }
+
+  @Test
+  @DisplayName("LOOKUP reports not-found only for LEDGER_ENTRY_NOT_FOUND")
+  void lookupCrossOperationCodesAreNeverNotFound() {
+    for (String code : List.of("WAGER_NOT_FOUND", "PLAYER_NOT_FOUND", "SELF_EXCLUDED")) {
+      server.enqueue(StubResponse.problem(404, problem(code)));
+      assertThat(client.lookupWager(lookupCommand()))
+          .as(code)
+          .isEqualTo(LookupOutcome.Unavailable.INSTANCE);
+    }
   }
 }

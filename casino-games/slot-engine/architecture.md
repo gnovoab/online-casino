@@ -683,6 +683,7 @@ persisted state, never overwrite (M1, CR-2).
 | transient `502/503/504/429`/timeout/reset/circuit-open | stays `PAYOUT_PENDING`, `balanceAfterPayout=NULL`; guarded backoff write sets `next_retry_at` (`:now + 30s` on sync release; `:now + backoff(attempt_count)` on sweep) and releases lease | sync: `200` committed outcome with `PAYOUT_PENDING` + `steps[]` (UI polls); sweeper backs off (§10) |
 | verified `422 PAYOUT_WINDOW_EXPIRED`, `422 WAGER_NOT_FOUND`, `409 GAME_MISMATCH`, `409 EXTERNAL_REFERENCE_CONFLICT` | guarded `RECONCILIATION_REQUIRED` + ERROR alert, retries halted | player unblocked (positive-allowlist excludes this state) |
 | other non-retryable verified `400/401/403/404/413` | guarded `RECONCILIATION_REQUIRED` + ERROR alert (config fault; retrying cannot fix it) | as above |
+| unverified `4xx`, or a code outside the two rows above | stays `PAYOUT_PENDING` (treated as transient; no in-call retry) | sweeper backs off; `20h` halt (§10) |
 
 Note on the sync `PAYOUT`-failure response shape: lifecycle §5.2.5 fixes `200 OK` with the
 committed `PAYOUT_PENDING` outcome for *transient* failures. For the `RECONCILIATION_REQUIRED`

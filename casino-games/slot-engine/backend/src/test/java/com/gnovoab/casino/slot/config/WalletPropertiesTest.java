@@ -1,12 +1,12 @@
 package com.gnovoab.casino.slot.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gnovoab.casino.slot.testsupport.RsaTestSupport;
 import com.gnovoab.casino.slot.walletclient.http.ServiceJwtMinter;
 import java.lang.reflect.Method;
-import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -52,7 +52,7 @@ class WalletPropertiesTest {
     WalletProperties properties = new WalletProperties();
     assertThat(properties.isEnabled()).isFalse();
     assertThat(properties.getBaseUrl()).isEqualTo("http://localhost:8080");
-    assertThat(properties.baseUrlUri()).isEqualTo(URI.create("http://localhost:8080"));
+    assertThatCode(() -> properties.endpoint(profile("test"))).doesNotThrowAnyException();
     assertThat(properties.getIssuer()).isEqualTo("slot-engine");
     assertThat(properties.getAudience()).isEqualTo("casino-wallet-internal");
     assertThat(properties.getSigningKeyId()).isEqualTo("slot-engine-2026-01");
@@ -105,7 +105,7 @@ class WalletPropertiesTest {
             "https://casino.example:8443");
     for (String value : valid) {
       properties.setBaseUrl(value);
-      assertThat(properties.baseUrlUri()).isEqualTo(URI.create(value));
+      assertThatCode(() -> properties.endpoint(profile("dev"))).doesNotThrowAnyException();
     }
     List<String> invalid =
         List.of(
@@ -118,39 +118,41 @@ class WalletPropertiesTest {
             "https://casino:8443#frag");
     for (String value : invalid) {
       properties.setBaseUrl(value);
-      assertThatThrownBy(properties::baseUrlUri)
+      assertThatThrownBy(() -> properties.endpoint(profile("dev")))
           .as("baseUrl %s", value)
           .isInstanceOf(IllegalStateException.class);
     }
     properties.setBaseUrl("https://casino.example:8443");
     assertThat(properties.getBaseUrl()).isEqualTo("https://casino.example:8443");
     properties.setBaseUrl("   ");
-    assertThatThrownBy(properties::baseUrlUri).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> properties.endpoint(profile("dev")))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   @Test
   @DisplayName("HTTPS is required except loopback HTTP in non-prod profiles")
   void httpsPolicy() {
     WalletProperties properties = new WalletProperties();
-    MockEnvironment prod = new MockEnvironment();
-    assertThatThrownBy(() -> properties.validateEnabledConfiguration(prod))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("https");
-    MockEnvironment dev = new MockEnvironment();
-    dev.setActiveProfiles("dev");
-    properties.validateEnabledConfiguration(dev);
-    MockEnvironment test = new MockEnvironment();
-    test.setActiveProfiles("test");
-    properties.validateEnabledConfiguration(test);
-
+    for (MockEnvironment blocked : List.of(new MockEnvironment(), profile("prod"))) {
+      for (String url : List.of("http://localhost:8080", "http://127.0.0.1:8080")) {
+        properties.setBaseUrl(url);
+        assertThatThrownBy(() -> properties.endpoint(blocked))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("https");
+      }
+    }
     properties.setBaseUrl("https://casino.example:8443");
-    properties.validateEnabledConfiguration(prod);
+    assertThatCode(() -> properties.endpoint(profile("prod"))).doesNotThrowAnyException();
     properties.setBaseUrl("http://casino.example:8080");
-    MockEnvironment devProfile = new MockEnvironment();
-    devProfile.setActiveProfiles("dev");
-    assertThatThrownBy(() -> properties.validateEnabledConfiguration(devProfile))
+    assertThatThrownBy(() -> properties.endpoint(profile("dev")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("https");
+  }
+
+  private static MockEnvironment profile(String name) {
+    MockEnvironment environment = new MockEnvironment();
+    environment.setActiveProfiles(name);
+    return environment;
   }
 
   @Test
