@@ -24,6 +24,8 @@ export class ApiError extends Error {
     readonly errorCode: string,
     readonly fieldErrors: FieldError[] = [],
     readonly retryAfterSeconds?: number,
+    /** slot-engine `409 ROUND_IN_PROGRESS` only: the round to poll. */
+    readonly roundId?: string,
   ) {
     super(`${status} ${errorCode}`);
   }
@@ -75,6 +77,9 @@ async function toApiError(res: Response): Promise<ApiError> {
     typeof problem.errorCode === "string" ? problem.errorCode : "UNKNOWN",
     Array.isArray(problem.fieldErrors) ? problem.fieldErrors : [],
     validRetryAfter ? Math.min(retryAfter, 3600) : undefined,
+    typeof (problem as { roundId?: unknown }).roundId === "string"
+      ? (problem as { roundId: string }).roundId
+      : undefined,
   );
 }
 

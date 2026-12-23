@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getExcluded, getStoredSession, wipeSession } from "../../auth/sessionStore";
 import { FakeBroadcastChannel, stubBroadcastChannel } from "../../test/fakeBroadcastChannel";
 import { renderRouter } from "../../test/renderRouter";
+import { slotConfig } from "../../test/slotTestData";
 
 const ROUTE = "/games/slots/classic-3reel";
 const CONFIG = "/v1/slots/classic-3reel/config";
@@ -11,10 +12,7 @@ const WALLET = "/v1/wallets/me";
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
-const config: Reply = {
-  status: 200,
-  body: { gameId: "classic-3reel", displayName: "Classic 3-Reel" },
-};
+const config: Reply = { status: 200, body: slotConfig };
 const wallet: Reply = { status: 200, body: { balance: 100, currency: "PLAY" } };
 const token = (accessToken: string): Reply => ({
   status: 200,
