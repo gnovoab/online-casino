@@ -7,6 +7,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HARNESS="$PROJECT_ROOT/casino/scripts/preview.sh"
+# shellcheck source=scripts/ci/preview-ci-lib.sh
+. "$PROJECT_ROOT/scripts/ci/preview-ci-lib.sh"
 RUN_BUILD=1
 RUN_INTEGRATION=0
 for arg in "$@"; do
@@ -39,7 +41,16 @@ export PREVIEW_DIR="$TEST_PREVIEW_DIR"
 export PREVIEW_SEED_HOOK="$TMP/missing-seed-hook.sh"
 export PREVIEW_DB_CONTAINER="casino-preview-postgres-test-$$"
 export PREVIEW_DB_VOLUME="casino-preview-pgdata-test-$$"
+# Build and service logs live under $TMP: print them, redacted, before a failed run deletes them.
+show_failure_logs() {
+  local env_file
+  : >"$TMP/secrets"
+  while IFS= read -r env_file; do collect_secrets "$TMP/secrets" "$env_file"; done < <(find "$TMP" -type f -path '*/state/preview.env')
+  print_log_tails "$TMP/secrets" "$TMP" 150
+}
 cleanup() {
+  local code=$?
+  if [ "$code" != 0 ]; then show_failure_logs >&2 || true; fi
   if [ -n "$UNTRACKED_FILE" ]; then rm -f "$UNTRACKED_FILE" 2>/dev/null || true; fi
   if [ "$RUN_INTEGRATION" = "1" ]; then
     "$HARNESS" stop >/dev/null 2>&1 || true
