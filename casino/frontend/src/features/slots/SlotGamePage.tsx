@@ -48,7 +48,7 @@ function RateLimitNotice({ seconds }: { seconds: number }) {
 
 function BackToLobby({ variant = "secondary" }: { variant?: "primary" | "secondary" }) {
   return (
-    <p>
+    <p className="slot-back-link">
       <Link className={`btn btn-${variant}`} to="/">
         Back to Lobby
       </Link>
