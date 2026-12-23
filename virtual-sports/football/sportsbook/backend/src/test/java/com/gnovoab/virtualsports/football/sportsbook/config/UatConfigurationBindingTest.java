@@ -17,6 +17,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
 
 @DisplayName("Sportsbook UAT profile config-data & Kafka binding (board #441)")
 class UatConfigurationBindingTest {
@@ -214,6 +216,36 @@ class UatConfigurationBindingTest {
             .run()) {
       assertThat(overridden.getBean(AuthProperties.class).audience())
           .isEqualTo("casino-custom-api");
+    }
+  }
+
+  @Test
+  @DisplayName("high-precedence bracket and quoted Kafka overrides abort before beans")
+  void highPrecedenceKafkaBypassesRejectedBeforeBeans() {
+    Map<String, String> attacks =
+        Map.of(
+            "spring.kafka[properties][security.protocol]", "PLAINTEXT",
+            "spring[kafka].properties.bootstrap.servers", "localhost:9092",
+            "spring.\"kafka\".producer.properties.ssl.truststore.location", "/tmp/foreign.jks",
+            "spring.kafka.consumer[\"properties\"][\"enable.auto.commit\"]", "true",
+            "spring.kafka[consumer][properties][group.id]", "other-group",
+            "spring.kafka.consumer.properties[auto.offset.reset]", "latest",
+            "spring.kafka.producer.properties[ssl.keystore.location]", "/tmp/foreign.jks");
+    for (Map.Entry<String, String> attack : attacks.entrySet()) {
+      Map<String, Object> top = new HashMap<>(uatEnvironment());
+      top.put(attack.getKey(), attack.getValue());
+      StandardEnvironment environment = new StandardEnvironment();
+      environment.getPropertySources().addFirst(new MapPropertySource("attack", top));
+      assertThatThrownBy(() ->
+              new SpringApplicationBuilder(UatTestConfig.class)
+                  .web(WebApplicationType.NONE)
+                  .profiles("uat")
+                  .environment(environment)
+                  .run())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining(attack.getKey().replace('-', '.'))
+          .hasMessageNotContaining(attack.getValue());
     }
   }
 }

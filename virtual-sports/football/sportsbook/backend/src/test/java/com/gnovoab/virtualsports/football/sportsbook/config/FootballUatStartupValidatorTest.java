@@ -7,6 +7,7 @@ import com.gnovoab.virtualsports.football.sportsbook.support.TestKeys;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -318,6 +319,9 @@ class FootballUatStartupValidatorTest {
         "uat.localhost:9092",
         "127.0.0.1:9092",
         "[::ffff:127.0.0.1]:9092",
+        "[::ffff:0.0.0.0]:9092",
+        "[::0.0.0.1]:9092",
+        "[0:0:0:0:0:0:0.0.0.1]:9092",
         "foo.localhost:9092",
         "localhost.localdomain:9092",
         "0x7f.0.0.1:9092",
@@ -446,9 +450,18 @@ class FootballUatStartupValidatorTest {
         new String[] {
           "spring.kafka.properties.[security.protocol]",
           "spring.kafka.properties[bootstrap.servers]",
+          "spring.kafka[properties][security.protocol]",
+          "spring[kafka].properties.security.protocol",
+          "spring.\"kafka\".properties.security.protocol",
+          "\"spring\".kafka.properties.security.protocol",
+          "[spring].kafka.properties.security.protocol",
+          "spring.kafka[consumer][properties][enable.auto.commit]",
+          "spring.kafka.\"consumer\".properties.enable.auto.commit",
+          "spring.kafka.consumer[\"properties\"][\"enable.auto.commit\"]",
           "spring.kafka.consumer.properties[security.protocol]",
           "spring.kafka.consumer.properties.[ssl.endpoint.identification.algorithm]",
           "spring.kafka.producer.properties.[bootstrap.servers]",
+          "spring.kafka.producer.properties[ssl.truststore.location]",
           "spring.kafka.streams.properties.[security.protocol]",
           "spring.kafka.admin.bootstrap-servers[0]",
           "spring.kafka.consumer.bootstrap-servers[0]",
@@ -499,6 +512,67 @@ class FootballUatStartupValidatorTest {
           "spring.kafka.consumer.properties." + prop);
       rejected("spring.kafka.properties." + prop, "override", "spring.kafka.properties." + prop);
     }
+  }
+
+  @Test
+  @DisplayName("env-relaxed consumer map overrides are rejected")
+  void envRelaxedConsumerMapOverridesRejected() {
+    for (String prop : new String[] {"enable.auto.commit", "group.id", "auto.offset.reset"}) {
+      String envKey =
+          "SPRING_KAFKA_CONSUMER_PROPERTIES_"
+              .concat(prop.replace('.', '_').toUpperCase(Locale.ROOT));
+      MockEnvironment env = valid();
+      env.getPropertySources()
+          .addFirst(
+              new SystemEnvironmentPropertySource(
+                  "testSystemEnvironment", Map.<String, Object>of(envKey, "override")));
+      assertThatThrownBy(() -> FootballUatStartupValidator.validate(env))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("spring.kafka.consumer.properties." + prop)
+          .hasMessageNotContaining("override");
+    }
+  }
+
+  @Test
+  @DisplayName(
+      "effective bound Kafka maps reject unsafe protocol, bootstrap, SSL and consumer values")
+  void effectiveKafkaMapsValidated() {
+    rejected("spring.kafka.consumer.group-id", "other-group", "spring.kafka.effective");
+    rejected("spring.kafka.consumer.auto-offset-reset", "latest", "spring.kafka.effective");
+    rejected("spring.kafka.consumer.enable-auto-commit", "true", "spring.kafka.effective");
+    rejected("spring.kafka.properties.security.protocol", "PLAINTEXT", "spring.kafka.effective");
+    rejected(
+        "spring.kafka.properties.ssl.truststore.location",
+        "/tmp/foreign.jks",
+        "spring.kafka.effective");
+    rejected(
+        "spring.kafka.admin.properties.bootstrap.servers",
+        "localhost:9092",
+        "spring.kafka.effective");
+  }
+
+  @Test
+  @DisplayName("Kafka shared TLS weakening settings are rejected and https accepted")
+  void kafkaSharedTlsSettingsValidated() {
+    for (String bad : new String[] {"", "   ", "none", "None", "HTTPS"}) {
+      rejected(
+          "spring.kafka.properties.ssl.endpoint.identification.algorithm",
+          bad,
+          "spring.kafka.properties.ssl.endpoint.identification.algorithm");
+    }
+    for (String weak :
+        new String[] {
+          "spring.kafka.properties.ssl.truststore.location",
+          "spring.kafka.properties.ssl.truststore.password",
+          "spring.kafka.properties.ssl.keystore.location",
+          "spring.kafka.properties.ssl.keystore.password",
+          "spring.kafka.properties.ssl.key.password"
+        }) {
+      rejected(weak, "/tmp/override", weak);
+    }
+    MockEnvironment https = valid();
+    https.setProperty("spring.kafka.properties.ssl.endpoint.identification.algorithm", "https");
+    assertThatCode(() -> FootballUatStartupValidator.validate(https)).doesNotThrowAnyException();
   }
 
   @Test
@@ -587,6 +661,9 @@ class FootballUatStartupValidatorTest {
             "https://[0:0:0:0:0:0:0:1]/path",
             "https://[::ffff:127.0.0.1]/path",
             "https://[::ffff:7f00:1]/path",
+            "https://[::ffff:0.0.0.0]/path",
+            "https://[::0.0.0.1]/path",
+            "https://[0:0:0:0:0:0:0.0.0.1]/path",
             "https://2130706433/path",
             "https://0x7f000001/path",
             "https://0x7f.0.0.1/path",
