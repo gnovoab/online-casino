@@ -37,6 +37,14 @@ public class FootballUatStartupValidator
           "org.postgresql.ssl.DefaultJavaSSLFactory,org.postgresql.ssl.LibPQFactory"
               .split(",", -1));
   private static final Set<String> SASL = Set.of("SCRAM-SHA-256,SCRAM-SHA-512".split(",", -1));
+  private static final String HIKARI =
+      "spring.datasource.hikari.jdbc-url,spring.flyway.url,spring.datasource.jndi-name,spring.datasource.hikari.username,spring.datasource.hikari.password,spring.datasource.hikari.driver-class-name,spring.datasource.hikari.data-source-class-name,spring.datasource.hikari.data-source-j-n-d-i";
+  private static final String FALSE_FLAGS =
+      "football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,football.preview.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,engine.snapshot.enabled";
+  private static final String TRUE_FLAGS =
+      "management.endpoint.health.probes.enabled,engine.scheduler.enabled,engine.relay.enabled";
+  private static final String SCHEDULER =
+      "engine.scheduler.lease-ttl-seconds,engine.scheduler.odds-refresh-seconds,engine.scheduler.odds-validity-seconds,engine.scheduler.claim-batch-size";
 
   @Override
   public void onApplicationEvent(ApplicationEnvironmentPreparedEvent event) {
@@ -50,7 +58,19 @@ public class FootballUatStartupValidator
     List<String> v = new ArrayList<>();
     ok(v, "spring.profiles.active", !env.acceptsProfiles(Profiles.of("dev", "preview")));
     String exposure = "management.endpoints.web.exposure.include";
-    ok(v, exposure, "health".equalsIgnoreCase(trimmed(get(env, exposure))));
+    try {
+      var s = Binder.get(env).bind(exposure, Bindable.setOf(String.class)).orElseGet(Set::of);
+      boolean valid = s.size() == 1 && "health".equalsIgnoreCase(trimmed(s.iterator().next()));
+      ok(v, exposure, valid && keys(env, exposure).isEmpty());
+    } catch (RuntimeException ex) {
+      v.add(exposure + " is invalid in uat");
+    }
+    String mapping = "management.endpoints.web.path-mapping";
+    ok(v, mapping, map(env, mapping, v).isEmpty() && keys(env, mapping).isEmpty());
+    String baseKey = "management.endpoints.web.base-path";
+    ok(v, baseKey, trimmed(get(env, baseKey)).matches("(?i)(|/actuator)"));
+    String accessKey = "management.endpoint.heapdump.access";
+    ok(v, accessKey, trimmed(get(env, accessKey)).matches("(?i)(|none)"));
     String details = "management.endpoint.health.show-details";
     ok(v, details, "never".equalsIgnoreCase(trimmed(get(env, details))));
     String compKey = "management.endpoint.health.show-components";
@@ -74,10 +94,7 @@ public class FootballUatStartupValidator
     }
     String dsProps = "spring.datasource.hikari.data-source-properties";
     ok(v, dsProps, map(env, dsProps, v).isEmpty());
-    List.of(
-            "spring.datasource.hikari.jdbc-url,spring.flyway.url,spring.datasource.jndi-name,spring.datasource.hikari.username,spring.datasource.hikari.password,spring.datasource.hikari.driver-class-name,spring.datasource.hikari.data-source-class-name,spring.datasource.hikari.data-source-j-n-d-i"
-                .split(",", -1))
-        .forEach(key -> ok(v, key, blank(get(env, key))));
+    List.of(HIKARI.split(",", -1)).forEach(key -> ok(v, key, trimmed(get(env, key)).isEmpty()));
     String initKey = "spring.datasource.hikari.connection-init-sql";
     ok(v, initKey, LOCK.matcher(trimmed(get(env, initKey))).matches());
     String userKey = "spring.datasource.username";
@@ -86,14 +103,8 @@ public class FootballUatStartupValidator
     ok(v, flywayKey, "football_engine_flyway".equals(trimmed(get(env, flywayKey))));
     List.of("spring.datasource.password,spring.flyway.password".split(",", -1))
         .forEach(key -> ok(v, key, present(get(env, key))));
-    List.of(
-            "football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,football.preview.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,engine.snapshot.enabled"
-                .split(",", -1))
-        .forEach(key -> ok(v, key, !flag(env, key, v)));
-    List.of(
-            "management.endpoint.health.probes.enabled,engine.scheduler.enabled,engine.relay.enabled"
-                .split(",", -1))
-        .forEach(key -> ok(v, key, flag(env, key, v)));
+    List.of(FALSE_FLAGS.split(",", -1)).forEach(key -> ok(v, key, !flag(env, key, v)));
+    List.of(TRUE_FLAGS.split(",", -1)).forEach(key -> ok(v, key, flag(env, key, v)));
     kafka(env, v);
     long port = integer(env, "server.port", v);
     ok(v, "server.port", port >= 1 && port <= 65535);
@@ -103,10 +114,7 @@ public class FootballUatStartupValidator
     ok(v, "engine.scheduler.match-duration-minutes", duration >= 1 && duration <= 15);
     long lead = integer(env, "engine.scheduler.fixture-lead-minutes", v);
     ok(v, "engine.scheduler.fixture-lead-minutes", lead >= 1 && lead <= duration);
-    List.of(
-            "engine.scheduler.lease-ttl-seconds,engine.scheduler.odds-refresh-seconds,engine.scheduler.odds-validity-seconds,engine.scheduler.claim-batch-size"
-                .split(",", -1))
-        .forEach(key -> ok(v, key, integer(env, key, v) >= 1));
+    List.of(SCHEDULER.split(",", -1)).forEach(key -> ok(v, key, integer(env, key, v) >= 1));
     ok(
         v,
         "football.kafka.topics",
@@ -125,13 +133,12 @@ public class FootballUatStartupValidator
       return;
     }
     String rest = url.substring("jdbc:postgresql://".length());
-    int q = rest.indexOf('?');
-    String target = q < 0 ? rest : rest.substring(0, q);
-    ok(v, urlKey, NEON.matcher(target.split("/", 2)[0]).matches());
+    String[] parts = rest.split("\\?", 2);
+    ok(v, urlKey, NEON.matcher(parts[0].split("/", 2)[0]).matches());
     Map<String, String> seen = new HashMap<>();
     boolean valid = true;
-    if (q >= 0) {
-      for (String pair : rest.substring(q + 1).split("&", -1)) {
+    if (parts.length > 1) {
+      for (String pair : parts[1].split("&", -1)) {
         String[] kv = pair.split("=", 2);
         valid &=
             kv.length == 2
@@ -151,7 +158,7 @@ public class FootballUatStartupValidator
             .bind("spring.kafka.bootstrap-servers", Bindable.listOf(String.class))
             .orElseGet(List::of);
     ok(v, "spring.kafka.bootstrap-servers", servers(bootstraps));
-    kafkaKeys(env).stream()
+    keys(env, "spring.kafka").stream()
         .filter(key -> kafkaBad(env, key))
         .forEach(key -> v.add(key + " is invalid in uat"));
     ok(v, "spring.kafka.effective", kafkaMaps(env));
@@ -211,22 +218,21 @@ public class FootballUatStartupValidator
       return null;
     }
     long addr = 0;
-    for (int i = 0; i < p.length; i++) {
-      String s = p[i];
-      int radix = s.startsWith("0x") ? 16 : s.length() > 1 && s.startsWith("0") ? 8 : 10;
-      s = s.substring(radix == 16 ? 2 : radix == 8 ? 1 : 0);
-      long limit = i == p.length - 1 ? (1L << (8 * (5 - p.length))) - 1 : 255;
-      try {
+    try {
+      for (int i = 0; i < p.length; i++) {
+        String s = p[i];
+        int radix = s.startsWith("0x") ? 16 : s.length() > 1 && s.startsWith("0") ? 8 : 10;
+        s = s.substring(radix == 16 ? 2 : radix == 8 ? 1 : 0);
         long value = Long.parseLong(s, radix);
-        if (value > limit) {
+        if (value > (i == p.length - 1 ? (1L << (8 * (5 - p.length))) - 1 : 255)) {
           return null;
         }
         addr |= i == p.length - 1 ? value : value << (8 * (3 - i));
-      } catch (NumberFormatException ex) {
-        return null;
       }
+      return addr;
+    } catch (NumberFormatException ex) {
+      return null;
     }
-    return addr;
   }
 
   private static boolean ipv6Loopback(String h) {
@@ -283,10 +289,7 @@ public class FootballUatStartupValidator
   @SuppressWarnings("removal")
   private static boolean kafkaMaps(Environment env) {
     try {
-      KafkaProperties k =
-          Binder.get(env)
-              .bind("spring.kafka", KafkaProperties.class)
-              .orElseGet(KafkaProperties::new);
+      var k = Binder.get(env).bindOrCreate("spring.kafka", KafkaProperties.class);
       return kafkaMap(k.getProperties())
           && kafkaMap(k.buildAdminProperties())
           && kafkaMap(k.buildProducerProperties())
@@ -326,8 +329,10 @@ public class FootballUatStartupValidator
     return !values.isEmpty() && values.stream().allMatch(s -> broker(String.valueOf(s).trim()));
   }
 
-  private static List<String> kafkaKeys(Environment env) {
+  private static List<String> keys(Environment env, String root) {
     List<String> keys = new ArrayList<>();
+    String r = root.replace('-', '.').toLowerCase(Locale.ROOT);
+    String pattern = "\\.?" + r.replace(".", "\\.?") + "(\\..*)?";
     if (env instanceof ConfigurableEnvironment ce) {
       for (var source : ce.getPropertySources()) {
         if (source instanceof EnumerablePropertySource<?> enumerable) {
@@ -338,7 +343,7 @@ public class FootballUatStartupValidator
                     .replace('-', '.')
                     .replace('_', '.');
             String plain = normalized.replaceAll("[^a-z0-9.]", ".").replaceAll("\\.+", ".");
-            if (plain.matches("\\.?spring\\.kafka(\\..*)?") && !normalized.equals("spring.kafka")) {
+            if (plain.matches(pattern) && !normalized.equals(r)) {
               keys.add(normalized);
             }
           }
@@ -377,11 +382,7 @@ public class FootballUatStartupValidator
   }
 
   private static boolean present(@Nullable String v) {
-    return !blank(v) && !String.valueOf(v).contains("${");
-  }
-
-  private static boolean blank(@Nullable String value) {
-    return value == null || value.isBlank();
+    return v != null && !v.isBlank() && !v.contains("${");
   }
 
   private static String trimmed(@Nullable String value) {
