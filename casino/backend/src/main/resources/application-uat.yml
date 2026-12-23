@@ -38,7 +38,44 @@ casino:
     identity-hash:
       allow-dev-default: false
     internal-services:
+      # Staged wallet-off in committed UAT: enable globally plus the intended client(s) only via
+      # the reviewed deployment configuration after owner R1/TM-M1 acceptance (boards #440/#451).
       enabled: false
+      audience: casino-wallet-internal
+      max-token-ttl-seconds: 60
+      clock-skew-seconds: 30
+      require-configured-clients: true
+      wager-rate-limit-per-minute: 600
+      payout-rate-limit-per-minute: 600
+      lookup-rate-limit-per-minute: 600
+      refund-rate-limit-per-minute: 600
+      max-body-bytes: 8192
+      bulkhead-max-pool-ratio: 0.60
+      clients:
+        slot-engine:
+          enabled: false
+          keys:
+            slot-engine-2026-01: ${SLOT_ENGINE_PUBLIC_KEY_PEM:}
+          allowed-game-ids: [classic-3reel]
+          allowed-operations: [wagers, payouts, ledger-entries]
+          max-wager-amount: 1000.00
+          max-payout-amount: 250000.00
+          wager-rate-limit-per-minute: 60
+          payout-rate-limit-per-minute: 60
+          lookup-rate-limit-per-minute: 60
+          refund-rate-limit-per-minute: 60
+        virtual-football:
+          enabled: false
+          keys:
+            virtual-football-2026-01: ${VIRTUAL_FOOTBALL_PUBLIC_KEY_PEM:}
+          allowed-game-ids: [virtual-football]
+          allowed-operations: [wagers, payouts, refunds, ledger-entries]
+          max-wager-amount: 10000.00
+          max-payout-amount: 1000000.00
+          wager-rate-limit-per-minute: 120
+          payout-rate-limit-per-minute: 120
+          lookup-rate-limit-per-minute: 120
+          refund-rate-limit-per-minute: 120
   rate-limit:
     # Owner decision 2026-12-21 (board #282, ADR-008 4.4): per-IP refresh and logout only; the
     # other limits (login, register, per-account) stay inherited from the base application.yml.

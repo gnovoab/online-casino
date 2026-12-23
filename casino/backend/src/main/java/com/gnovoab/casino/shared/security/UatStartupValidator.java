@@ -1,6 +1,9 @@
 package com.gnovoab.casino.shared.security;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.URI;
+import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -34,6 +37,37 @@ public class UatStartupValidator
   static final int MIN_PEPPER_BYTES = 32;
   private static final String INTERNAL_AUDIENCE = "casino-wallet-internal";
   private static final String DATASOURCE_PREFIX = "jdbc:postgresql://";
+  private static final String INTERNAL_PREFIX = "casino.security.internal-services.";
+  private static final String VIRTUAL_FOOTBALL = "virtual-football";
+  private static final String SLOT_ENGINE = "slot-engine";
+  private static final BigDecimal MIN_CAP = new BigDecimal("0.01");
+
+  private record ClientPolicy(
+      String kid,
+      String gameId,
+      Set<String> allowedOperations,
+      BigDecimal maxWager,
+      BigDecimal maxPayout,
+      int maxRatePerMinute) {}
+
+  private static final Map<String, ClientPolicy> CLIENT_POLICIES =
+      Map.of(
+          SLOT_ENGINE,
+          new ClientPolicy(
+              "slot-engine-2026-01",
+              "classic-3reel",
+              Set.of("wagers", "payouts", "ledger-entries"),
+              new BigDecimal("1000.00"),
+              new BigDecimal("250000.00"),
+              60),
+          VIRTUAL_FOOTBALL,
+          new ClientPolicy(
+              "virtual-football-2026-01",
+              "virtual-football",
+              InternalSecurityProperties.OPERATIONS,
+              new BigDecimal("10000.00"),
+              new BigDecimal("1000000.00"),
+              120));
 
   /**
    * Direct (non-pooler) Neon endpoint host, optional cluster label, optional port. ASSUMPTION: Neon
@@ -87,12 +121,309 @@ public class UatStartupValidator
     checkPepper(env, violations);
     checkCors(env, violations);
     checkDatabase(env, violations);
-    if (flag(env, "casino.security.internal-services.enabled", true, violations)) {
-      violations.add("casino.security.internal-services.enabled must be false in uat");
+    if (flag(env, INTERNAL_PREFIX + "enabled", true, violations)) {
+      checkInternalServices(env, violations);
     }
     if (!violations.isEmpty()) {
       throw new IllegalStateException(
           "uat profile rejected (fail closed): " + String.join("; ", violations));
+    }
+  }
+
+  /**
+   * Conditional two-client allow-list for internal services in uat (boards #440, #451): only {@code
+   * slot-engine} and {@code virtual-football} with explicit per-client flags; neither, either, or
+   * both may be enabled. Enabled clients require exact gameIds, allowed-operations, caps, rate
+   * budgets and a UAT-only key distinct from the player key and other clients; missing or blank
+   * keys are non-fatal (runtime marks the client UNAVAILABLE), while malformed, weak, or shared
+   * keys fail closed. Messages name properties only and never echo values or key material.
+   */
+  private static void checkInternalServices(Environment env, List<String> violations) {
+    if (!INTERNAL_AUDIENCE.equals(get(env, INTERNAL_PREFIX + "audience"))) {
+      violations.add(INTERNAL_PREFIX + "audience must be " + INTERNAL_AUDIENCE + " in uat");
+    }
+    if (Boolean.FALSE.equals(
+        requireBoolean(env, INTERNAL_PREFIX + "require-configured-clients", violations))) {
+      violations.add(
+          INTERNAL_PREFIX
+              + "require-configured-clients must be true in uat when internal services are enabled");
+    }
+    requireIntInRange(env, INTERNAL_PREFIX + "max-token-ttl-seconds", 1, 60, violations);
+    requireIntInRange(env, INTERNAL_PREFIX + "clock-skew-seconds", 0, 30, violations);
+    for (String budget :
+        new String[] {
+          "wager-rate-limit-per-minute",
+          "payout-rate-limit-per-minute",
+          "lookup-rate-limit-per-minute",
+          "refund-rate-limit-per-minute"
+        }) {
+      requireIntInRange(env, INTERNAL_PREFIX + budget, 1, 600, violations);
+    }
+    Integer maxBodyBytes = bindInteger(env, INTERNAL_PREFIX + "max-body-bytes", violations);
+    if (maxBodyBytes != null && (maxBodyBytes < 1 || maxBodyBytes > 8192)) {
+      violations.add(INTERNAL_PREFIX + "max-body-bytes must be in [1, 8192] in uat");
+    }
+    Double bulkhead = bindDouble(env, INTERNAL_PREFIX + "bulkhead-max-pool-ratio", violations);
+    if (bulkhead != null && (bulkhead <= 0.0 || bulkhead > 0.60)) {
+      violations.add(INTERNAL_PREFIX + "bulkhead-max-pool-ratio must be in (0, 0.60] in uat");
+    }
+
+    Map<String, InternalSecurityProperties.ClientConfig> clients = boundClients(env, violations);
+    if (clients == null) {
+      return;
+    }
+    for (String serviceId : clients.keySet()) {
+      if (!CLIENT_POLICIES.containsKey(serviceId)) {
+        violations.add(
+            INTERNAL_PREFIX
+                + "clients contains an unknown client; only slot-engine and virtual-football are"
+                + " allowed in uat");
+      }
+    }
+    BigDecimal globalWager = bindBigDecimal(env, "casino.wallet.max-wager-amount", violations);
+    BigDecimal globalPayout = bindBigDecimal(env, "casino.wallet.max-payout-amount", violations);
+    BigInteger playerModulus = playerPublicKeyModulus(env, violations);
+    Map<BigInteger, String> enabledKeyOwners = new HashMap<>();
+    for (Map.Entry<String, ClientPolicy> policyEntry : CLIENT_POLICIES.entrySet()) {
+      String serviceId = policyEntry.getKey();
+      String prefix = INTERNAL_PREFIX + "clients." + serviceId + ".";
+      InternalSecurityProperties.ClientConfig client = clients.get(serviceId);
+      if (client == null) {
+        violations.add(INTERNAL_PREFIX + "clients." + serviceId + " must be configured in uat");
+        continue;
+      }
+      Boolean enabled = requireBoolean(env, prefix + "enabled", violations);
+      if (Boolean.TRUE.equals(enabled)) {
+        checkEnabledClient(
+            serviceId,
+            prefix,
+            client,
+            policyEntry.getValue(),
+            globalWager,
+            globalPayout,
+            playerModulus,
+            enabledKeyOwners,
+            violations);
+      }
+    }
+  }
+
+  private static @Nullable Map<String, InternalSecurityProperties.ClientConfig> boundClients(
+      Environment env, List<String> violations) {
+    try {
+      BindResult<Map<String, InternalSecurityProperties.ClientConfig>> bound =
+          Binder.get(env)
+              .bind(
+                  INTERNAL_PREFIX + "clients",
+                  Bindable.mapOf(String.class, InternalSecurityProperties.ClientConfig.class));
+      if (!bound.isBound() || bound.get().isEmpty()) {
+        violations.add(
+            INTERNAL_PREFIX + "clients must configure slot-engine and virtual-football in uat");
+        return null;
+      }
+      return bound.get();
+    } catch (BindException | IllegalArgumentException ex) {
+      violations.add(INTERNAL_PREFIX + "clients is invalid in uat");
+      return null;
+    }
+  }
+
+  private static void checkEnabledClient(
+      String serviceId,
+      String prefix,
+      InternalSecurityProperties.ClientConfig client,
+      ClientPolicy policy,
+      @Nullable BigDecimal globalWager,
+      @Nullable BigDecimal globalPayout,
+      @Nullable BigInteger playerModulus,
+      Map<BigInteger, String> enabledKeyOwners,
+      List<String> violations) {
+    if (!Set.of(policy.gameId()).equals(client.allowedGameIds())) {
+      violations.add(prefix + "allowed-game-ids must be exactly [" + policy.gameId() + "] in uat");
+    }
+    if (!policy.allowedOperations().equals(client.allowedOperations())) {
+      violations.add(prefix + "allowed-operations must be exactly the UAT allow-list in uat");
+    }
+    checkCap(
+        client.configuredMaxWagerAmount(),
+        prefix + "max-wager-amount",
+        policy.maxWager(),
+        globalWager,
+        violations);
+    checkCap(
+        client.configuredMaxPayoutAmount(),
+        prefix + "max-payout-amount",
+        policy.maxPayout(),
+        globalPayout,
+        violations);
+    requireClientRate(
+        client.wagerRateLimitPerMinute(),
+        prefix + "wager-rate-limit-per-minute",
+        policy.maxRatePerMinute(),
+        violations);
+    requireClientRate(
+        client.payoutRateLimitPerMinute(),
+        prefix + "payout-rate-limit-per-minute",
+        policy.maxRatePerMinute(),
+        violations);
+    requireClientRate(
+        client.lookupRateLimitPerMinute(),
+        prefix + "lookup-rate-limit-per-minute",
+        policy.maxRatePerMinute(),
+        violations);
+    requireClientRate(
+        client.refundRateLimitPerMinute(),
+        prefix + "refund-rate-limit-per-minute",
+        policy.maxRatePerMinute(),
+        violations);
+    checkClientKeys(serviceId, prefix, client, policy, playerModulus, enabledKeyOwners, violations);
+  }
+
+  private static void requireClientRate(
+      @Nullable Integer value, String property, int max, List<String> violations) {
+    if (value == null) {
+      violations.add(property + " must be explicitly set in uat");
+    } else if (value < 1 || value > max) {
+      violations.add(property + " must be in [1, " + max + "] in uat");
+    }
+  }
+
+  private static void checkClientKeys(
+      String serviceId,
+      String prefix,
+      InternalSecurityProperties.ClientConfig client,
+      ClientPolicy policy,
+      @Nullable BigInteger playerModulus,
+      Map<BigInteger, String> enabledKeyOwners,
+      List<String> violations) {
+    String keyProperty = prefix + "keys." + policy.kid();
+    Map<String, String> keys = client.keys();
+    for (String kid : keys.keySet()) {
+      if (!policy.kid().equals(kid)) {
+        violations.add(prefix + "keys must contain only the single UAT kid in uat");
+      }
+    }
+    String pem = keys.get(policy.kid());
+    if (pem == null || pem.isBlank()) {
+      return;
+    }
+    try {
+      RSAPublicKey publicKey = RsaPemParser.parseServicePublicKey(policy.kid(), pem);
+      if (playerModulus != null && publicKey.getModulus().equals(playerModulus)) {
+        violations.add(
+            keyProperty + " must be distinct from casino.security.jwt.public-key-pem in uat");
+      }
+      String previousOwner = enabledKeyOwners.putIfAbsent(publicKey.getModulus(), serviceId);
+      if (previousOwner != null) {
+        violations.add(keyProperty + " must be distinct from other enabled client keys in uat");
+      }
+    } catch (IllegalStateException ex) {
+      violations.add(keyProperty + " must be a valid RSA public key of at least 2048 bits in uat");
+    }
+  }
+
+  private static @Nullable BigInteger playerPublicKeyModulus(
+      Environment env, List<String> violations) {
+    String playerPem = get(env, "casino.security.jwt.public-key-pem");
+    if (playerPem == null || playerPem.isBlank()) {
+      return null;
+    }
+    try {
+      return RsaPemParser.parseServicePublicKey("player-jwt", playerPem).getModulus();
+    } catch (IllegalStateException ex) {
+      violations.add("casino.security.jwt.public-key-pem must be a valid RSA public key in uat");
+      return null;
+    }
+  }
+
+  private static void checkCap(
+      @Nullable BigDecimal configured,
+      String property,
+      BigDecimal ceiling,
+      @Nullable BigDecimal global,
+      List<String> violations) {
+    if (configured == null) {
+      violations.add(property + " must be explicitly set in uat");
+      return;
+    }
+    if (configured.compareTo(MIN_CAP) < 0) {
+      violations.add(property + " must be >= 0.01 in uat");
+    }
+    if (configured.scale() > 2) {
+      violations.add(property + " must have scale <= 2 in uat");
+    }
+    if (configured.compareTo(ceiling) > 0) {
+      violations.add(property + " must be <= the UAT client ceiling in uat");
+    }
+    if (global != null && configured.compareTo(global) > 0) {
+      violations.add(property + " must be <= the global casino.wallet ceiling in uat");
+    }
+  }
+
+  private static @Nullable Boolean requireBoolean(
+      Environment env, String key, List<String> violations) {
+    try {
+      BindResult<Boolean> bound = Binder.get(env).bind(key, Boolean.class);
+      if (!bound.isBound()) {
+        violations.add(key + " must be set in uat when internal services are enabled");
+        return null;
+      }
+      return bound.get();
+    } catch (BindException | IllegalArgumentException ex) {
+      violations.add(key + " must be a boolean value");
+      return null;
+    }
+  }
+
+  private static void requireIntInRange(
+      Environment env, String key, int min, int max, List<String> violations) {
+    Integer value = bindInteger(env, key, violations);
+    if (value != null && (value < min || value > max)) {
+      violations.add(key + " must be in [" + min + ", " + max + "] in uat");
+    }
+  }
+
+  private static @Nullable Integer bindInteger(
+      Environment env, String key, List<String> violations) {
+    try {
+      BindResult<Integer> bound = Binder.get(env).bind(key, Integer.class);
+      if (!bound.isBound()) {
+        violations.add(key + " must be set in uat when internal services are enabled");
+        return null;
+      }
+      return bound.get();
+    } catch (BindException | IllegalArgumentException ex) {
+      violations.add(key + " must be an integer value");
+      return null;
+    }
+  }
+
+  private static @Nullable Double bindDouble(Environment env, String key, List<String> violations) {
+    try {
+      BindResult<Double> bound = Binder.get(env).bind(key, Double.class);
+      if (!bound.isBound()) {
+        violations.add(key + " must be set in uat when internal services are enabled");
+        return null;
+      }
+      return bound.get();
+    } catch (BindException | IllegalArgumentException ex) {
+      violations.add(key + " must be a decimal value");
+      return null;
+    }
+  }
+
+  private static @Nullable BigDecimal bindBigDecimal(
+      Environment env, String key, List<String> violations) {
+    try {
+      BindResult<BigDecimal> bound = Binder.get(env).bind(key, BigDecimal.class);
+      if (!bound.isBound()) {
+        violations.add(key + " must be set in uat when internal services are enabled");
+        return null;
+      }
+      return bound.get();
+    } catch (BindException | IllegalArgumentException ex) {
+      violations.add(key + " must be a decimal value");
+      return null;
     }
   }
 
