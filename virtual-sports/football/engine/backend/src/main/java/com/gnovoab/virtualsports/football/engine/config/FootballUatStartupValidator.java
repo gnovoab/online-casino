@@ -26,7 +26,6 @@ public class FootballUatStartupValidator
       Pattern.compile(
           "ep-(?![a-z0-9-]*-pooler\\.)[a-z0-9-]+\\.(?:[a-z0-9-]+\\.){1,2}aws\\.neon\\.tech(?::[0-9]{1,5})?");
   private static final Pattern LOCK = Pattern.compile("SET lock_timeout = '[1-9][0-9]*ms'");
-  private static final Pattern CSV = Pattern.compile(",");
   private static final Set<String> JDBC =
       Set.of(
           "sslmode,sslfactory,sslrootcert,connectTimeout,socketTimeout,tcpKeepAlive,ApplicationName,channelBinding"
@@ -167,17 +166,14 @@ public class FootballUatStartupValidator
   }
 
   private static void kafka(Environment env, List<String> v) {
-    String bootstrap = trimmed(get(env, "spring.kafka.bootstrap-servers"));
-    if (bootstrap.isEmpty()) {
-      v.add("spring.kafka.bootstrap-servers must be set in uat");
-    } else {
-      for (String server : CSV.split(bootstrap, -1)) {
-        if (!broker(server.trim())) {
-          v.add("spring.kafka.bootstrap-servers is invalid in uat");
-          break;
-        }
-      }
-    }
+    List<String> bootstraps =
+        Binder.get(env)
+            .bind("spring.kafka.bootstrap-servers", Bindable.listOf(String.class))
+            .orElseGet(List::of);
+    ok(
+        v,
+        "spring.kafka.bootstrap-servers",
+        !bootstraps.isEmpty() && bootstraps.stream().allMatch(server -> broker(server.trim())));
     for (String key : kafkaKeys(env)) {
       if (kafkaBad(env, key)) {
         v.add(key + " is invalid in uat");
@@ -230,20 +226,65 @@ public class FootballUatStartupValidator
   }
 
   private static boolean loopback(String host) {
-    String h = host.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
-    h = h.endsWith(".") ? h.substring(0, h.length() - 1) : h;
-    if (h.equals("localhost") || h.startsWith("127.") || h.equals("0.0.0.0")) {
+    String h = host.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "").replaceAll("\\.+$", "");
+    if (List.of("localhost", "localhost.localdomain").contains(h)
+        || h.endsWith(".localhost")
+        || h.endsWith(".localhost.localdomain")) {
       return true;
     }
-    if (!h.contains(":") && !h.matches("[0-9.]+")) {
-      return false;
+    if (h.contains(":")) {
+      return ipv6Loopback(h);
     }
-    try {
-      java.net.InetAddress address = java.net.InetAddress.getByName(h);
-      return address.isLoopbackAddress() || address.isAnyLocalAddress();
-    } catch (java.net.UnknownHostException ex) {
+    Long addr = ipv4(h);
+    return addr != null && ((addr >>> 24) == 127 || addr == 0);
+  }
+
+  private static @Nullable Long ipv4(String h) {
+    String[] p = h.split("\\.", -1);
+    if (!h.matches("[0-9a-fx.]+") || p.length > 4) {
+      return null;
+    }
+    long addr = 0;
+    for (int i = 0; i < p.length; i++) {
+      String s = p[i];
+      int radix = s.startsWith("0x") ? 16 : s.length() > 1 && s.startsWith("0") ? 8 : 10;
+      if (radix != 10) {
+        s = s.substring(radix == 16 ? 2 : 1);
+      }
+      long limit = i == p.length - 1 ? (1L << (8 * (5 - p.length))) - 1 : 255;
+      if (s.isEmpty() || !s.matches("[0-9a-f]+")) {
+        return null;
+      }
+      try {
+        long value = Long.parseLong(s, radix);
+        if (value > limit) {
+          return null;
+        }
+        addr |= i == p.length - 1 ? value : value << (8 * (3 - i));
+      } catch (NumberFormatException ex) {
+        return null;
+      }
+    }
+    return addr;
+  }
+
+  private static boolean ipv6Loopback(String h) {
+    if (!h.matches("[0-9a-f:.]+") || h.contains(":::")) {
       return true;
     }
+    if (h.matches("[0:]+")
+        || h.matches("(?=[0-9a-f:]*:)(?:0{1,4}:){0,7}:{0,2}(?:0{1,4}:){0,6}0{0,3}1")) {
+      return true;
+    }
+    int last = h.lastIndexOf(':');
+    if (h.indexOf('.', last) > 0) {
+      Long v4 = ipv4(h.substring(last + 1));
+      String prefix = h.substring(0, last).replace(":", "").replace("0", "");
+      return v4 == null
+          || (((v4 >>> 24) == 127 || v4 == 0) && (prefix.isEmpty() || prefix.equals("ffff")));
+    }
+    return h.matches(
+        "(?:0{1,4}:)*:{0,2}(?:0{1,4}:)*ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0{1,4}:0{1,4})");
   }
 
   private static Map<String, String> map(Environment env, String key, List<String> v) {
@@ -258,15 +299,18 @@ public class FootballUatStartupValidator
   }
 
   private static boolean kafkaBad(Environment env, String key) {
+    if (key.contains("[") || key.contains("]") || key.contains("\"") || key.contains("'")) {
+      return true;
+    }
     String rest = key.substring("spring.kafka.".length());
     String client = "";
-    for (String c : List.of("admin.", "producer.", "consumer.")) {
+    for (String c : List.of("admin.", "producer.", "consumer.", "streams.")) {
       if (rest.startsWith(c)) {
         client = c;
       }
     }
     if (rest.matches("(?:admin\\.|producer\\.|consumer\\.|streams\\.)?(?:ssl|security|jaas)\\..*")
-        || (!client.isEmpty() && rest.equals(client + "bootstrap.servers"))) {
+        || (!client.isEmpty() && rest.startsWith(client + "bootstrap"))) {
       return true;
     }
     if (!rest.startsWith(client + "properties.")) {
@@ -277,7 +321,8 @@ public class FootballUatStartupValidator
         p.equals("bootstrap.servers")
             || p.startsWith("security.")
             || p.startsWith("sasl.")
-            || p.startsWith("ssl.");
+            || p.startsWith("ssl.")
+            || List.of("enable.auto.commit", "group.id", "auto.offset.reset").contains(p);
     boolean allowed =
         client.isEmpty()
             && (p.equals("security.protocol")

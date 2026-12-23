@@ -177,6 +177,8 @@ class UatConfigurationBindingTest {
     overrides.put("spring.kafka.consumer.ssl.trust-store-location", "/tmp/foreign.jks");
     overrides.put("spring.kafka.admin.bootstrap-servers", "localhost:9092");
     overrides.put("spring.kafka.properties.bootstrap.servers", "localhost:9092");
+    overrides.put("spring.kafka.consumer.properties[security.protocol]", "PLAINTEXT");
+    overrides.put("spring.kafka.consumer.properties.enable.auto.commit", "true");
     assertThatThrownBy(() -> start(overrides))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("uat profile rejected (fail closed)")
@@ -184,6 +186,8 @@ class UatConfigurationBindingTest {
         .hasMessageContaining("spring.kafka.consumer.ssl")
         .hasMessageContaining("spring.kafka.admin.bootstrap")
         .hasMessageContaining("spring.kafka.properties.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.consumer.properties[security.protocol]")
+        .hasMessageContaining("spring.kafka.consumer.properties.enable.auto.commit")
         .hasMessageNotContaining("PLAINTEXT")
         .hasMessageNotContaining("localhost")
         .hasMessageNotContaining("/tmp/");
