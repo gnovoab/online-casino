@@ -32,6 +32,11 @@ const round = (status: string, extra: object = {}) => ({
   ...extra,
 });
 const settled = ok(round("SETTLED"));
+const limited: Reply = {
+  status: 429,
+  body: { errorCode: "RATE_LIMIT_EXCEEDED" },
+  headers: { "Retry-After": "1" },
+};
 
 /** Replies per `METHOD path`, in order; the last reply repeats. */
 function serve(routes: Record<string, Reply[]>) {
@@ -117,11 +122,6 @@ describe("useSpin", () => {
   });
 
   it("counts down Retry-After on 429", async () => {
-    const limited: Reply = {
-      status: 429,
-      body: { errorCode: "RATE_LIMIT_EXCEEDED" },
-      headers: { "Retry-After": "1" },
-    };
     const { result } = await open({ [`POST ${ROUNDS}`]: [limited] });
     await spin(result);
     expect(result.current).toMatchObject({ phase: "unknown", cooldown: 1 });
@@ -220,6 +220,133 @@ describe("useSpin", () => {
     expect(spins(fetchFn)).toHaveLength(0);
     await act(async () => result.current.refresh());
     expect(result.current.phase).toBe("ready");
+  });
+
+  it("ignores a late previous-spin reply after StrictMode re-runs the check", async () => {
+    let release = () => {};
+    const fetchFn = serve({ [`POST ${ROUNDS}`]: ["offline", settled] });
+    let checks = 0;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url === LATEST && ++checks === 1
+        ? new Promise<Response>((resolve) => {
+            release = () => resolve(new Response(null, { status: 204 }));
+          })
+        : fetchFn(url, init),
+    );
+    const { result } = renderHook(() => useSpin(slotConfig, vi.fn(), vi.fn()), {
+      reactStrictMode: true,
+    });
+    await waitFor(() => expect(result.current.phase).toBe("ready"));
+    await spin(result);
+    await act(async () => release());
+
+    expect(result.current.phase).toBe("unknown");
+    await spin(result);
+    await act(async () => result.current.retrySpin());
+    expect(spins(fetchFn)).toHaveLength(2);
+    expect(spins(fetchFn)[1]).toEqual(spins(fetchFn)[0]);
+  });
+
+  it("checks once when the callbacks change on every render, and calls the latest", async () => {
+    const fetchFn = serve({ [`POST ${ROUNDS}`]: [problem(400, "VALIDATION_ERROR")] });
+    let renders = 0;
+    const called: number[] = [];
+    const { result, rerender } = renderHook(() => {
+      const render = ++renders;
+      return useSpin(
+        slotConfig,
+        () => {},
+        () => called.push(render),
+      );
+    });
+    await waitFor(() => expect(result.current.phase).toBe("ready"));
+    rerender();
+    rerender();
+    const latestRender = renders;
+    await spin(result);
+
+    expect(fetchFn.mock.calls.filter(([url]) => url === LATEST)).toHaveLength(1);
+    // The callback from the newest render ran, not the one passed at mount.
+    expect(called).toHaveLength(1);
+    expect(called[0]).toBeGreaterThanOrEqual(latestRender);
+  });
+
+  it("recovers from history when a retried spin is rejected as invalid", async () => {
+    const { fetchFn, result, refetchConfig } = await open({
+      [`POST ${ROUNDS}`]: ["offline", problem(400, "VALIDATION_ERROR")],
+      [`GET ${LATEST}`]: [none, ok(round("PAYOUT_PENDING"))],
+    });
+    await spin(result);
+    await act(async () => result.current.retrySpin());
+
+    expect(refetchConfig).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ phase: "unresolved", roundId: "r-1", balance: 99 });
+    expect(result.current.notice?.text).toMatch(/Check the result/);
+    expect(spins(fetchFn)).toHaveLength(2);
+  });
+
+  it("re-reads the wallet when a retried spin finds the game gone", async () => {
+    const { result, refetchBalance } = await open({
+      [`POST ${ROUNDS}`]: ["offline", problem(404, "GAME_NOT_FOUND")],
+    });
+    await spin(result);
+    const changed = vi.fn();
+    window.addEventListener("casino:balance-changed", changed);
+    refetchBalance.mockClear();
+    await act(async () => result.current.retrySpin());
+    window.removeEventListener("casino:balance-changed", changed);
+
+    expect(result.current.phase).toBe("not-found");
+    expect(refetchBalance).toHaveBeenCalled();
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it.each<[string, Reply, Reply]>([
+    ["ROUND_IN_PROGRESS", problem(409, "ROUND_IN_PROGRESS", { roundId: "r-1" }), none],
+    ["INSUFFICIENT_FUNDS", problem(422, "INSUFFICIENT_FUNDS"), none],
+    ["an empty history", problem(409, "IDEMPOTENCY_KEY_CONFLICT"), none],
+    ["a failed history read", problem(409, "IDEMPOTENCY_KEY_CONFLICT"), "offline"],
+  ])("drops the settled balance for the wallet on %s", async (_name, failure, history) => {
+    const { result, refetchBalance } = await open({
+      [`POST ${ROUNDS}`]: [settled, failure],
+      [`GET ${LATEST}`]: [none, history],
+    });
+    await spin(result);
+    expect(result.current.balance).toBe(104);
+    const changed = vi.fn();
+    window.addEventListener("casino:balance-changed", changed);
+    refetchBalance.mockClear();
+    await spin(result);
+    window.removeEventListener("casino:balance-changed", changed);
+
+    expect(result.current.balance).toBeNull();
+    expect(refetchBalance).toHaveBeenCalled();
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it("ignores a status read while the spin outcome is unknown", async () => {
+    const { fetchFn, result } = await open({ [`POST ${ROUNDS}`]: ["offline"] });
+    await spin(result);
+    const sent = fetchFn.mock.calls.length;
+    await act(async () => result.current.refresh());
+
+    expect(result.current.phase).toBe("unknown");
+    expect(fetchFn.mock.calls).toHaveLength(sent);
+  });
+
+  it.each<[string, Record<string, Reply[]>]>([
+    ["retry", { [`POST ${ROUNDS}`]: [limited] }],
+    ["refresh", { [`GET ${LATEST}`]: [limited] }],
+  ])("sends nothing on %s during the Retry-After countdown", async (action, routes) => {
+    const { fetchFn, result } = await open(routes);
+    if (action === "retry") await spin(result);
+    const sent = fetchFn.mock.calls.length;
+    await act(async () =>
+      action === "retry" ? result.current.retrySpin() : result.current.refresh(),
+    );
+
+    expect(result.current.cooldown).toBeGreaterThan(0);
+    expect(fetchFn.mock.calls).toHaveLength(sent);
   });
 
   it("goes back to the latest check when the round cannot be found", async () => {
