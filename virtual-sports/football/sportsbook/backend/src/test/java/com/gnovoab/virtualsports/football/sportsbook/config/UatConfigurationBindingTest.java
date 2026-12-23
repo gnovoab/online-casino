@@ -482,4 +482,135 @@ class UatConfigurationBindingTest {
         .hasMessageContaining("management.endpoints.web.exposure.include")
         .hasMessageNotContaining("prometheus");
   }
+
+  @Test
+  @DisplayName("leading-zero IPv4 loopback aliases abort before beans")
+  void leadingZeroIpv4LoopbackRejectedBeforeBeans() {
+    for (String host :
+        List.of(
+            "0127.0.0.1",
+            "00127.0.0.1",
+            "0127.1",
+            "[::ffff:0127.0.0.1]",
+            "[0:0:0:0:0:ffff:0127.0.0.1]")) {
+      Map<String, Object> overrides = new HashMap<>();
+      overrides.put("KAFKA_BOOTSTRAP_SERVERS", host + ":9092");
+      overrides.put("FOOTBALL_ERROR_TYPE_BASE_URI", "https://" + host + "/errors");
+      assertThatThrownBy(() -> start(overrides))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("spring.kafka.bootstrap-servers")
+          .hasMessageContaining("football.errors.problem-type-base-uri")
+          .hasMessageNotContaining(host)
+          .hasMessageNotContaining("0127")
+          .hasMessageNotContaining("9092");
+    }
+  }
+
+  @Test
+  @DisplayName("external IPv4 and IPv6 bootstrap and error URI are accepted")
+  void externalIpv4Ipv6Accepted() {
+    for (String host :
+        List.of("198.51.100.10", "203.0.113.7", "[2001:db8::10]", "[2001:db8:0:0:0:0:0:10]")) {
+      Map<String, Object> overrides = new HashMap<>();
+      overrides.put("KAFKA_BOOTSTRAP_SERVERS", host + ":9092");
+      overrides.put("FOOTBALL_ERROR_TYPE_BASE_URI", "https://" + host + "/errors");
+      try (ConfigurableApplicationContext ignored = start(overrides)) {
+        assertThat(ignored.getEnvironment().getProperty("spring.kafka.bootstrap-servers"))
+            .isEqualTo(host + ":9092");
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("non-canonical exposure and path-mapping spellings abort before beans")
+  void nonCanonicalExposureAndMappingSpellingsRejectedBeforeBeans() {
+    for (String key :
+        List.of(
+            "management.endpoints.web.exposure.inClude",
+            "management.endpoints.web.exposure.in_clude",
+            "management.endpoints.web.exposure.in-clude")) {
+      assertThatThrownBy(
+              () -> startWithSource(new MapPropertySource("attack", Map.of(key, "health"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("management.endpoints.web.exposure.include")
+          .hasMessageNotContaining("health");
+    }
+    for (String key :
+        List.of(
+            "management.endpoints.web.pathMapping.health",
+            "management.endpoints.web.path_mapping.health",
+            "management.endpoints.web.pathmapping.health",
+            "management.endpoints.web.path.mapping.health")) {
+      assertThatThrownBy(() ->
+              startWithSource(new MapPropertySource("attack", Map.of(key, "health/heapdump"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("management.endpoints.web.path-mapping")
+          .hasMessageNotContaining("health/heapdump");
+    }
+  }
+
+  @Test
+  @DisplayName("non-canonical per-client Kafka bootstrap aliases abort before beans")
+  void nonCanonicalPerClientKafkaBootstrapAliasesRejectedBeforeBeans() {
+    for (String client : List.of("producer", "consumer", "admin", "streams")) {
+      for (String suffix : List.of("bootStrapServers", "boot_strap-servers")) {
+        String key = "spring.kafka." + client + "." + suffix;
+        assertThatThrownBy(() ->
+                startWithSource(
+                    new MapPropertySource("attack", Map.of(key, "seed-uat.redpanda.com:9092"))))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageStartingWith("uat profile rejected (fail closed)")
+            .hasMessageContaining(key)
+            .hasMessageNotContaining("seed-uat.redpanda.com");
+      }
+    }
+    for (String key :
+        List.of(
+            "SPRING_KAFKA_PRODUCER_BOOTSTRAPSERVERS",
+            "SPRING_KAFKA_CONSUMER_BOOTSTRAP_SERVERS",
+            "SPRING_KAFKA_ADMIN_BOOTSTRAPSERVERS",
+            "SPRING_KAFKA_STREAMS_BOOTSTRAP_SERVERS")) {
+      assertThatThrownBy(() ->
+              startWithSource(
+                  new SystemEnvironmentPropertySource(
+                      "test-systemEnvironment",
+                      Map.<String, Object>of(key, "seed-uat.redpanda.com:9092"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("spring.kafka")
+          .hasMessageNotContaining("seed-uat.redpanda.com");
+    }
+  }
+
+  @Test
+  @DisplayName("allowed-game-ids indexed and env-indexed overrides abort before beans")
+  void allowedGameIdsIndexedOverridesRejectedBeforeBeans() {
+    for (String key :
+        List.of(
+            "football.wallet.allowed-game-ids[0]",
+            "football.wallet.allowed-game-ids[1]",
+            "football.wallet.allowed-game-ids.0",
+            "football.wallet.allowed-game-ids.1")) {
+      assertThatThrownBy(
+              () -> startWithSource(new MapPropertySource("attack", Map.of(key, "other-game"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("football.wallet.allowed-game-ids")
+          .hasMessageNotContaining("other-game");
+    }
+    for (String key :
+        List.of("FOOTBALL_WALLET_ALLOWEDGAMEIDS_0", "FOOTBALL_WALLET_ALLOWEDGAMEIDS_1")) {
+      assertThatThrownBy(() ->
+              startWithSource(
+                  new SystemEnvironmentPropertySource(
+                      "test-systemEnvironment", Map.<String, Object>of(key, "other-game"))))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("football.wallet.allowed-game-ids")
+          .hasMessageNotContaining("other-game");
+    }
+  }
 }

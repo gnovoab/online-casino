@@ -326,8 +326,12 @@ class FootballUatStartupValidatorTest {
         "localhost.localdomain:9092",
         "0x7f.0.0.1:9092",
         "0177.0.0.1:9092",
+        "0127.0.0.1:9092",
+        "00127.0.0.1:9092",
+        "0127.1:9092",
         "127.1:9092",
         "0.0.0.0:9092",
+        "[::ffff:0127.0.0.1]:9092",
         "broker:9092",
         "broker.example:",
         "broker.example:0",
@@ -350,6 +354,21 @@ class FootballUatStartupValidatorTest {
         "spring.kafka.bootstrap-servers",
         "seed-1.uat.redpanda.com:9092,seed-2.uat.redpanda.com:9093");
     assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("external IPv4 and IPv6 bootstrap and error URI are accepted")
+  void externalIpv4Ipv6Accepted() {
+    for (String host :
+        new String[] {
+          "198.51.100.10", "203.0.113.7", "[2001:db8::10]", "[2001:db8:0:0:0:0:0:10]"
+        }) {
+      MockEnvironment env = valid();
+      env.setProperty("spring.kafka.bootstrap-servers", host + ":9092");
+      env.setProperty("football.errors.problem-type-base-uri", "https://" + host + "/errors");
+      env.setProperty("football.feed.snapshot-base-url", "https://" + host + "/snapshot");
+      assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+    }
   }
 
   @Test
@@ -668,7 +687,11 @@ class FootballUatStartupValidatorTest {
             "https://0x7f000001/path",
             "https://0x7f.0.0.1/path",
             "https://0177.0.0.1/path",
+            "https://0127.0.0.1/path",
+            "https://00127.0.0.1/path",
+            "https://0127.1/path",
             "https://127.1/path",
+            "https://[::ffff:0127.0.0.1]/path",
             "https://[0:0:0:0:0:ffff:127.0.0.1]/path",
             "https://*.example.test/path",
             "https://user:pw@uat.example.test/path",

@@ -15,12 +15,14 @@ import org.springframework.boot.context.properties.bind.BindException;
 import org.springframework.boot.context.properties.bind.BindResult;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.ApplicationListener;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 /** Fail-closed startup guard for hosted uat (board #441 / #435 item 8); names properties only. */
 public class FootballUatStartupValidator
@@ -29,23 +31,10 @@ public class FootballUatStartupValidator
       Pattern.compile(
           "ep-(?![a-z0-9-]*-pooler\\.)[a-z0-9-]+\\.(?:[a-z0-9-]+\\.){1,2}aws\\.neon\\.tech(?::[0-9]{1,5})?");
   private static final Pattern LOCK = Pattern.compile("SET lock_timeout = '[1-9][0-9]*ms'");
-  private static final Set<String> JDBC =
-      Set.of(
-          "sslmode,sslfactory,sslrootcert,connectTimeout,socketTimeout,tcpKeepAlive,ApplicationName,channelBinding"
-              .split(",", -1));
-  private static final Set<String> SSL =
-      Set.of(
-          "org.postgresql.ssl.DefaultJavaSSLFactory,org.postgresql.ssl.LibPQFactory"
-              .split(",", -1));
   private static final Set<String> SASL = Set.of("SCRAM-SHA-256,SCRAM-SHA-512".split(",", -1));
-  private static final String URLS =
-      "football.errors.problem-type-base-uri,football.auth.jwks-uri,football.wallet.base-url,football.feed.snapshot-base-url";
-  private static final String EXPECTED =
-      "spring.datasource.username=football_sportsbook_app,spring.flyway.user=football_sportsbook_flyway,football.auth.issuer=casino-uat,football.auth.audience=casino-uat-api,football.wallet.game-id=virtual-football,football.wallet.allowed-game-ids=virtual-football,football.feed.topic=vs.soccer.match-events.v1,football.feed.dlq-topic=vs.soccer.sportsbook.dlq.v1";
-  private static final String PASSWORDS =
-      "spring.datasource.password,spring.flyway.password,football.wallet.service-jwt.kid";
-  private static final String FLAGS =
-      "football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,football.feed.snapshot-enabled,spring.kafka.consumer.enable-auto-commit";
+  private static final String[] LISTS =
+      "football.errors.problem-type-base-uri,football.auth.jwks-uri,football.wallet.base-url,football.feed.snapshot-base-url;spring.datasource.username=football_sportsbook_app,spring.flyway.user=football_sportsbook_flyway,football.auth.issuer=casino-uat,football.auth.audience=casino-uat-api,football.wallet.game-id=virtual-football,football.feed.topic=vs.soccer.match-events.v1,football.feed.dlq-topic=vs.soccer.sportsbook.dlq.v1;spring.datasource.password,spring.flyway.password,football.wallet.service-jwt.kid;football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,football.feed.snapshot-enabled,spring.kafka.consumer.enable-auto-commit"
+          .split(";");
 
   @Override
   public void onApplicationEvent(ApplicationEnvironmentPreparedEvent event) {
@@ -59,13 +48,8 @@ public class FootballUatStartupValidator
     List<String> v = new ArrayList<>();
     ok(v, "spring.profiles.active", !env.acceptsProfiles(Profiles.of("dev", "preview")));
     String exposure = "management.endpoints.web.exposure.include";
-    try {
-      var s = Binder.get(env).bind(exposure, Bindable.setOf(String.class)).orElseGet(Set::of);
-      boolean valid = s.size() == 1 && "health".equalsIgnoreCase(trimmed(s.iterator().next()));
-      ok(v, exposure, valid && keys(env, exposure).isEmpty());
-    } catch (RuntimeException ex) {
-      v.add(exposure + " is invalid in uat");
-    }
+    one(env, v, exposure, "health");
+    one(env, v, "football.wallet.allowed-game-ids", "virtual-football");
     String mapping = "management.endpoints.web.path-mapping";
     ok(v, mapping, trimmed(get(env, mapping)).isEmpty() && keys(env, mapping).isEmpty());
     String baseKey = "management.endpoints.web.base-path";
@@ -74,7 +58,7 @@ public class FootballUatStartupValidator
     ok(v, accessKey, trimmed(get(env, accessKey)).matches("(?i)(|none)"));
     String details = "management.endpoint.health.show-details";
     ok(v, details, "never".equalsIgnoreCase(trimmed(get(env, details))));
-    List.of(URLS.split(",", -1)).forEach(key -> ok(v, key, https(get(env, key))));
+    List.of(LISTS[0].split(",", -1)).forEach(key -> ok(v, key, https(get(env, key))));
     String url = get(env, "spring.datasource.url");
     if (url == null || !present(url)) {
       v.add("spring.datasource.url must be set");
@@ -88,11 +72,11 @@ public class FootballUatStartupValidator
         .forEach(key -> ok(v, key, trimmed(get(env, key)).isEmpty()));
     String initKey = "spring.datasource.hikari.connection-init-sql";
     ok(v, initKey, LOCK.matcher(trimmed(get(env, initKey))).matches());
-    for (String pair : EXPECTED.split(",", -1)) {
+    for (String pair : LISTS[1].split(",", -1)) {
       String[] kv = pair.split("=", 2);
       ok(v, kv[0], kv[1].equals(trimmed(get(env, kv[0]))));
     }
-    List.of(PASSWORDS.split(",", -1)).forEach(key -> ok(v, key, present(get(env, key))));
+    List.of(LISTS[2].split(",", -1)).forEach(key -> ok(v, key, present(get(env, key))));
     String tokenKey = "football.feed.snapshot-bearer-token";
     ok(v, tokenKey, trimmed(get(env, tokenKey)).isEmpty());
     String jwtKey = "football.wallet.service-jwt.private-key";
@@ -102,7 +86,7 @@ public class FootballUatStartupValidator
     } catch (RuntimeException ex) {
       ok(v, jwtKey, false);
     }
-    for (String key : FLAGS.split(",", -1)) {
+    for (String key : LISTS[3].split(",", -1)) {
       ok(v, key + " must be false", Boolean.FALSE.equals(flag(env, key, v)));
     }
     if (Boolean.TRUE.equals(flag(env, "football.preview.enabled", v))) {
@@ -142,20 +126,26 @@ public class FootballUatStartupValidator
         valid &=
             kv.length == 2
                 && !kv[1].isEmpty()
-                && JDBC.contains(kv[0])
+                && kv[0].matches(
+                    "sslmode|sslfactory|sslrootcert|connectTimeout|socketTimeout|tcpKeepAlive|ApplicationName|channelBinding")
                 && seen.put(kv[0], kv[1]) == null;
       }
     }
     ok(v, urlKey, valid);
-    ok(v, urlKey, !seen.containsKey("sslfactory") || SSL.contains(seen.get("sslfactory")));
+    ok(
+        v,
+        urlKey,
+        !seen.containsKey("sslfactory")
+            || List.of(
+                    "org.postgresql.ssl.DefaultJavaSSLFactory", "org.postgresql.ssl.LibPQFactory")
+                .contains(seen.get("sslfactory")));
     ok(v, urlKey, "verify-full".equals(seen.get("sslmode")));
   }
 
   private static void kafka(Environment env, List<String> v) {
-    List<String> bootstraps =
+    var bootstraps =
         Binder.get(env)
-            .bind("spring.kafka.bootstrap-servers", Bindable.listOf(String.class))
-            .orElseGet(List::of);
+            .bindOrCreate("spring.kafka.bootstrap-servers", Bindable.listOf(String.class));
     ok(v, "spring.kafka.bootstrap-servers", servers(bootstraps));
     keys(env, "spring.kafka").stream()
         .filter(key -> kafkaBad(env, key))
@@ -247,26 +237,35 @@ public class FootballUatStartupValidator
 
   private static List<String> keys(Environment env, String root) {
     List<String> keys = new ArrayList<>();
-    String r = root.replace('-', '.').toLowerCase(Locale.ROOT);
-    String pattern = "\\.?" + r.replace(".", "\\.?") + "(\\..*)?";
+    var rootName = ConfigurationPropertyName.of(root);
+    String dotted = root.replace('-', '.');
     if (env instanceof ConfigurableEnvironment ce) {
       for (var source : ce.getPropertySources()) {
         if (source instanceof EnumerablePropertySource<?> enumerable) {
+          boolean envSource = source instanceof SystemEnvironmentPropertySource;
           for (String name : enumerable.getPropertyNames()) {
-            String normalized =
-                name.replaceAll("([a-z0-9])([A-Z])", "$1-$2")
-                    .toLowerCase(Locale.ROOT)
-                    .replace('-', '.')
-                    .replace('_', '.');
-            String plain = normalized.replaceAll("[^a-z0-9.]", ".").replaceAll("\\.+", ".");
-            if (plain.matches(pattern) && !normalized.equals(r)) {
-              keys.add(normalized);
+            var adapted = ConfigurationPropertyName.adapt(name, envSource ? '_' : '.');
+            String canon = adapted.toString();
+            if (rootName.isAncestorOf(adapted)
+                || (rootName.equals(adapted) && !envSource && !name.equals(root))
+                || canon.startsWith(dotted + ".")) {
+              keys.add(envSource ? canon : name.equals(canon) ? name.replace('-', '.') : name);
             }
           }
         }
       }
     }
     return keys;
+  }
+
+  private static void one(Environment env, List<String> v, String key, String expected) {
+    try {
+      var s = Binder.get(env).bind(key, Bindable.setOf(String.class)).orElseGet(Set::of);
+      boolean valid = s.size() == 1 && expected.equalsIgnoreCase(trimmed(s.iterator().next()));
+      ok(v, key, valid && keys(env, key).isEmpty());
+    } catch (RuntimeException ex) {
+      v.add(key + " is invalid in uat");
+    }
   }
 
   private static boolean broker(String server) {
@@ -277,7 +276,7 @@ public class FootballUatStartupValidator
       return false;
     }
     int parsed = Integer.parseInt(port);
-    return parsed >= 1 && parsed <= 65535 && host.contains(".") && !loopback(host);
+    return parsed >= 1 && parsed <= 65535 && host.matches(".*[.:].*") && !loopback(host);
   }
 
   private static boolean https(@Nullable String value) {
@@ -313,6 +312,9 @@ public class FootballUatStartupValidator
     try {
       for (int i = 0; i < p.length; i++) {
         String s = p[i];
+        if (s.matches("0[0-9].*")) {
+          return 127L << 24;
+        }
         int radix = s.startsWith("0x") ? 16 : s.length() > 1 && s.startsWith("0") ? 8 : 10;
         s = s.substring(radix == 16 ? 2 : radix == 8 ? 1 : 0);
         long value = Long.parseLong(s, radix);
