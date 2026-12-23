@@ -7,6 +7,7 @@ import {
   type SlotGameConfig,
   type SlotRound,
 } from "../../api/slots";
+import { getAuthGeneration, getStoredSession } from "../../auth/sessionStore";
 
 export type Phase =
   | "checking"
@@ -24,6 +25,8 @@ export type Notice = {
   walletLink?: boolean;
   /** A `429` notice, shown only while the countdown runs. */
   wait?: boolean;
+  /** A bet problem, cleared when the player changes the bet. */
+  untilBetChange?: boolean;
 };
 
 type State = {
@@ -34,6 +37,8 @@ type State = {
   /** Balance taken from the round response; `null` means read the wallet. */
   balance: number | null;
   refreshing: boolean;
+  /** How `round` arrived, which decides how it is announced. */
+  source: "spin" | "recovered" | "payout";
 };
 
 const IDLE: State = {
@@ -43,6 +48,7 @@ const IDLE: State = {
   notice: null,
   balance: null,
   refreshing: false,
+  source: "spin",
 };
 
 const COULD_NOT_CHECK = "We couldn’t check your previous spin. Retry status to continue.";
@@ -54,6 +60,9 @@ const danger = (text: string): Notice => ({ tone: "danger", text });
 
 export const rateLimitText = (subject: "spins" | "requests", seconds: number) =>
   `Too many ${subject} right now. Please wait ${seconds} ${seconds === 1 ? "second" : "seconds"} before trying again.`;
+
+/** The sign-in that started a request was wiped: nothing more may be sent for it. */
+const wiped = (session: number) => getAuthGeneration() !== session && !getStoredSession();
 
 /**
  * Spin controller (UI spec §4, §5): one in-memory idempotency key per intent, reused until a
@@ -68,8 +77,12 @@ export function useSpin(
   const [state, setState] = useState<State>({ ...IDLE, phase: "checking" });
   const [cooldown, setCooldown] = useState(0);
   const latest = useRef({ config, refetchBalance, refetchConfig });
-  const intent = useRef<{ key: string; coin: number; ambiguous?: boolean } | null>(null);
+  // `session` is the auth generation: a key is never sent under another sign-in.
+  const intent = useRef<{ key: string; coin: number; session: number; ambiguous?: boolean } | null>(
+    null,
+  );
   const busy = useRef(false);
+  const mounted = useRef(true); // no request starts after unmount
   const generation = useRef(0); // a `recover()` reply from an older generation is dropped
 
   useEffect(() => {
@@ -110,8 +123,15 @@ export function useSpin(
             ? round.balanceAfterWager
             : null;
       const active = ["INITIATED", "WAGER_UNKNOWN", "PAYOUT_PENDING"].includes(status);
-      setState({
+      setState((previous) => ({
         ...IDLE,
+        source: recovered
+          ? "recovered"
+          : previous.phase !== "unresolved"
+            ? "spin"
+            : previous.round?.status === "PAYOUT_PENDING"
+              ? "payout"
+              : previous.source,
         phase: active ? "unresolved" : "ready",
         round: round.grid ? round : null,
         roundId: round.roundId,
@@ -120,7 +140,7 @@ export function useSpin(
           status === "RECONCILIATION_REQUIRED"
             ? info("Your previous spin needs a manual review. You can play a new spin.")
             : notice,
-      });
+      }));
       readWallet(balance === null);
     },
     [readWallet],
@@ -129,13 +149,14 @@ export function useSpin(
   const recover = useCallback(
     async (notice: Notice | null = null) => {
       const mine = ++generation.current;
+      const session = getAuthGeneration();
       try {
         const round = await getLatestRound(gameId, latest.current.config);
-        if (mine !== generation.current) return;
+        if (mine !== generation.current || wiped(session)) return;
         if (round) return apply(round, true, notice);
         setState({ ...IDLE, notice });
       } catch (error) {
-        if (mine !== generation.current) return;
+        if (mine !== generation.current || wiped(session)) return;
         const missing = error instanceof ApiError && error.errorCode === "GAME_NOT_FOUND";
         setState({
           ...IDLE,
@@ -150,8 +171,12 @@ export function useSpin(
 
   useEffect(() => {
     const counter = generation;
+    mounted.current = true;
     void recover();
-    return () => void counter.current++;
+    return () => {
+      mounted.current = false;
+      counter.current++;
+    };
   }, [recover]);
 
   async function onSpinError(error: unknown) {
@@ -168,6 +193,7 @@ export function useSpin(
     switch (code) {
       case "INSUFFICIENT_FUNDS":
         return end("ready", {
+          untilBetChange: true,
           ...danger(
             "Not enough PLAY credits for this bet. Choose a lower bet or add play-money credits in your Wallet.",
           ),
@@ -177,10 +203,10 @@ export function useSpin(
         latest.current.refetchConfig();
         // An earlier attempt may have been accepted: only the server's history can tell.
         if (intent.current?.ambiguous) return recoverWith(danger(UNCONFIRMED));
-        return end(
-          "ready",
-          danger("That bet isn’t available right now. Choose a bet and try again."),
-        );
+        return end("ready", {
+          untilBetChange: true,
+          ...danger("That bet isn’t available right now. Choose a bet and try again."),
+        });
       case "IDEMPOTENCY_KEY_CONFLICT":
         return recoverWith(danger(UNCONFIRMED));
       case "ACTIVE_ROUND_IN_PROGRESS":
@@ -216,39 +242,55 @@ export function useSpin(
     }
   }
 
+  /** Drops an intent from a superseded session, with everything shown for it. */
+  function dropIfStale(current: { session: number }) {
+    if (current.session === getAuthGeneration()) return false;
+    intent.current = null;
+    if (!getStoredSession()) return true; // signed out: the route is leaving
+    setState({ ...IDLE, phase: "checking" });
+    void recover();
+    return true;
+  }
+
   /** Sends, or resends, the current intent. The ref blocks a double submit. */
   async function send() {
     const current = intent.current;
-    if (busy.current || !current || cooldown > 0) return;
+    if (busy.current || !current || cooldown > 0 || dropIfStale(current)) return;
     busy.current = true;
     generation.current++;
     setState((s) => ({ ...s, phase: "spinning", notice: null }));
     try {
       const round = await postSpin(gameId, current.coin, current.key, latest.current.config);
+      if (!mounted.current || dropIfStale(current)) return;
       intent.current = null;
       apply(round, false);
     } catch (error) {
-      await onSpinError(error);
+      if (mounted.current && !dropIfStale(current)) await onSpinError(error);
     } finally {
       busy.current = false;
+      // Left mid-spin: the wallet may have moved, and the header only re-reads on this event.
+      if (!mounted.current) window.dispatchEvent(new Event("casino:balance-changed"));
     }
   }
 
   function spin(coin: number) {
     if (busy.current || intent.current || state.phase !== "ready" || cooldown > 0) return;
-    intent.current = { key: createIdempotencyKey(), coin };
+    intent.current = { key: createIdempotencyKey(), coin, session: getAuthGeneration() };
     void send();
   }
 
   /** One user-triggered status read; never a new POST. */
   async function refresh() {
-    if (busy.current || cooldown > 0 || state.phase === "unknown") return;
+    const readable = state.phase === "unresolved" || state.phase === "check-failed";
+    if (busy.current || cooldown > 0 || !readable) return;
     busy.current = true;
     generation.current++;
+    const session = getAuthGeneration();
     setState((s) => ({ ...s, refreshing: true }));
     try {
       if (state.phase === "check-failed" || !state.roundId) return await recover();
       const round = await getRound(gameId, state.roundId, latest.current.config);
+      if (!mounted.current || wiped(session)) return;
       apply(
         round,
         false,
@@ -270,5 +312,17 @@ export function useSpin(
     }
   }
 
-  return { ...state, cooldown, spin, retrySpin: () => void send(), refresh: () => void refresh() };
+  const changeBet = useCallback(
+    () => setState((s) => (s.notice?.untilBetChange ? { ...s, notice: null } : s)),
+    [],
+  );
+
+  return {
+    ...state,
+    cooldown,
+    changeBet,
+    spin,
+    retrySpin: () => void send(),
+    refresh: () => void refresh(),
+  };
 }
