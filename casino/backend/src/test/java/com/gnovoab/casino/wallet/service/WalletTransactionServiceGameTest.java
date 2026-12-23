@@ -1790,7 +1790,8 @@ class WalletTransactionServiceGameTest {
             UUID.randomUUID().toString(),
             Set.of(GAME_ID),
             new BigDecimal("1000.00"),
-            new BigDecimal("250000.00"));
+            new BigDecimal("250000.00"),
+            null);
     SecurityContextHolder.getContext()
         .setAuthentication(new UsernamePasswordAuthenticationToken(principal, null, List.of()));
   }
