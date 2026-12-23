@@ -57,6 +57,9 @@ git -C "$repo" checkout -q unrelated
 out="$(slot_check pull_request "$base")"; [[ "$out" == *"required: false (no_slot_engine_paths_changed)"* ]] || fail "unrelated PR: $out"; pass "unrelated PR skips slot checks deterministically"
 out="$(slot_check push "")"; [[ "$out" == *"required: true (fail_safe_non_pr_or_unresolved_diff)"* ]] || fail "push main: $out"; pass "push main runs full checks fail-safe"
 out="$(cd "$tmp" && EVENT_NAME=pull_request PR_BASE_SHA="$base" bash "$CI/detect-slot-engine-changes.sh")"; [[ "$out" == *"required: true (fail_safe_non_pr_or_unresolved_diff)"* ]] || fail "missing diff: $out"; pass "missing base/diff runs full checks fail-safe"
+preview_check() { (cd "$repo" && git checkout -q "$1" && EVENT_NAME=pull_request PR_BASE_SHA="$base" bash "$CI/detect-preview-changes.sh"); }
+out="$(preview_check slot)"; [[ "$out" == *"required: false"* ]] || fail "slot-only preview scope: $out"; pass "slot-only change skips preview lifecycle"
+out="$(preview_check small)"; [[ "$out" == *"required: true (preview_or_unknown_paths_changed)"* ]] || fail "unknown path preview scope: $out"; pass "unknown path runs preview lifecycle"
 size_cmd() { (cd "$repo" && bash "$CI/check-pr-size.sh" --base "$base" --head "$1" --author "$2" --comments "$3" --approvers gnovoab); }
 git -C "$repo" checkout -q small
 size_cmd "$(git -C "$repo" rev-parse HEAD)" dev "" >/dev/null && pass "under/at-ceiling PR passes size gate"
