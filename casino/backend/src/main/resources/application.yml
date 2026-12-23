@@ -98,6 +98,15 @@ casino:
             - classic-3reel
           max-wager-amount: 1000.00
           max-payout-amount: 250000.00
+        virtual-football:
+          # Disabled outside hosted UAT (board #440/#451).
+          enabled: false
+          keys:
+            virtual-football-2026-01: ${VIRTUAL_FOOTBALL_PUBLIC_KEY_PEM:}
+          allowed-game-ids:
+            - virtual-football
+          max-wager-amount: 10000.00
+          max-payout-amount: 1000000.00
   rate-limit:
     enabled: true
     login-per-minute: 5
