@@ -1,0 +1,146 @@
+package com.gnovoab.virtualsports.football.engine.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.gnovoab.virtualsports.football.engine.league.SchedulerProperties;
+import com.gnovoab.virtualsports.football.engine.outbox.OutboxRelayProperties;
+import com.gnovoab.virtualsports.football.engine.snapshot.security.SnapshotProperties;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.Environment;
+
+@DisplayName("Engine UAT profile config-data & Kafka binding (board #441)")
+class UatConfigurationBindingTest {
+
+  private static final String DB =
+      "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_engine?sslmode=verify-full"
+          + "&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory";
+  private static final String JAAS =
+      "org.apache.kafka.common.security.scram.ScramLoginModule required username=\"uat\""
+          + " password=\"secret\";";
+
+  @SpringBootConfiguration
+  @EnableConfigurationProperties({
+    KafkaProperties.class,
+    SchedulerProperties.class,
+    OutboxRelayProperties.class,
+    SnapshotProperties.class,
+    ErrorProperties.class
+  })
+  static class UatTestConfig {}
+
+  private static Map<String, Object> uatEnvironment() {
+    Map<String, Object> props = new HashMap<>();
+    props.put("PORT", "18081");
+    props.put("SERVER_PORT", "18080");
+    props.put("DB_URL", DB);
+    props.put("DB_USER", "football_engine_app");
+    props.put("DB_PASSWORD", "db-password");
+    props.put("FLYWAY_USER", "football_engine_flyway");
+    props.put("FLYWAY_PASSWORD", "flyway-password");
+    props.put("KAFKA_BOOTSTRAP_SERVERS", "seed-uat.redpanda.com:9092");
+    props.put("KAFKA_SASL_MECHANISM", "SCRAM-SHA-256");
+    props.put("KAFKA_SASL_JAAS_CONFIG", JAAS);
+    props.put("FOOTBALL_ERROR_TYPE_BASE_URI", "https://uat.example.test/errors");
+    return props;
+  }
+
+  private static ConfigurableApplicationContext start(Map<String, Object> overrides) {
+    Map<String, Object> props = uatEnvironment();
+    props.putAll(overrides);
+    return new SpringApplicationBuilder(UatTestConfig.class)
+        .web(WebApplicationType.NONE)
+        .profiles("uat")
+        .properties(props)
+        .run();
+  }
+
+  @Test
+  @DisplayName("uat profile resolves PORT precedence, Hikari, Kafka SASL/TLS and engine defaults")
+  void uatProfileBindsDocumentedValues() {
+    try (ConfigurableApplicationContext context = start(Map.of())) {
+      Environment env = context.getEnvironment();
+      assertThat(env.getProperty("server.port")).isEqualTo("18081");
+      assertThat(env.getProperty("spring.datasource.url")).isEqualTo(DB);
+      assertThat(env.getProperty("spring.datasource.hikari.initialization-fail-timeout"))
+          .isEqualTo("90000");
+      assertThat(env.getProperty("spring.datasource.hikari.connection-timeout")).isEqualTo("30000");
+      assertThat(env.getProperty("spring.datasource.hikari.maximum-pool-size")).isEqualTo("5");
+      assertThat(env.getProperty("spring.datasource.hikari.minimum-idle")).isEqualTo("0");
+      assertThat(env.getProperty("spring.datasource.hikari.connection-init-sql"))
+          .isEqualTo("SET lock_timeout = '5000ms'");
+      assertThat(env.getProperty("spring.kafka.properties.security.protocol"))
+          .isEqualTo("SASL_SSL");
+      assertThat(env.getProperty("spring.kafka.properties.sasl.mechanism"))
+          .isEqualTo("SCRAM-SHA-256");
+      assertThat(env.getProperty("spring.kafka.properties.sasl.jaas.config")).isEqualTo(JAAS);
+      assertThat(env.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health");
+      assertThat(env.getProperty("springdoc.api-docs.enabled")).isEqualTo("false");
+
+      KafkaProperties kafka = context.getBean(KafkaProperties.class);
+      assertThat(kafka.getBootstrapServers()).containsExactly("seed-uat.redpanda.com:9092");
+      for (Map<String, Object> client :
+          List.of(
+              kafka.buildAdminProperties(),
+              kafka.buildProducerProperties(),
+              kafka.buildConsumerProperties())) {
+        assertThat(client)
+            .containsEntry("security.protocol", "SASL_SSL")
+            .containsEntry("sasl.mechanism", "SCRAM-SHA-256")
+            .containsEntry("sasl.jaas.config", JAAS);
+      }
+
+      SchedulerProperties scheduler = context.getBean(SchedulerProperties.class);
+      assertThat(scheduler.enabled()).isTrue();
+      assertThat(scheduler.replicaId()).isEqualTo("engine-uat-1");
+      assertThat(scheduler.matchDurationMinutes()).isEqualTo(5);
+      assertThat(scheduler.fixtureLeadMinutes()).isEqualTo(5);
+      assertThat(scheduler.oddsRefreshSeconds()).isEqualTo(10);
+      assertThat(scheduler.oddsValiditySeconds()).isEqualTo(30);
+      assertThat(scheduler.claimBatchSize()).isEqualTo(5);
+      assertThat(context.getBean(OutboxRelayProperties.class).enabled()).isTrue();
+      assertThat(context.getBean(SnapshotProperties.class).enabled()).isFalse();
+      assertThat(context.getBean(ErrorProperties.class).problemTypeBaseUri())
+          .isEqualTo("https://uat.example.test/errors");
+    }
+  }
+
+  @Test
+  @DisplayName("uat env placeholders override defaults for durations, Kafka and lock_timeout")
+  void uatEnvOverridesBind() {
+    Map<String, Object> overrides = new HashMap<>();
+    overrides.put("ENGINE_REPLICA_ID", "engine-uat-2");
+    overrides.put("ENGINE_MATCH_DURATION_MINUTES", "10");
+    overrides.put("ENGINE_FIXTURE_LEAD_MINUTES", "10");
+    overrides.put("ENGINE_ODDS_REFRESH_SECONDS", "11");
+    overrides.put("ENGINE_ODDS_VALIDITY_SECONDS", "31");
+    overrides.put("ENGINE_SCHEDULER_CLAIM_BATCH_SIZE", "4");
+    overrides.put("KAFKA_SECURITY_PROTOCOL", "SASL_SSL");
+    overrides.put("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512");
+    overrides.put("FOOTBALL_LOCK_TIMEOUT_MS", "7000");
+    try (ConfigurableApplicationContext context = start(overrides)) {
+      SchedulerProperties scheduler = context.getBean(SchedulerProperties.class);
+      assertThat(scheduler.replicaId()).isEqualTo("engine-uat-2");
+      assertThat(scheduler.matchDurationMinutes()).isEqualTo(10);
+      assertThat(scheduler.fixtureLeadMinutes()).isEqualTo(10);
+      assertThat(scheduler.oddsRefreshSeconds()).isEqualTo(11);
+      assertThat(scheduler.oddsValiditySeconds()).isEqualTo(31);
+      assertThat(scheduler.claimBatchSize()).isEqualTo(4);
+      assertThat(
+              context.getEnvironment().getProperty("spring.datasource.hikari.connection-init-sql"))
+          .isEqualTo("SET lock_timeout = '7000ms'");
+      KafkaProperties kafka = context.getBean(KafkaProperties.class);
+      assertThat(kafka.getProperties()).containsEntry("sasl.mechanism", "SCRAM-SHA-512");
+      assertThat(kafka.buildConsumerProperties()).containsEntry("sasl.mechanism", "SCRAM-SHA-512");
+    }
+  }
+}
