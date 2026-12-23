@@ -1,0 +1,109 @@
+name: Review Verdict Gate
+# Procedural exact-head reviewer verdict check (Code Reviewer always; Principal Developer on Tier-2
+# paths/escalation; Security Reviewer on security triggers). Trusted default-branch scripts only; PR code
+# is never checked out or executed. Owner-account verdict comments are a visible procedural brake, not
+# independent cryptographic proof. checks: write is used only to publish the `review-verdicts` check run.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  issue_comment:
+    types: [created, edited, deleted]
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+concurrency:
+  group: review-verdicts-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  review-verdicts:
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Evaluate exact-head reviewer verdicts
+        id: gate
+        env:
+          PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json number,state,isDraft,headRefOid,baseRefName,author,comments > "$RUNNER_TEMP/pr.json"
+          STATE="$(jq -r '.state' "$RUNNER_TEMP/pr.json")"; DRAFT="$(jq -r '.isDraft' "$RUNNER_TEMP/pr.json")"
+          if [ "$STATE" != "OPEN" ] || [ "$DRAFT" = "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "PR state=$STATE draft=$DRAFT; no review-verdicts check run published (evaluated when open and ready)."
+            exit 0
+          fi
+          HEAD_SHA="$(jq -r '.headRefOid' "$RUNNER_TEMP/pr.json")"; BASE_REF="$(jq -r '.baseRefName' "$RUNNER_TEMP/pr.json")"; PR_AUTHOR="$(jq -r '.author.login' "$RUNNER_TEMP/pr.json")"
+          jq '.comments' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr-comments.json"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid live PR head SHA: $HEAD_SHA" >&2; exit 1; }
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          BASE_SHA="$(git rev-parse "origin/${BASE_REF}")"
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          set +e
+          bash scripts/ci/verify-review-verdicts.sh \
+            --pr "$PR_NUMBER" --head "$HEAD_SHA" --base "$BASE_SHA" --main-tip "$BASE_SHA" \
+            --author "$PR_AUTHOR" --owner "$GITHUB_REPOSITORY_OWNER" \
+            --comments "$RUNNER_TEMP/pr-comments.json" > "$RUNNER_TEMP/review-verdicts.json" 2> "$RUNNER_TEMP/review-verdicts.err"
+          gate_exit=$?
+          set -e
+          echo "gate_exit=$gate_exit" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/review-verdicts.json"
+          exit 0
+      - name: Publish review-verdicts check run
+        if: always() && steps.gate.outputs.skip != 'true' && steps.gate.outputs.head_sha != ''
+        env:
+          HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+          GATE_EXIT: ${{ steps.gate.outputs.gate_exit }}
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/review-verdicts.json" "$HEAD_SHA" "$RUNNER_TEMP/review-verdicts.err" "$RUNNER_TEMP/check-create.json" <<'PY'
+          import json, sys
+          rp, head, ep, out = sys.argv[1:5]
+          try:
+              d = json.load(open(rp, encoding="utf-8"))
+              assert isinstance(d, dict) and "gate_result" in d
+          except Exception as exc:
+              tail = ""
+              try:
+                  tail = open(ep, encoding="utf-8").read().strip()[-1000:]
+              except OSError:
+                  pass
+              d = {"gate_result": "FAIL", "reason_codes": ["EVALUATION_ERROR"], "message": f"{exc}\n{tail}"}
+          passed = d["gate_result"] == "PASS"
+          codes = d.get("reason_codes") or []
+          lines = ["Procedural exact-head verdict gate; owner-account comments are not independent cryptographic proof.",
+                   f"PR #{d.get('pr_number')} head `{d.get('head_sha') or head}`",
+                   f"Result: **{d['gate_result']}**" + (f" ({', '.join(codes)})" if codes else ""),
+                   f"Required roles: {', '.join(d.get('required_roles') or [])}"]
+          lines += [f"- {e.get('role')}: {e.get('verdict')} @ {e.get('sha') or e.get('sha_raw') or 'no-sha'} - comment {e.get('comment_id')} by @{e.get('author')} {e.get('url')}" for e in d.get("evidence") or []] or ["- No verdict evidence matched."]
+          if (d.get("provenance") or {}).get("limitation"):
+              lines += ["", "Provenance: " + d["provenance"]["limitation"]]
+          lines += ["", "Routing: " + json.dumps(d.get("routing") or {}, sort_keys=True), "Limitations: " + " ".join(d.get("limitations") or [])]
+          payload = {"name": "review-verdicts", "head_sha": head, "status": "completed", "conclusion": "success" if passed else "failure",
+                     "output": {"title": "Exact-head reviewer verdicts satisfied" if passed else "Reviewer verdict gate failed: " + ", ".join(codes or ["UNKNOWN"]),
+                                "summary": "\n".join(lines)[:60000]}}
+          json.dump(payload, open(out, "w", encoding="utf-8"))
+          PY
+          jq 'del(.head_sha)' "$RUNNER_TEMP/check-create.json" > "$RUNNER_TEMP/check-patch.json"
+          existing="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs?check_name=review-verdicts&per_page=100" --jq '.check_runs[0].id // empty' 2>/dev/null || true)"
+          if [ -n "$existing" ] && gh api -X PATCH "repos/${REPO}/check-runs/${existing}" --input "$RUNNER_TEMP/check-patch.json" > /dev/null 2>&1; then
+            :
+          else
+            gh api -X POST "repos/${REPO}/check-runs" --input "$RUNNER_TEMP/check-create.json" > /dev/null
+          fi
+          if [ "${GATE_EXIT:-missing}" != "0" ]; then
+            echo "review-verdicts gate exit=${GATE_EXIT:-missing}; check run carries the PR-head result" >&2
+            exit 1
+          fi
