@@ -9,6 +9,7 @@ import { slotConfig } from "../../test/slotTestData";
 const ROUTE = "/games/slots/classic-3reel";
 const CONFIG = "/v1/slots/classic-3reel/config";
 const WALLET = "/v1/wallets/me";
+const LATEST = "/v1/slots/classic-3reel/rounds/latest";
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -29,6 +30,7 @@ function serve(routes: Record<string, (Reply | "offline")[]>) {
   const replies: typeof routes = {
     "/v1/auth/refresh": [token("access-1")],
     [CONFIG]: [config],
+    [LATEST]: [{ status: 204 }],
     [WALLET]: [wallet],
     "/v1/lobby/games": [{ status: 200, body: { games: [] } }],
     ...routes,
@@ -38,7 +40,7 @@ function serve(routes: Record<string, (Reply | "offline")[]>) {
     const reply = queue.length > 1 ? queue.shift()! : queue[0]!;
     if (reply === "offline") return Promise.reject(new TypeError("offline"));
     return Promise.resolve(
-      new Response(JSON.stringify(reply.body ?? {}), {
+      new Response(reply.status === 204 ? null : JSON.stringify(reply.body ?? {}), {
         status: reply.status,
         headers: { "Content-Type": "application/json", ...reply.headers },
       }),
@@ -82,7 +84,7 @@ describe("slot game route", () => {
     expect(router.state.location.pathname).toBe(ROUTE);
   });
 
-  it("loads config and balance for an active player, with no round calls or storage", async () => {
+  it("loads config and balance for an active player, with no spin and no storage", async () => {
     const fetchFn = serve({});
     const { container } = renderRouter(ROUTE);
 
@@ -95,7 +97,7 @@ describe("slot game route", () => {
       Authorization: "Bearer access-1",
       "X-Casino-Client": "web",
     });
-    expect(paths(fetchFn).filter((url) => url.includes("/rounds"))).toEqual([]);
+    expect(fetchFn.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     expect(container.querySelector("canvas")).toBeNull();
     expect(localStorage).toHaveLength(0);
     expect(sessionStorage).toHaveLength(0);
@@ -199,13 +201,16 @@ describe("slot game route", () => {
     ["503", problem(503, "SERVICE_UNAVAILABLE")],
     ["a malformed body", { status: 200, body: { balance: "100", currency: "PLAY" } }],
   ])("keeps the game page and offers Retry when the balance fails with %s", async (_n, bad) => {
-    // The shell header reads the same endpoint first, so it consumes one failure too.
-    serve({ [WALLET]: [bad, bad, wallet] });
+    // The shell header and the page each read the wallet on mount, then again after the
+    // previous-spin check, so four reads fail before the player's Retry.
+    const fetchFn = serve({ [WALLET]: [bad, bad, bad, bad, wallet] });
     renderRouter(ROUTE);
 
     await heading("Classic 3-Reel");
     expect(await screen.findByText("Balance couldn’t be loaded right now.")).toBeInTheDocument();
-    expect(screen.getByText("— PLAY")).toBeInTheDocument();
+    await waitFor(() => expect(paths(fetchFn).filter((url) => url === WALLET)).toHaveLength(4));
+    expect(await screen.findByText("— PLAY")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("100.00 PLAY", { selector: "dd" })).toBeInTheDocument();
     await expectFocus(screen.getByRole("heading", { level: 1, name: "Classic 3-Reel" }));

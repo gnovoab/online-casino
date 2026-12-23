@@ -70,6 +70,12 @@ async function send(method: string, path: string, options: RequestOptions): Prom
   }
 }
 
+/** `Retry-After` in whole seconds, capped at an hour; anything else is ignored. */
+function retryAfterSecondsOf(res: Response): number | undefined {
+  const seconds = Number(res.headers.get("Retry-After"));
+  return Number.isInteger(seconds) && seconds > 0 ? Math.min(seconds, 3600) : undefined;
+}
+
 async function toApiError(res: Response): Promise<ApiError> {
   let problem: Partial<components["schemas"]["ProblemDetail"]> = {};
   try {
@@ -77,14 +83,12 @@ async function toApiError(res: Response): Promise<ApiError> {
   } catch {
     /* non-JSON error body: fall back to status-only mapping */
   }
-  const retryAfter = Number(res.headers.get("Retry-After"));
-  const validRetryAfter = Number.isInteger(retryAfter) && retryAfter > 0;
   const { roundId } = problem as { roundId?: unknown };
   return new ApiError(
     res.status,
     typeof problem.errorCode === "string" ? problem.errorCode : "UNKNOWN",
     Array.isArray(problem.fieldErrors) ? problem.fieldErrors : [],
-    validRetryAfter ? Math.min(retryAfter, 3600) : undefined,
+    retryAfterSecondsOf(res),
     typeof roundId === "string" ? roundId : undefined,
   );
 }
@@ -170,6 +174,8 @@ function refreshForRetry(): Promise<boolean> {
 export interface ApiResult<TResponse> {
   status: number;
   data: TResponse;
+  /** Set when a successful reply carries `Retry-After`, such as a `202`. */
+  retryAfterSeconds?: number;
 }
 
 /** Like {@link apiRequest} but keeps the HTTP status so callers can branch on 200/201/202. */
@@ -201,7 +207,11 @@ export async function apiRequestDetailed<TResponse>(
     }
   }
   if (res.status === 204) return { status: 204, data: undefined as TResponse };
-  if (res.ok) return { status: res.status, data: (await res.json()) as TResponse };
+  if (res.ok) {
+    const data = (await res.json()) as TResponse;
+    const retryAfterSeconds = retryAfterSecondsOf(res);
+    return { status: res.status, data, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) };
+  }
   const error = parsedError ?? (await toApiError(res));
   if (error.status === 403 && EXCLUDED_CODES.has(error.errorCode) && sameSession()) {
     wipeSession(true);

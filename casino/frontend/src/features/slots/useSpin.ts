@@ -7,7 +7,8 @@ import {
   type SlotGameConfig,
   type SlotRound,
 } from "../../api/slots";
-import { getAuthGeneration, getStoredSession } from "../../auth/sessionStore";
+import { getAuthGeneration, getStoredSession, subscribeSession } from "../../auth/sessionStore";
+import { useRoundPolling } from "./useRoundPolling";
 
 export type Phase =
   | "checking"
@@ -37,6 +38,8 @@ type State = {
   /** Balance taken from the round response; `null` means read the wallet. */
   balance: number | null;
   refreshing: boolean;
+  /** Automatic polling used its budget; only a manual read is left. */
+  exhausted: boolean;
   /** How `round` arrived, which decides how it is announced. */
   source: "spin" | "recovered" | "payout";
 };
@@ -48,21 +51,24 @@ const IDLE: State = {
   notice: null,
   balance: null,
   refreshing: false,
+  exhausted: false,
   source: "spin",
 };
 
 const COULD_NOT_CHECK = "We couldn’t check your previous spin. Retry status to continue.";
 const UNCONFIRMED = "We couldn’t confirm that spin. Check the result before spinning again.";
 const COULD_NOT_REFRESH = "We couldn’t refresh the status. Please try again.";
+const ROUND_LOST = "We couldn’t find that spin. Refreshing the game may show your latest status.";
+const BLOCKED = "You can’t play this game right now.";
+const STILL_SETTLING = "Still settling. Your win is saved. You can refresh status again shortly.";
+const isActive = (status: SlotRound["status"]) =>
+  ["INITIATED", "WAGER_UNKNOWN", "PAYOUT_PENDING"].includes(status);
 const info = (text: string): Notice => ({ tone: "info", text });
 const warning = (text: string): Notice => ({ tone: "warning", text });
 const danger = (text: string): Notice => ({ tone: "danger", text });
 
 export const rateLimitText = (subject: "spins" | "requests", seconds: number) =>
   `Too many ${subject} right now. Please wait ${seconds} ${seconds === 1 ? "second" : "seconds"} before trying again.`;
-
-/** The sign-in that started a request was wiped: nothing more may be sent for it. */
-const wiped = (session: number) => getAuthGeneration() !== session && !getStoredSession();
 
 /**
  * Spin controller (UI spec §4, §5): one in-memory idempotency key per intent, reused until a
@@ -84,6 +90,9 @@ export function useSpin(
   const busy = useRef(false);
   const mounted = useRef(true); // no request starts after unmount
   const generation = useRef(0); // a `recover()` reply from an older generation is dropped
+  const reads = useRef(new AbortController()); // aborts the latest-round and manual reads
+  const settlingRound = useRef(false); // the unresolved round held is `PAYOUT_PENDING`
+  const retryAfter = useRef(0); // delays the first status read of a round
 
   useEffect(() => {
     latest.current = { config, refetchBalance, refetchConfig };
@@ -112,9 +121,16 @@ export function useSpin(
     window.dispatchEvent(new Event("casino:balance-changed"));
   }, []);
 
+  const stopReads = useCallback(() => {
+    reads.current.abort();
+    reads.current = new AbortController();
+  }, []);
+
   const apply = useCallback(
-    (round: SlotRound, recovered: boolean, notice: Notice | null = null) => {
+    (round: SlotRound, recovered: boolean, notice: Notice | null = null, reconcile = false) => {
       const { status } = round;
+      settlingRound.current = status === "PAYOUT_PENDING";
+      retryAfter.current = round.retryAfterSeconds ?? 0;
       // A recovered settled round may be old, so the wallet is authoritative then.
       const balance =
         status === "SETTLED" && !recovered
@@ -122,7 +138,7 @@ export function useSpin(
           : status === "PAYOUT_PENDING"
             ? round.balanceAfterWager
             : null;
-      const active = ["INITIATED", "WAGER_UNKNOWN", "PAYOUT_PENDING"].includes(status);
+      const active = isActive(status);
       setState((previous) => ({
         ...IDLE,
         source: recovered
@@ -135,28 +151,41 @@ export function useSpin(
         phase: active ? "unresolved" : "ready",
         round: round.grid ? round : null,
         roundId: round.roundId,
+        exhausted: active && previous.exhausted && previous.roundId === round.roundId,
         balance,
         notice:
           status === "RECONCILIATION_REQUIRED"
             ? info("Your previous spin needs a manual review. You can play a new spin.")
             : notice,
       }));
-      readWallet(balance === null);
+      readWallet(balance === null || reconcile);
     },
     [readWallet],
   );
 
   const recover = useCallback(
-    async (notice: Notice | null = null) => {
+    async function check(notice: Notice | null = null) {
       const mine = ++generation.current;
       const session = getAuthGeneration();
+      /** True for a superseded check; after a new sign-in, checks again as that player. */
+      const discard = () => {
+        if (mine !== generation.current) return true;
+        if (getAuthGeneration() === session) return false;
+        if (getStoredSession()) {
+          intent.current = null;
+          setState({ ...IDLE, phase: "checking" });
+          void check();
+        }
+        return true;
+      };
       try {
-        const round = await getLatestRound(gameId, latest.current.config);
-        if (mine !== generation.current || wiped(session)) return;
+        const { signal } = reads.current;
+        const round = await getLatestRound(gameId, latest.current.config, signal);
+        if (discard()) return;
         if (round) return apply(round, true, notice);
         setState({ ...IDLE, notice });
       } catch (error) {
-        if (mine !== generation.current || wiped(session)) return;
+        if (discard()) return;
         const missing = error instanceof ApiError && error.errorCode === "GAME_NOT_FOUND";
         setState({
           ...IDLE,
@@ -172,12 +201,65 @@ export function useSpin(
   useEffect(() => {
     const counter = generation;
     mounted.current = true;
+    let session = getAuthGeneration();
+    const unsubscribe = subscribeSession(() => {
+      if (getAuthGeneration() === session) return;
+      session = getAuthGeneration();
+      stopReads();
+    });
     void recover();
     return () => {
+      unsubscribe();
       mounted.current = false;
       counter.current++;
+      stopReads();
     };
-  }, [recover]);
+  }, [recover, stopReads]);
+
+  /** Ends the status reads on an answer that another read cannot change. */
+  function endedBy(error: unknown) {
+    if (!(error instanceof ApiError)) return false;
+    if (error.errorCode === "ROUND_NOT_FOUND")
+      setState({ ...IDLE, phase: "check-failed", notice: warning(ROUND_LOST) });
+    else if (error.errorCode === "GAME_NOT_FOUND") setState({ ...IDLE, phase: "not-found" });
+    else if (error.status === 403) setState({ ...IDLE, phase: "blocked", notice: danger(BLOCKED) });
+    else return false;
+    readWallet(); // the pre-wager balance must not come back
+    return true;
+  }
+
+  /** One automatic status read; a failed one keeps the pending state. */
+  async function poll(roundId: string, signal: AbortSignal) {
+    try {
+      const round = await getRound(gameId, roundId, latest.current.config, signal);
+      if (signal.aborted) return null;
+      // A read that changes nothing must not redraw, re-announce or re-read the wallet.
+      const unchanged =
+        isActive(round.status) && (round.status !== "PAYOUT_PENDING" || settlingRound.current);
+      if (!unchanged) apply(round, false, null, round.status === "SETTLED");
+      return isActive(round.status) ? { retryAfter: round.retryAfterSeconds ?? 0 } : null;
+    } catch (error) {
+      if (signal.aborted || endedBy(error)) return null;
+      if (!(error instanceof ApiError)) return { retryAfter: 0 };
+      // A `401` the client's token refresh did not clear: only the player can try again.
+      if (error.status === 401) {
+        exhaust();
+        return null;
+      }
+      return { retryAfter: error.retryAfterSeconds ?? 0, limited: error.status === 429 };
+    }
+  }
+
+  /** Ends automatic polling; a `429` wait still holds **Refresh Status**. */
+  function exhaust(cooldownSeconds = 0) {
+    if (cooldownSeconds) setCooldown(cooldownSeconds);
+    const notice: Notice | null = cooldownSeconds
+      ? { ...warning(rateLimitText("requests", cooldownSeconds)), wait: true }
+      : null;
+    setState((s) => ({ ...s, exhausted: true, notice: notice ?? s.notice }));
+  }
+
+  useRoundPolling(state.phase === "unresolved" ? state.roundId : null, retryAfter, poll, exhaust);
 
   async function onSpinError(error: unknown) {
     const code = error instanceof ApiError ? error.errorCode : "";
@@ -215,7 +297,10 @@ export function useSpin(
         );
       case "ROUND_IN_PROGRESS": {
         const roundId = error instanceof ApiError ? error.roundId : undefined;
-        return roundId ? end("unresolved", null, roundId) : recoverWith(null);
+        if (!roundId) return recoverWith(null);
+        settlingRound.current = false;
+        retryAfter.current = (error as ApiError).retryAfterSeconds ?? 0;
+        return end("unresolved", null, roundId);
       }
       case "WAGER_NOT_COMMITTED":
         return recoverWith(
@@ -227,7 +312,7 @@ export function useSpin(
         return end("not-found", null);
       case "GAME_ACCESS_DENIED":
       case "PLAYER_NOT_FOUND":
-        return end("blocked", danger("You can’t play this game right now."));
+        return end("blocked", danger(BLOCKED));
       default:
         // Network, timeout, 5xx, 429 or an unreadable reply: the spin may exist.
         intent.current!.ambiguous = true;
@@ -279,34 +364,31 @@ export function useSpin(
     void send();
   }
 
-  /** One user-triggered status read; never a new POST. */
+  /** One user-triggered status read; never a new POST, and no new automatic polling. */
   async function refresh() {
-    const readable = state.phase === "unresolved" || state.phase === "check-failed";
+    const readable =
+      state.phase === "check-failed" || (state.phase === "unresolved" && state.exhausted);
     if (busy.current || cooldown > 0 || !readable) return;
     busy.current = true;
     generation.current++;
     const session = getAuthGeneration();
-    setState((s) => ({ ...s, refreshing: true }));
+    setState((s) => ({ ...s, refreshing: true, notice: null }));
     try {
       if (state.phase === "check-failed" || !state.roundId) return await recover();
-      const round = await getRound(gameId, state.roundId, latest.current.config);
-      if (!mounted.current || wiped(session)) return;
+      const { signal } = reads.current;
+      const round = await getRound(gameId, state.roundId, latest.current.config, signal);
+      if (!mounted.current || dropIfStale({ session })) return;
       apply(
         round,
         false,
-        round.status === "PAYOUT_PENDING"
-          ? info("Still settling. Your win is saved. You can refresh status again shortly.")
-          : null,
+        round.status === "PAYOUT_PENDING" ? info(STILL_SETTLING) : null,
+        round.status === "SETTLED",
       );
     } catch (error) {
-      const lost = error instanceof ApiError && error.errorCode === "ROUND_NOT_FOUND";
+      if (!mounted.current || dropIfStale({ session })) return;
+      if (endedBy(error)) return;
       const notice = failure(error, "requests", COULD_NOT_REFRESH);
-      setState((s) => ({
-        ...s,
-        refreshing: false,
-        notice,
-        phase: lost ? "check-failed" : s.phase,
-      }));
+      setState((s) => ({ ...s, refreshing: false, notice }));
     } finally {
       busy.current = false;
     }

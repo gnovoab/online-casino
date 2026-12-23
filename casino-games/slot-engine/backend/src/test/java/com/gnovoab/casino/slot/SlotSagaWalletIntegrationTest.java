@@ -28,10 +28,10 @@ import com.gnovoab.casino.slot.testsupport.RsaTestSupport;
 import com.gnovoab.casino.slot.walletclient.WalletPort;
 import com.gnovoab.casino.slot.walletclient.http.CasinoWalletClient;
 import com.gnovoab.casino.slot.walletclient.http.ServiceJwtMinter;
+import com.gnovoab.casino.slot.walletclient.http.WalletEndpoint;
 import com.gnovoab.casino.slot.walletclient.http.WalletResilience;
 import com.jayway.jsonpath.JsonPath;
 import java.io.IOException;
-import java.net.URI;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -61,6 +61,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -131,7 +132,7 @@ class SlotSagaWalletIntegrationTest {
       WalletResilience resilience =
           new WalletResilience(2, Duration.ofMillis(1), Duration.ofMillis(2), 4, clock);
       return new CasinoWalletClient(
-          URI.create(WALLET_STUB.baseUrl()),
+          WalletEndpoint.of(WALLET_STUB.baseUrl(), testEnvironment()),
           minter,
           resilience,
           tracePropagation,
@@ -140,6 +141,12 @@ class SlotSagaWalletIntegrationTest {
           Duration.ofSeconds(3),
           Duration.ofSeconds(3),
           Duration.ofSeconds(3));
+    }
+
+    private static MockEnvironment testEnvironment() {
+      MockEnvironment environment = new MockEnvironment();
+      environment.setActiveProfiles("test");
+      return environment;
     }
 
     private static String privatePem() {

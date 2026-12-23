@@ -1,0 +1,29 @@
+/* Slot-only styles. Token custom properties only; no inline styles (CSP). */
+.slot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--casino-spacing-2);
+  margin-bottom: var(--casino-spacing-4);
+}
+.slot-controls .btn {
+  min-height: var(--casino-spacing-11);
+}
+.slot-grid {
+  width: 100%;
+  margin-top: var(--casino-spacing-4);
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: center;
+}
+.slot-grid td {
+  padding: var(--casino-spacing-4) var(--casino-spacing-1);
+  border: 1px solid var(--casino-color-border-default);
+  overflow-wrap: anywhere;
+}
+.slot-grid td small {
+  display: block;
+}
+.slot-grid .slot-cell-win {
+  border: 3px solid var(--casino-color-brand-primary);
+  background: var(--casino-color-brand-subtle);
+}
