@@ -94,4 +94,4 @@ It is not yet in `casino-ci.yml` (that file is shared with the deploy PR; adding
 The tests assert, among others, that the workflow has no `environment:` key, that `dry_run` defaults to true and `run_ip_probe` to false, and that curl is only
 called with an allow-list of flags.
 
-An agent can start this workflow without an owner click through `casino/scripts/uat/uat-dispatch.sh` (GitHub App `casino-uat-dispatch`, Actions write on this repository only; ai-task-board#276). It starts `uat-smoke.yml` on `main` only. Its tests are `bash casino/scripts/uat/uat-dispatch.test.sh` (offline, not yet in `casino-ci.yml`: tracked follow-up).
+An agent can start this workflow without an owner click through `casino/scripts/uat/uat-dispatch.sh` (GitHub App `casino-uat-dispatch`, Actions write on this repository only; ai-task-board#276). It starts exactly two workflows, `uat-smoke.yml` and `uat-journeys.yml`, on `main` only, with per-workflow validated inputs (journeys: base_url, dry_run, two sha256 digests and a one-line provenance, all required). Its tests are `bash casino/scripts/uat/uat-dispatch.test.sh` (offline, not yet in `casino-ci.yml`: tracked follow-up).

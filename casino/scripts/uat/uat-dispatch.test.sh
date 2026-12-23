@@ -108,13 +108,43 @@ grep -qxF '{"ref":"main","inputs":{"base_url":"https://casino-uat-frontend.onren
 MODE=ok run uat-smoke.yml main "base_url=https://casino-uat-frontend-ab12.onrender.com" dry_run=true
 [ "$CODE" = 0 ] && pass "V1 suffixed frontend host accepted" || fail "V1 suffixed host"
 
-# ---- V2 wrong workflow: refused before any key use or network call ---------------------------------------------------------------------
 refused() { # <label> <args...>: exit 2, nothing called
   local label="$1"; shift; run "$@"
   if [ "$CODE" = 2 ] && [ "$(ncalls curl)" = 0 ] && [ "$(ncalls openssl)" = 0 ] && [ ! -s "$OUT" ] && [ "$(wc -l < "$ERR" | tr -d ' ')" = 1 ]; then pass "$label"; else fail "$label (exit $CODE, curl $(ncalls curl), openssl $(ncalls openssl), err: $(cat "$ERR"))"; fi
 }
 GOOD=("base_url=$URL" dry_run=true)
-for wf in casino-ci.yml uat-deploy.yml uat-rollback.yml uat-release.yml uat-provision.yml uat-setup-check.yml football-ci.yml ../x.yml uat-smoke.yml/../x.yml .github/workflows/uat-smoke.yml UAT-SMOKE.YML 'uat-smoke.yml ' ''; do
+# ---- J: uat-journeys.yml (second allow-listed workflow) ---------------------------------------------------------------------------------
+D1="sha256:$(printf 'a%.0s' $(seq 64))"; D2="sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"; PV='uat-deploy-record of run 123'
+JG=("base_url=$URL" dry_run=true "backend_digest=$D1" "frontend_digest=$D2" "digest_provenance=$PV")
+MODE=ok run uat-journeys.yml main "${JG[@]}"
+{ [ "$CODE" = 0 ] && [ "$(cat "$OUT")" = $'HTTP 204\nhttps://github.com/gnovoab/online-casino/actions/workflows/uat-journeys.yml' ] && [ ! -s "$ERR" ]; } && pass "J1 journeys accepted: status and runs URL only" || fail "J1 (exit $CODE, out: $(cat "$OUT"), err: $(cat "$ERR"))"
+grep -qxF 'https://api.github.com/repos/gnovoab/online-casino/actions/workflows/uat-journeys.yml/dispatches' "$REC/curl.2" && pass "J1 dispatch endpoint is uat-journeys.yml" || fail "J1 endpoint"
+grep -qxF "{\"ref\":\"main\",\"inputs\":{\"base_url\":\"$URL\",\"dry_run\":\"true\",\"backend_digest\":\"$D1\",\"frontend_digest\":\"$D2\",\"digest_provenance\":\"$PV\"}}" "$REC/curl.2" && pass "J1 dispatch body carries the five validated inputs" || fail "J1 body"
+leak_scan "J1 no secret in output, argv or env"
+refused "J2 journeys without dry_run refused" uat-journeys.yml main "base_url=$URL" "backend_digest=$D1" "frontend_digest=$D2" "digest_provenance=$PV"
+refused "J2 journeys without backend_digest refused" uat-journeys.yml main "base_url=$URL" dry_run=true "frontend_digest=$D2" "digest_provenance=$PV"
+refused "J2 journeys without frontend_digest refused" uat-journeys.yml main "base_url=$URL" dry_run=true "backend_digest=$D1" "digest_provenance=$PV"
+refused "J2 journeys without provenance refused" uat-journeys.yml main "base_url=$URL" dry_run=true "backend_digest=$D1" "frontend_digest=$D2"
+refused "J2 journeys without base_url refused" uat-journeys.yml main dry_run=true "backend_digest=$D1" "frontend_digest=$D2" "digest_provenance=$PV"
+refused "J3 journeys ref feature/x refused" uat-journeys.yml feature/x "${JG[@]}"
+refused "J3 journeys ref refs/heads/main refused" uat-journeys.yml refs/heads/main "${JG[@]}"
+refused "J4 journeys force_rotate refused" uat-journeys.yml main "${JG[@]}" force_rotate=false
+refused "J4 journeys run_ip_probe refused (smoke only)" uat-journeys.yml main "${JG[@]}" run_ip_probe=true
+refused "J4 smoke with a digest input refused (journeys only)" uat-smoke.yml main "${GOOD[@]}" "backend_digest=$D1"
+refused "J4 journeys duplicate digest refused" uat-journeys.yml main "${JG[@]}" "backend_digest=$D1"
+refused "J4 journeys dry_run=maybe refused" uat-journeys.yml main "base_url=$URL" dry_run=maybe "backend_digest=$D1" "frontend_digest=$D2" "digest_provenance=$PV"
+refused "J4 journeys bad base_url refused" uat-journeys.yml main "base_url=https://evil.onrender.com" dry_run=true "backend_digest=$D1" "frontend_digest=$D2" "digest_provenance=$PV"
+for d in 'sha256:abc' "sha256:${D1#sha256:}0" "sha256:$(printf 'A%.0s' $(seq 64))" "sha1:${D1#sha256:}" "${D1#sha256:}" "$D1 " "$D1\"}" ''; do
+  refused "J5 backend_digest '${d:0:20}...' refused" uat-journeys.yml main "base_url=$URL" dry_run=true "backend_digest=$d" "frontend_digest=$D2" "digest_provenance=$PV"
+  refused "J5 frontend_digest '${d:0:20}...' refused" uat-journeys.yml main "base_url=$URL" dry_run=true "backend_digest=$D1" "frontend_digest=$d" "digest_provenance=$PV"
+done
+for pv in 'say "hi"' 'back\slash' $'two\nlines' 'tab	x' "$(printf 'x%.0s' $(seq 201))" '' '{"a":1}' 'cafÃ©'; do
+  refused "J6 provenance '${pv:0:12}' refused" uat-journeys.yml main "base_url=$URL" dry_run=true "backend_digest=$D1" "frontend_digest=$D2" "digest_provenance=$pv"
+done
+for m in tok403 wide d403 d422; do MODE=$m run uat-journeys.yml main "${JG[@]}"; leak_scan "J7 journeys mode $m: no secret or body echoed"; done
+
+# ---- V2 wrong workflow: refused before any key use or network call ---------------------------------------------------------------------
+for wf in uat-journeys.yml.bak uat-journeys.yaml uat-journeys casino-ci.yml uat-deploy.yml uat-rollback.yml uat-release.yml uat-provision.yml uat-setup-check.yml football-ci.yml ../x.yml uat-smoke.yml/../x.yml .github/workflows/uat-smoke.yml UAT-SMOKE.YML 'uat-smoke.yml ' ''; do
   refused "V2 workflow '$wf' refused" "$wf" main "${GOOD[@]}"
 done
 refused "V2 no arguments refused"
