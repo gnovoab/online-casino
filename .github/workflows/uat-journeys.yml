@@ -8,6 +8,8 @@
 # default branch), never the triggering run's code, and runs nothing from the triggering run. The one thing taken from it is the data-only uat-deploy-record
 # artifact (a JSON file parsed strictly by jq, never executed): that is why the job has actions: read, the only permission beyond contents: read.
 name: UAT Journeys
+# The run name records the mode so the 24-hour run limit can tell a dry run from a real one: "(dry)" only for a manual dry run, "(real)" for everything else (fail closed).
+run-name: UAT Journeys (${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'dry' || 'real' }})
 
 on:
   workflow_dispatch:
@@ -83,14 +85,14 @@ jobs:
             [ -n "${UAT_FRONTEND_HOST:-}" ] || die "UAT_FRONTEND_HOST (repository variable) is required for post-deploy runs"
             BASE_URL="https://$UAT_FRONTEND_HOST"; MODE=journeys
             [[ "${DEPLOY_RUN_ID:-}" =~ ^[0-9]{1,15}$ ]] || die "triggering run id missing or not numeric"
-            # F1: an API error or an unreadable listed artifact FAILS the job; only "no uat-deploy-record listed" or a readable dry-run or partial record is a skip.
-            n="$(gh api "repos/$REPO/actions/runs/$DEPLOY_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "uat-deploy-record" and (.expired | not))] | length')" || die "artifact list API error: not treating it as no record"
+            # F1: an API error or an unreadable listed artifact FAILS the job; only "no uat-deploy-record listed" is a skip; a readable record that is not a real triggered deploy fails.
+            n="$(gh api "repos/$REPO/actions/runs/$DEPLOY_RUN_ID/artifacts?per_page=100&name=uat-deploy-record" --jq '[.artifacts[] | select(.name == "uat-deploy-record" and (.expired | not))] | length')" || die "artifact list API error: not treating it as no record"
             [[ "$n" =~ ^[0-9]+$ ]] || die "artifact list answer is not a number"
             skip=1
             if [ "$n" != 0 ]; then
               rm -rf rec; gh run download "$DEPLOY_RUN_ID" --repo "$REPO" --name uat-deploy-record --dir rec > /dev/null || die "uat-deploy-record is listed but could not be downloaded"
               bash casino/scripts/uat/uat-journeys.sh rec_check rec
-              if jq -e '.kind == "uat-deploy-record" and .status == "triggered" and .dry_run == false' rec/record.json > /dev/null; then bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env; skip=0; found="$DEPLOY_RUN_ID"; fi
+              bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env; skip=0; found="$DEPLOY_RUN_ID" # a readable record that is not a real triggered deploy FAILS (dies), it is not a skip
             fi
             if [ "$skip" = 1 ]; then echo "No real UAT Deploy record in the triggering run (dry runs and failed deploys have none): nothing to test, journeys skipped" | tee -a "$GITHUB_STEP_SUMMARY"; echo "mode=skip" >> "$GITHUB_OUTPUT"; exit 0; fi
             BACKEND_DIGEST="$(sed -n 's/^backend_digest=//p' digests.env)"; FRONTEND_DIGEST="$(sed -n 's/^frontend_digest=//p' digests.env)"; PROV="uat-deploy-record artifact of UAT Deploy run $found (digests triggered, not observed)"
@@ -99,9 +101,11 @@ jobs:
           validate_digest "$BACKEND_DIGEST"; validate_digest "$FRONTEND_DIGEST" # S1: nothing multi-line reaches GITHUB_OUTPUT
           [[ "$PROV" != *$'\n'* && "$PROV" != *$'\r'* && -n "$PROV" ]] || die "digest provenance must be one non-empty line"
           bash casino/scripts/uat/uat-journeys.test.sh
+          [ "$MODE" != journeys ] || bash casino/scripts/uat/uat-journeys.sh run_limit # at most 3 real runs in 24 hours, even if the helper is bypassed; API errors fail closed
           { echo "mode=$MODE"; echo "base_url=$BASE_URL"; echo "backend_digest=$BACKEND_DIGEST"; echo "frontend_digest=$FRONTEND_DIGEST"; echo "provenance=$PROV"; } >> "$GITHUB_OUTPUT"
       - name: Journeys (guard again, then the plan or the journeys)
         if: ${{ steps.plan.outputs.mode != 'skip' }}
+        timeout-minutes: 30
         env:
           MODE: ${{ steps.plan.outputs.mode }}
           BASE_URL: ${{ steps.plan.outputs.base_url }}

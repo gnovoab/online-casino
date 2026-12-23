@@ -148,7 +148,7 @@ good; t "plain mode emits no mask" 0 journeys "DONE"; ! grep -q 'add-mask' "$tmp
 # S3: an access token with a space, newline or quote is never placed in the curl config (no header injection); the run fails visibly.
 good; fk POST_v1_auth_login 1 200 "$CK$RL" '{"accessToken":"bad token\nX-Evil: 1"}'; t "unsafe access token refused" 1 journeys "| J3 | access-token |"; ! grep -q 'Bearer bad' "$FIX/conf.log" || fail "an unsafe token reached the curl config"; ! grep -q 'X-Evil' "$FIX/conf.log" || fail "header injection reached the curl config"
 # F2: rows are appended straight into the evidence directory, so a run killed by a timeout (no EXIT trap) keeps them.
-good; t "rows file in evidence dir" 0 journeys "DONE"; [ -s "$tmp/ev/uat-journeys-4242x1.rows.tsv" ] || fail "rows are not kept in the evidence directory"; ! grep -q 'rows.tsv' <(sed -n '/^journey_run()/,/^}/p' "$JOUR" | grep 'WORK/rows') || fail "rows still go to the temp dir"
+good; t "rows file in evidence dir" 0 journeys "DONE"; [ -s "$tmp/ev/uat-journeys-4242x1.rows.tsv" ] || fail "rows are not kept in the evidence directory"; ! sed -n '/^journey_run()/,/^}/p' "$JOUR" | grep -q 'WORK/rows' || fail "rows still go to the temp dir"
 # S4: the downloaded artifact must be exactly one regular, non-symlink record.json of at most 64 KB that parses.
 RD="$tmp/rd"; rm -rf "$RD"; mkdir -p "$RD"; mkrec triggered false; cp "$REC" "$RD/record.json"; bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "a good record dir was refused"
 echo extra > "$RD/other"; ! bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "two files accepted"; rm "$RD/other"
@@ -185,3 +185,30 @@ grep -q 'DEPLOY_RUN_ID:-}" =~ \^\[0-9\]{1,15}\$' "$WF" && grep -q 'artifact list
 awk '/validate_digest "\$BACKEND_DIGEST"/ { v = NR } /echo "mode=\$MODE"/ { o = NR } END { exit !(v && o && v < o) }' "$WF" || fail "digests are not validated before GITHUB_OUTPUT"
 grep -q 'digest provenance must be one non-empty line' "$WF" || fail "provenance newline check missing"
 echo "PASS: workflow static checks"
+# Run limit: 3 or more real runs in 24 hours refuse; dry runs, skipped runs, this run and old runs are not counted; an API error or an odd answer refuses (stub gh).
+printf '#!/usr/bin/env bash\necho "$*" >> "$FIX/gh.log"; [ ! -f "$FIX/gh.fail" ] || exit 1; cat "$FIX/gh.json"\n' > "$tmp/bin/gh"; chmod +x "$tmp/bin/gh"
+NOWT="$(date -u +%FT%TZ)"; OLDT="$(date -u -d '@1' +%FT%TZ 2> /dev/null || date -u -r 1 +%FT%TZ)"
+runs() { # runs <dry|real|skipped|old|self> ...: a gh answer with one run per argument
+  local i=100 a it j=""; for a in "$@"; do i=$((i + 1)); it="{\"id\":$i,\"created_at\":\"$NOWT\",\"conclusion\":\"success\",\"display_title\":\"UAT Journeys (real)\"}"
+    case "$a" in dry) it="${it/real)/dry)}" ;; skipped) it="${it/\"success\"/\"skipped\"}" ;; old) it="${it/$NOWT/$OLDT}" ;; self) it="${it/\"id\":$i/\"id\":4242}" ;; esac; j="$j$it,"; done
+  printf '{"total_count":%s,"workflow_runs":[%s]}' "$#" "${j%,}" > "$FIX/gh.json"
+}
+lim() { PATH="$tmp/bin:$PATH" REPO=o/r GITHUB_RUN_ID=4242 bash "$JOUR" run_limit 2>&1; }
+limt() { local want="$1" name="$2" out rc=0; shift 2; out="$(lim)" || rc=$?; [ "$rc" = "$want" ] || fail "run limit '$name': exit $rc, wanted $want: $out"; [ "$want" = 0 ] || [[ "$out" == *"run limit"* ]] || fail "run limit '$name': no one-line message"; }
+rm -f "$FIX/gh.fail"; runs; limt 0 "0 runs"
+runs real real; limt 0 "2 real runs"
+runs real real real; limt 1 "3 real runs"
+runs real real real real; limt 1 "4 real runs"
+runs real dry dry real dry; limt 0 "dry runs are not counted"
+runs real real skipped old self; limt 0 "skipped, old and this run are not counted"
+runs real real real self; limt 1 "3 others plus this run"
+grep -q 'branch=main' "$FIX/gh.log" && grep -q 'created=%3E%3D' "$FIX/gh.log" && grep -q 'workflows/uat-journeys.yml/runs' "$FIX/gh.log" || fail "run limit does not ask for this workflow on main in the last 24 hours"
+runs; touch "$FIX/gh.fail"; limt 1 "API error"; rm -f "$FIX/gh.fail"
+echo 'not json' > "$FIX/gh.json"; limt 1 "unreadable answer"
+printf '{"total_count":101,"workflow_runs":[]}' > "$FIX/gh.json"; limt 1 "truncated answer (more than one page)"
+runs real real real; PATH="$tmp/bin:$PATH" REPO=o/r GITHUB_RUN_ID=4242 RUNS_MAX_24H=99 bash "$JOUR" run_limit > /dev/null 2>&1 && fail "the limit can be raised from the environment"
+grep -q "run_limit # at most 3" "$WF" && grep -q "run-name: UAT Journeys (\${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'dry' || 'real' }})" "$WF" || fail "workflow lacks the run limit call or the mode in run-name"
+awk '/run_limit/ { v = NR } /echo "mode=\$MODE"/ { o = NR } END { exit !(v && o && v < o) }' "$WF" || fail "run limit is not checked before the outputs"
+grep -q 'per_page=100&name=uat-deploy-record' "$WF" && grep -q 'timeout-minutes: 30' "$WF" || fail "artifact list filter or Journeys step timeout missing"
+grep -q 'uat-dispatch.test.sh' "$ROOT/.github/workflows/casino-ci.yml" || fail "casino-ci does not run uat-dispatch.test.sh"
+echo "PASS: run limit"
