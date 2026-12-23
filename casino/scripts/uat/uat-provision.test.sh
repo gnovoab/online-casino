@@ -320,7 +320,7 @@ pass "real run beside an unrelated project: Neon create of casino-uat under the 
 reset; printf '500\n{}\n' > "$S/r/POST__services__1"; DRY=false expect_fail "backend create failure carries the S15 recovery text" "answered HTTP 500" run
 grep -qF "a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision" "$tmp/o" || fail "S15 text missing after a failed backend create"
 reset; fx POST /services/srv-bk1/deploys 500 '{}'; DRY=false expect_fail "backend deploy POST failure" "answered HTTP 500" run
-grep -qF "backend secrets written, deploy by digest not confirmed: a re-run does not redeploy; redeploy through uat-deploy once the hooks are on uat" "$tmp/o" || fail "deploy stage text missing after a failed deploy POST"
+grep -qF "backend secrets written, deploy by digest not confirmed: a re-run does not redeploy the backend (it creates only a missing frontend); redeploy through uat-deploy once the hooks are on uat" "$tmp/o" || fail "deploy stage text missing after a failed deploy POST"
 reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_failed"}'; DRY=false expect_fail "failed backend deploy" "ended as build_failed" run
 grep -qF "deploy by digest not confirmed" "$tmp/o" || fail "deploy stage text missing after a failed wait"
 reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_in_progress"}'; DRY=false expect_fail "backend never live" "not live after the wait" run; grep -qF "deploy by digest not confirmed" "$tmp/o" || fail "deploy stage text missing after a timeout"
@@ -354,6 +354,25 @@ grep -qF "first deploy dep-b0 still build_in_progress after the wait: continuing
 reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; fx GET "$BL" 200 '[{"deploy":{"id":"dep-b0"}}]'; DRY=false run || { cat "$tmp/o" >&2; fail "first deploy from the list failed"; }
 grep -qxF "GET /services/srv-bk1/deploys/dep-b0" "$S/reqs" || fail "without deployId in the create reply the newest listed deploy is the first deploy"
 pass "first deploy: waited to an end state (failed, never ending, or found by list) before the deploy by digest, never a stop"
+# S1: a create reply without deployId and a list that is still empty right after the create: three listings, then continue (never a stop)
+reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; printf '200\n[]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__1"; printf '200\n[]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__2"
+printf '200\n[{"deploy":{"id":"dep-b0"}}]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__3"
+DRY=false run || { cat "$tmp/o" >&2; fail "late first listing failed"; }; grep -qxF "GET /services/srv-bk1/deploys/dep-b0" "$S/reqs" || fail "a first listing that appears on the third try must be the first deploy"
+reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; DRY=false run || { cat "$tmp/o" >&2; fail "empty listings must not stop the run"; }
+grep -qF "no create-time deploy found after three listings: nothing to wait for" "$tmp/o" && [ "$(grep -c "^GET /services/srv-bk1/deploys?limit=1" "$S/reqs")" = 3 ] || fail "three listings, then continue"
+# S3: a list reply of the wrong shape while looking for the first deploy is a stop with the deploy-stage text (as the docs say), never a silent continue
+reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; fx GET "/services/srv-bk1/deploys?limit=1" 200 '{"oops":1}'; DRY=false expect_fail "an unreadable list while settling the first deploy is a stop" "deploy list has an unexpected shape" run
+grep -qF "deploy by digest not confirmed" "$tmp/o" && ! grep -q '^POST /services/srv-bk1/deploys$' "$S/reqs" || fail "first-deploy list failure: stage text and no deploy by digest"
+# S4: a status reply that is not JSON has its own message
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 'not json'; DRY=false expect_fail "an unreadable status reply is named" "the status reply could not be read" run
+# real run summary: what was found at the start is labelled, and what was done follows (no stale 'would create' alone)
+reset; DRY=false run || fail "summary run failed"
+grep -qF "Done in this run (the lines above describe what was found at the start):" "$tmp/o" && grep -qF -- "- Render casino-uat-frontend: created, deploy dep-f1 by digest confirmed live" "$tmp/o" && grep -qF -- "- Render casino-uat-backend: created, secrets written, deploy dep-b1 by digest confirmed live" "$tmp/o" || fail "real run summary must state what was done"
+grep -qF -- "- Render casino-uat-frontend: created" "$tmp/ghs" || fail "step summary must carry the done lines"
+reset; present; DRY=false run || fail "present summary run failed"; grep -qF -- "- Render casino-uat-frontend: present, left untouched" "$tmp/o" && ! grep -q "created" <(sed -n '/^Done in this run/,$p' "$tmp/o") || fail "nothing created: the done lines must say so"
+# leading zero in DEADLINE_SECONDS is decimal, not an octal error
+reset; DEADLINE_SECONDS=0900 run || { cat "$tmp/o" >&2; fail "leading-zero deadline failed"; }
+pass "S1 three listings, S3 list failure is a stop, S4 unreadable status named, done lines in the real run summary, leading-zero deadline"
 # frontend re-run path: backend and Neon present, frontend absent (the state after run 51212740151)
 reset; present; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[]'; printf '201\n%s\n' "$FCR" > "$S/r/POST__services__1"; fx POST /services/srv-fk1/deploys 202 ''
 printf '200\n[{"deploy":{"id":"dep-f0"}}]\n' > "$S/r/GET__services_srv_fk1_deploys_limit_1__1"; printf '200\n[{"deploy":{"id":"dep-f5"}}]\n' > "$S/r/GET__services_srv_fk1_deploys_limit_1__2"; fx GET /services/srv-fk1/deploys/dep-f5 200 '{"status":"live"}'
@@ -386,7 +405,7 @@ reset; PATH="$tmp/bin:$PATH" DRY_RUN=false RENDER_API_KEY=$RK NEON_API_KEY=$NK b
 grep -qF "create refused: empty body" "$tmp/o" && [ ! -s "$S/reqs" ] || fail "an empty neon create body must be refused before curl"
 pass "neon POST /projects with no body is refused before curl"
 # overall deadline: a slow API stops the run with the stage text instead of a runner kill
-reset; echo 4 > "$S/r/PUT__services_srv_bk1_env_vars_DB_PASSWORD__sleep"; DEADLINE_SECONDS=3 DRY=false expect_fail "overall deadline stops the run" "overall deadline reached" run
+reset; echo 9 > "$S/r/PUT__services_srv_bk1_env_vars_DB_PASSWORD__sleep"; DEADLINE_SECONDS=8 DRY=false expect_fail "overall deadline stops the run" "overall deadline reached" run
 grep -qF "a re-run will not write them; recovery needs force_rotate=true" "$tmp/o" && ! grep -q 'deploys' "$S/reqs" || fail "deadline: stage text printed and no later call sent"
 reset; DEADLINE_SECONDS=abc expect_fail "deadline must be a number" "DEADLINE_SECONDS must be a number" run
 pass "overall deadline (SECONDS): stops before the next call with the STAGE text; input validated"
