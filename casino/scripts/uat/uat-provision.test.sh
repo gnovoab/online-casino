@@ -42,6 +42,7 @@ path="${url#https://api.render.com/v1}"; path="${path#https://console.neon.tech/
 k="$(printf '%s' "$m $path" | tr -c 'A-Za-z0-9' _)"; echo "$m $path" >> "$S/reqs"
 n=$(( $(cat "$S/cnt/$k" 2> /dev/null || echo 0) + 1 )); echo "$n" > "$S/cnt/$k"
 [ -n "$b" ] && cp "$b" "$S/bodies/$(wc -l < "$S/reqs" | tr -d ' ')-$k"
+[ ! -e "$S/r/${k}__sleep" ] || sleep "$(cat "$S/r/${k}__sleep")"
 f="$S/r/${k}__$n"; [ -e "$f" ] || f="$S/r/$k"; [ -e "$f" ] || { echo '{"msg":"BODYSENTINEL no fixture"}' > "$o"; printf 404; exit 0; }
 [ "$(head -1 "$f")" != fail ] || { echo "curl: (6) $(cat "$S/stdin")" >&2; printf 000; exit 6; } # like curl -w: the status is printed even on failure
 tail -n +2 "$f" > "$o"; head -1 "$f" | tr -d '\n'
@@ -50,6 +51,7 @@ chmod +x "$tmp/bin/curl"
 fx() { local k; k="$(printf '%s' "$1 $2" | tr -c 'A-Za-z0-9' _)"; mkdir -p "$S/r"; printf '%s\n%s\n' "$3" "$4" > "$S/r/$k"; }
 BSVC='{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-backend.onrender.com"}}}'
 FSVC='{"service":{"id":"srv-fk1","name":"casino-uat-frontend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-frontend.onrender.com"}}}'
+BCR="${BSVC%\}},\"deployId\":\"dep-b0\"}"; FCR="${FSVC%\}},\"deployId\":\"dep-f0\"}" # Render's create reply names its own first deploy
 reset() {
   rm -rf "$S" "$tmp/rt" "$tmp/gh"*; mkdir -p "$S/r" "$tmp/rt"; : > "$S/reqs"; : > "$S/stdin"; : > "$S/argv"
   fx GET "/owners?limit=20" 200 '[{"owner":{"id":"tea-abc123","name":"t","type":"team"}}]'
@@ -59,7 +61,9 @@ reset() {
   fx POST /projects 201 "{\"project\":{\"id\":\"$PID\",\"name\":\"casino-uat\"},\"roles\":[{\"name\":\"neondb_owner\",\"password\":\"$DBPASS\"}]}"
   fx GET "/projects/$PID/endpoints" 200 "{\"endpoints\":[{\"id\":\"ep-1\",\"host\":\"$HOST\"}]}"
   fx GET "/projects/$PID/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false" 200 "{\"uri\":\"postgresql://neondb_owner:$DBPASS@$HOST/neondb?sslmode=require\"}"
-  fx POST /services 201 "$BSVC"; mkdir -p "$S/r"; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; printf '201\n%s\n' "$FSVC" > "$S/r/POST__services__2"
+  fx POST /services 201 "$BSVC"; mkdir -p "$S/r"; printf '201\n%s\n' "$BCR" > "$S/r/POST__services__1"; printf '201\n%s\n' "$FCR" > "$S/r/POST__services__2"
+  fx GET /services/srv-bk1/deploys/dep-b0 200 '{"status":"build_failed"}'; fx GET /services/srv-fk1/deploys/dep-f0 200 '{"status":"live"}'
+  fx GET "/services/srv-bk1/deploys?limit=1" 200 '[]'; fx GET "/services/srv-fk1/deploys?limit=1" 200 '[]'
   fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"live"}'; fx GET /services/srv-fk1/deploys/dep-f1 200 '{"status":"live"}'
   for k in DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER DB_URL DB_USER; do fx PUT "/services/srv-bk1/env-vars/$k" 200 '{}'; done
   fx POST /services/srv-bk1/deploys 201 '{"id":"dep-b1","status":"created"}'; fx POST /services/srv-fk1/deploys 201 '{"id":"dep-f1","status":"created"}'
@@ -102,6 +106,21 @@ pass "dry run: GET only (organisations, projects, owners, two service lookups), 
 reset; present; run || { cat "$tmp/o" >&2; fail "dry run (present) failed"; }; only_get || fail "dry run wrote"; noleak "dry run present"
 grep -qF -- "- Neon project casino-uat: present, kept" "$tmp/o" && grep -qF -- "casino-uat-backend: present, left untouched" "$tmp/o" || fail "present plan"
 pass "dry run on an existing setup: exact-name match only (casino-uat-old ignored), everything left untouched"
+# dry run status read of EXISTING services: the newest deploy only, GET only, nothing written, odd replies never echoed
+BL="/services/srv-bk1/deploys?limit=1"; FL="/services/srv-fk1/deploys?limit=1"
+reset; present; fx GET "$BL" 200 "[{\"deploy\":{\"id\":\"dep-b9\",\"status\":\"live\",\"trigger\":\"api\",\"image\":{\"ref\":\"ghcr.io/gnovoab/casino-backend@$BD\",\"sha\":\"$BD\"}},\"cursor\":\"c\"}]"
+fx GET "$FL" 200 "[{\"deploy\":{\"id\":\"dep-f9\",\"status\":\"build_failed\",\"trigger\":\"api\",\"image\":{\"ref\":\"ghcr.io/gnovoab/casino-frontend@sha256:$(printf 'a%.0s' $(seq 64))\"}}}]"
+run || { cat "$tmp/o" >&2; fail "dry run with deploy state failed"; }; only_get || fail "deploy state read must be GET only"; noleak "dry deploy state"
+grep -qF -- "- Render casino-uat-backend: newest deploy dep-b9 is live (trigger api); image carries the dispatched digest" "$tmp/o" && grep -qF -- "- Render casino-uat-frontend: newest deploy dep-f9 is build_failed (trigger api); image does NOT carry the dispatched digest" "$tmp/o" || { cat "$tmp/o"; fail "deploy state lines"; }
+grep -qxF "GET $BL" "$S/reqs" && grep -qxF "GET $FL" "$S/reqs" && ! grep -qE '^GET /services/srv-[a-z0-9]+/deploys/dep-' "$S/reqs" || fail "only the two list calls, no deploy-by-id read"
+reset; present; run || fail "empty list dry run failed"; grep -qF -- "- Render casino-uat-backend: no deploy listed (or the reply is unreadable): state unknown" "$tmp/o" || fail "empty list is unknown, not live"
+reset; present; fx GET "$BL" 200 'not json'; run || fail "unreadable list must not stop a dry run"; grep -qF -- "no deploy listed (or the reply is unreadable)" "$tmp/o" && ! grep -q BODYSENTINEL "$tmp/o" || fail "unreadable list"
+reset; present; fx GET "$BL" 404 '{"message":"BODYSENTINEL"}'; run || fail "404 must not stop a dry run"; grep -qF -- "- Render casino-uat-backend: newest deploy not readable (HTTP 404)" "$tmp/o" && ! grep -q BODYSENTINEL "$tmp/o" || fail "404 text"
+reset; present; fx GET "$BL" 200 '[{"deploy":{"id":"dep-b9","status":"::stop-commands::x"}}]'; run || fail "odd status must not stop a dry run"; ! grep -qF -- 'stop-commands' "$tmp/o" && grep -qF -- "unexpected shape; read the Render dashboard" "$tmp/o" || fail "odd status echoed"
+reset; present; fx GET "$BL" 200 '[{"deploy":{"id":"dep-b9","status":"live"}}]'; run || fail "no image field failed"; grep -qF -- "dep-b9 is live (trigger not returned); image reference not returned (Proxy)" "$tmp/o" || fail "image not returned text"
+reset; run || fail "absent dry run failed"; ! grep -q "deploys" "$S/reqs" || fail "absent services: no deploy read"
+reset; present; DRY=false run || fail "real run on present setup failed"; ! grep -q "newest deploy" "$tmp/o" || fail "the status read is dry run only"
+pass "dry run deploy state: newest deploy of an existing service read by the two already allowlisted list calls; live, failed, unknown and digest match reported; unreadable replies never stop or leak; real runs unchanged"
 
 # ---- real run, all absent ----
 keyof() { printf '%s' "$1" | tr -c 'A-Za-z0-9' _; }
@@ -121,7 +140,7 @@ masks_ok() { # every line and the JSON-escaped form of each PEM and the pepper w
 EXPECT_DBURL="jdbc:postgresql://$HOST/neondb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
 reset; DRY=false run || { cat "$tmp/o" >&2; fail "real run failed"; }; noleak "real run"
 paste -sd' ' "$S/reqs" | tr -s ' ' > "$tmp/seq"
-want="GET $OQ GET $PQ GET /owners?limit=20 GET /services?name=casino-uat-backend&limit=20 GET /services?name=casino-uat-frontend&limit=20 POST /projects GET /projects/$PID/endpoints GET /projects/$PID/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false POST /services PUT /services/srv-bk1/env-vars/DB_PASSWORD PUT /services/srv-bk1/env-vars/JWT_PRIVATE_KEY_PEM PUT /services/srv-bk1/env-vars/JWT_PUBLIC_KEY_PEM PUT /services/srv-bk1/env-vars/IDENTITY_HASH_PEPPER POST /services/srv-bk1/deploys POST /services POST /services/srv-fk1/deploys GET /services/srv-bk1/deploys/dep-b1 GET /services/srv-fk1/deploys/dep-f1"
+want="GET $OQ GET $PQ GET /owners?limit=20 GET /services?name=casino-uat-backend&limit=20 GET /services?name=casino-uat-frontend&limit=20 POST /projects GET /projects/$PID/endpoints GET /projects/$PID/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false POST /services PUT /services/srv-bk1/env-vars/DB_PASSWORD PUT /services/srv-bk1/env-vars/JWT_PRIVATE_KEY_PEM PUT /services/srv-bk1/env-vars/JWT_PUBLIC_KEY_PEM PUT /services/srv-bk1/env-vars/IDENTITY_HASH_PEPPER GET /services/srv-bk1/deploys/dep-b0 POST /services/srv-bk1/deploys POST /services GET /services/srv-fk1/deploys/dep-f0 POST /services/srv-fk1/deploys GET /services/srv-bk1/deploys/dep-b1 GET /services/srv-fk1/deploys/dep-f1"
 [ "$(cat "$tmp/seq")" = "$want" ] || { cat "$tmp/seq"; fail "call sequence differs"; }
 ! grep -E '^(DELETE|PATCH)' "$S/reqs" | grep -q . || fail "no DELETE or PATCH"
 b1="$S/bodies/$(grep -n '^POST /services$' "$S/reqs" | sed -n 1p | cut -d: -f1)-POST__services"; b2="$S/bodies/$(grep -n '^POST /services$' "$S/reqs" | sed -n 2p | cut -d: -f1)-POST__services"
@@ -158,7 +177,7 @@ reset; fx PUT /services/srv-bk1/env-vars/JWT_PRIVATE_KEY_PEM 500 '{"msg":"BODYSE
 grep -qF "a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision" "$tmp/o" || fail "S15: recovery message missing"
 ! grep -q 'deploys' "$S/reqs" || fail "S15: no deploy after a failed secret write"
 [ "$(grep -c '^PUT' "$S/reqs")" = 2 ] || fail "S15: stops at the first failed PUT"
-reset; present; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[]'; printf '201\n%s\n' "$FSVC" > "$S/r/POST__services__1"
+reset; present; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[]'; printf '201\n%s\n' "$FCR" > "$S/r/POST__services__1"
 DRY=false run || { cat "$tmp/o" >&2; fail "S15 re-run failed"; }; noleak "S15 re-run"
 ! grep -q '^PUT' "$S/reqs" && ! grep -q 'srv-bk1/deploys$' "$S/reqs" || fail "S15: a re-run must not write secrets or redeploy the backend"
 ! grep -q 'connection_uri' "$S/reqs" || fail "S15: a re-run must not fetch credentials"
@@ -301,7 +320,7 @@ pass "real run beside an unrelated project: Neon create of casino-uat under the 
 reset; printf '500\n{}\n' > "$S/r/POST__services__1"; DRY=false expect_fail "backend create failure carries the S15 recovery text" "answered HTTP 500" run
 grep -qF "a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision" "$tmp/o" || fail "S15 text missing after a failed backend create"
 reset; fx POST /services/srv-bk1/deploys 500 '{}'; DRY=false expect_fail "backend deploy POST failure" "answered HTTP 500" run
-grep -qF "backend secrets written, deploy by digest not confirmed: a re-run does not redeploy; redeploy through uat-deploy once the hooks are on uat" "$tmp/o" || fail "deploy stage text missing after a failed deploy POST"
+grep -qF "backend secrets written, deploy by digest not confirmed: a re-run does not redeploy the backend (it creates only a missing frontend); redeploy through uat-deploy once the hooks are on uat" "$tmp/o" || fail "deploy stage text missing after a failed deploy POST"
 reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_failed"}'; DRY=false expect_fail "failed backend deploy" "ended as build_failed" run
 grep -qF "deploy by digest not confirmed" "$tmp/o" || fail "deploy stage text missing after a failed wait"
 reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_in_progress"}'; DRY=false expect_fail "backend never live" "not live after the wait" run; grep -qF "deploy by digest not confirmed" "$tmp/o" || fail "deploy stage text missing after a timeout"
@@ -310,15 +329,96 @@ reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"::stop-commands::
 ! shown || fail "a status was echoed with a command form"
 pass "recovery texts: S15 on any failure after a backend create, deploy-not-confirmed from the secrets to the backend wait; deploy status validated"
 
+# ---- deploy id robustness (real run 51212740151: deploy POST 202 with no id) ----
+BL="/services/srv-bk1/deploys?limit=1"; FL="/services/srv-fk1/deploys?limit=1"
+reset; fx POST /services/srv-bk1/deploys 202 ''; fx GET "$BL" 200 '[{"deploy":{"id":"dep-b0"},"cursor":"c"}]'; printf '200\n[{"deploy":{"id":"dep-b0"}}]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__1"
+printf '200\n[{"deploy":{"id":"dep-b9","status":"created"},"cursor":"c"}]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__2"; fx GET /services/srv-bk1/deploys/dep-b9 200 '{"status":"live"}'
+DRY=false run || { cat "$tmp/o" >&2; fail "202 with no id then list finds it: failed"; }; noleak "202 no id"
+grep -qxF "GET $BL" "$S/reqs" && grep -qxF "GET /services/srv-bk1/deploys/dep-b9" "$S/reqs" && ! grep -qxF "GET /services/srv-bk1/deploys/dep-b1" "$S/reqs" || fail "the listed deploy id must be the one polled"
+[ "$(grep -c "^GET $BL" "$S/reqs")" = 2 ] || fail "the first listing (the create-time deploy itself) must be skipped, then the next one used"
+pass "deploy POST 202 without an id: the newest listed deploy newer than the create-time one is found and polled; no die"
+reset; fx POST /services/srv-bk1/deploys 202 '{"note":"no id"}'; fx GET "$BL" 200 '[{"id":"dep-b7"}]'; fx GET /services/srv-bk1/deploys/dep-b7 200 '{"status":"live"}'
+fx GET "/services/srv-bk1/deploys?limit=1" 200 '[{"id":"dep-b7"}]'; printf '200\n[]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__1"
+DRY=false run || { cat "$tmp/o" >&2; fail "list with a flat id shape failed"; }; grep -qxF "GET /services/srv-bk1/deploys/dep-b7" "$S/reqs" || fail "flat id shape not used"
+pass "deploy list: the flat id shape works too; an empty first listing is retried"
+reset; fx POST /services/srv-bk1/deploys 202 ''; fx GET "$BL" 200 '[]'; DRY=false expect_fail "202 with no id and an empty list stops" "no usable deploy id and no newer deploy is listed" run
+grep -qF "deploy by digest not confirmed" "$tmp/o" && [ "$(grep -c "^GET $BL" "$S/reqs")" = 6 ] && ! grep -q 'srv-fk1' "$S/reqs" || fail "empty list: deploy STAGE text, six bounded retries, no frontend"
+reset; fx POST /services/srv-bk1/deploys 202 ''; fx GET "$BL" 200 '{"oops":1}'; DRY=false expect_fail "an unreadable deploy list is a stop" "deploy list has an unexpected shape" run
+reset; fx POST /services/srv-bk1/deploys 202 ''; fx GET "$BL" 200 '[{"id":"::stop-commands::x"}]'; DRY=false expect_fail "a deploy id of odd shape is a stop" "unexpected deploy id shape" run; ! shown || fail "odd id echoed"
+pass "no usable deploy id after bounded retries stops with the deploy-stage text; unreadable list and odd ids stop"
+# first deploy: Render's own create-time deploy ends failed, the run continues; a first deploy that never ends does not stop it either
+reset; DRY=false run || { cat "$tmp/o" >&2; fail "first deploy failed: run should continue"; }; grep -qF "first deploy dep-b0 ended as build_failed: continuing" "$tmp/o" || fail "first deploy end state not reported"
+grep -n '' "$S/reqs" | grep -E 'deploys/dep-b0|POST /services/srv-bk1/deploys' | cut -d: -f1 | paste -sd' ' - | awk '{ exit !($1 < $2) }' || fail "the first deploy must be settled before the deploy by digest"
+reset; fx GET /services/srv-bk1/deploys/dep-b0 200 '{"status":"build_in_progress"}'; DRY=false run || { cat "$tmp/o" >&2; fail "first deploy never ends: run should continue"; }
+grep -qF "first deploy dep-b0 still build_in_progress after the wait: continuing" "$tmp/o" && grep -q '^POST /services/srv-bk1/deploys$' "$S/reqs" || fail "a never-ending first deploy must not stop the run"
+reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; fx GET "$BL" 200 '[{"deploy":{"id":"dep-b0"}}]'; DRY=false run || { cat "$tmp/o" >&2; fail "first deploy from the list failed"; }
+grep -qxF "GET /services/srv-bk1/deploys/dep-b0" "$S/reqs" || fail "without deployId in the create reply the newest listed deploy is the first deploy"
+pass "first deploy: waited to an end state (failed, never ending, or found by list) before the deploy by digest, never a stop"
+# S1: a create reply without deployId and a list that is still empty right after the create: three listings, then continue (never a stop)
+reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; printf '200\n[]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__1"; printf '200\n[]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__2"
+printf '200\n[{"deploy":{"id":"dep-b0"}}]\n' > "$S/r/GET__services_srv_bk1_deploys_limit_1__3"
+DRY=false run || { cat "$tmp/o" >&2; fail "late first listing failed"; }; grep -qxF "GET /services/srv-bk1/deploys/dep-b0" "$S/reqs" || fail "a first listing that appears on the third try must be the first deploy"
+reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; DRY=false run || { cat "$tmp/o" >&2; fail "empty listings must not stop the run"; }
+grep -qF "no create-time deploy found after three listings: nothing to wait for" "$tmp/o" && [ "$(grep -c "^GET /services/srv-bk1/deploys?limit=1" "$S/reqs")" = 3 ] || fail "three listings, then continue"
+# S3: a list reply of the wrong shape while looking for the first deploy is a stop with the deploy-stage text (as the docs say), never a silent continue
+reset; printf '201\n%s\n' "$BSVC" > "$S/r/POST__services__1"; fx GET "/services/srv-bk1/deploys?limit=1" 200 '{"oops":1}'; DRY=false expect_fail "an unreadable list while settling the first deploy is a stop" "deploy list has an unexpected shape" run
+grep -qF "deploy by digest not confirmed" "$tmp/o" && ! grep -q '^POST /services/srv-bk1/deploys$' "$S/reqs" || fail "first-deploy list failure: stage text and no deploy by digest"
+# S4: a status reply that is not JSON has its own message
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 'not json'; DRY=false expect_fail "an unreadable status reply is named" "the status reply could not be read" run
+# real run summary: what was found at the start is labelled, and what was done follows (no stale 'would create' alone)
+reset; DRY=false run || fail "summary run failed"
+grep -qF "Done in this run (the lines above describe what was found at the start):" "$tmp/o" && grep -qF -- "- Render casino-uat-frontend: created, deploy dep-f1 by digest confirmed live" "$tmp/o" && grep -qF -- "- Render casino-uat-backend: created, secrets written, deploy dep-b1 by digest confirmed live" "$tmp/o" || fail "real run summary must state what was done"
+grep -qF -- "- Render casino-uat-frontend: created" "$tmp/ghs" || fail "step summary must carry the done lines"
+reset; present; DRY=false run || fail "present summary run failed"; grep -qF -- "- Render casino-uat-frontend: present, left untouched" "$tmp/o" && ! grep -q "created" <(sed -n '/^Done in this run/,$p' "$tmp/o") || fail "nothing created: the done lines must say so"
+# leading zero in DEADLINE_SECONDS is decimal, not an octal error
+reset; DEADLINE_SECONDS=0900 run || { cat "$tmp/o" >&2; fail "leading-zero deadline failed"; }
+pass "S1 three listings, S3 list failure is a stop, S4 unreadable status named, done lines in the real run summary, leading-zero deadline"
+# frontend re-run path: backend and Neon present, frontend absent (the state after run 51212740151)
+reset; present; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[]'; printf '201\n%s\n' "$FCR" > "$S/r/POST__services__1"; fx POST /services/srv-fk1/deploys 202 ''
+printf '200\n[{"deploy":{"id":"dep-f0"}}]\n' > "$S/r/GET__services_srv_fk1_deploys_limit_1__1"; printf '200\n[{"deploy":{"id":"dep-f5"}}]\n' > "$S/r/GET__services_srv_fk1_deploys_limit_1__2"; fx GET /services/srv-fk1/deploys/dep-f5 200 '{"status":"live"}'
+DRY=false run || { cat "$tmp/o" >&2; fail "frontend re-run failed"; }; noleak "frontend re-run"
+paste -sd' ' "$S/reqs" | tr -s ' ' > "$tmp/seq"
+[ "$(cat "$tmp/seq")" = "GET $OQ GET $PQ GET /owners?limit=20 GET /services?name=casino-uat-backend&limit=20 GET /services?name=casino-uat-frontend&limit=20 POST /services GET /services/srv-fk1/deploys/dep-f0 POST /services/srv-fk1/deploys GET $FL GET $FL GET /services/srv-fk1/deploys/dep-f5" ] || { cat "$tmp/seq"; fail "frontend re-run sequence"; }
+! grep -q 'srv-bk1' "$S/reqs" && ! grep -q '^PUT\|^POST /projects\|connection_uri\|endpoints' "$S/reqs" || fail "frontend re-run: no PUT, no neon write or read, backend untouched and not waited"
+[ "$(grep -c '^POST /services$' "$S/reqs")" = 1 ] || fail "frontend re-run creates exactly one service"
+pass "frontend re-run (backend present): creates only the frontend, no PUT, no Neon create or credential call, no backend deploy or wait; a 202 with no id is resolved by the list"
+reset; present; fx GET "/services?name=casino-uat-frontend&limit=20" 200 '[]'; printf '201\n%s\n' "$FCR" > "$S/r/POST__services__1"; fx POST /services/srv-fk1/deploys 202 ''; DRY=false expect_fail "frontend deploy without any listed id stops" "frontend: the deploy returned no usable deploy id" run
+grep -qF "frontend step not confirmed: a re-run creates only a missing frontend" "$tmp/o" && ! grep -qF "recovery needs force_rotate" "$tmp/o" || fail "frontend stop must carry its own recovery text, not the S15 text"
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_failed"}'; DRY=false expect_fail "backend wait failure after the frontend step keeps the backend text" "ended as build_failed" run
+grep -qF "backend secrets written, deploy by digest not confirmed" "$tmp/o" || fail "backend wait text"
+pass "frontend stop texts: own recovery text (no S15 text); a backend wait failure keeps the backend text"
+# safe error message on the three POSTs only
+reset; fx POST /projects 400 '{"message":"MSGOK org_id is invalid","x":"BODYSENTINEL"}'; DRY=false expect_fail "neon create POST error shows the safe message" "neon error message: MSGOK org_id is invalid" run
+reset; printf '422\n{"message":"MSGOK name is taken"}\n' > "$S/r/POST__services__1"; DRY=false expect_fail "render create POST error shows the safe message" "render error message: MSGOK name is taken" run
+reset; fx POST /services/srv-bk1/deploys 400 '{"message":"MSGOK bad image"}'; DRY=false expect_fail "render deploy POST error shows the safe message" "render error message: MSGOK bad image" run
+reset; fx POST /projects 400 "{\"message\":\"echo $NK here\"}"; DRY=false expect_fail "a POST message with a key is withheld" "answered HTTP 400" run; ! grep -q 'error message' "$tmp/o" || fail "key in a POST message printed"
+pass "safe error message: neon POST /projects, render POST /services and deploys only (never PUT), same filter"
+# URL mismatch: its own STAGE text, not the S15 text
+reset; printf '201\n%s\n' '{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-backend-x1y2.onrender.com"}}}' > "$S/r/POST__services__1"
+DRY=false expect_fail "url mismatch after the backend create" "differs from the predicted" run
+grep -qF "the run stopped at the url check, nothing was deleted" "$tmp/o" && ! grep -qF "recovery needs force_rotate" "$tmp/o" || fail "url mismatch must print its own STAGE text, not S15"
+reset; present; fx GET "/services?name=casino-uat-backend&limit=20" 200 '[{"service":{"id":"srv-bk1","name":"casino-uat-backend","type":"web_service","ownerId":"tea-abc123","serviceDetails":{"plan":"free","url":"https://casino-uat-backend-x1y2.onrender.com"}}}]'
+expect_fail "url mismatch before any write" "differs from the predicted" run; grep -qF "the run stopped at the url check" "$tmp/o" || fail "url STAGE text on the pre-flight check"
+pass "url mismatch: its own recovery text first; the S15 text is not printed"
+# neon create must carry a body
+reset; PATH="$tmp/bin:$PATH" DRY_RUN=false RENDER_API_KEY=$RK NEON_API_KEY=$NK bash -c '. "$1"; ORG_ID=org-aaa-111; api neon POST /projects /dev/null' _ "$LIB" > "$tmp/o" 2>&1 && fail "an empty create body passed"
+grep -qF "create refused: empty body" "$tmp/o" && [ ! -s "$S/reqs" ] || fail "an empty neon create body must be refused before curl"
+pass "neon POST /projects with no body is refused before curl"
+# overall deadline: a slow API stops the run with the stage text instead of a runner kill
+reset; echo 9 > "$S/r/PUT__services_srv_bk1_env_vars_DB_PASSWORD__sleep"; DEADLINE_SECONDS=8 DRY=false expect_fail "overall deadline stops the run" "overall deadline reached" run
+grep -qF "a re-run will not write them; recovery needs force_rotate=true" "$tmp/o" && ! grep -q 'deploys' "$S/reqs" || fail "deadline: stage text printed and no later call sent"
+reset; DEADLINE_SECONDS=abc expect_fail "deadline must be a number" "DEADLINE_SECONDS must be a number" run
+pass "overall deadline (SECONDS): stops before the next call with the STAGE text; input validated"
+
 # ---- the allowlist itself (ids pinned to this run: backend srv-a1, frontend srv-f2, Neon project abc-123-45) ----
 al() { PATH="$tmp/bin:$PATH" bash -c '. "$1"; shift; B_ID=srv-a1; F_ID=srv-f2; NEON_ID=abc-123-45; ORG_CAND=" org-aaa-111 "; allowed "$@"' _ "$LIB" "$@"; }
 for c in "render GET /services?name=casino-uat-backend&limit=20" "render GET /services?name=casino-uat-frontend&limit=20" "render GET /owners?limit=20" "render POST /services" "render POST /services/srv-a1/deploys" "render POST /services/srv-f2/deploys" \
-  "render GET /services/srv-a1/deploys/dep-b2" "render GET /services/srv-f2/deploys/dep-b2" "render PUT /services/srv-a1/env-vars/DB_URL" "neon GET /users/me/organizations" "neon GET /projects?org_id=org-aaa-111&search=casino-uat&limit=100" "neon POST /projects" "neon GET /projects/abc-123-45/endpoints" \
+  "render GET /services/srv-a1/deploys/dep-b2" "render GET /services/srv-f2/deploys/dep-b2" "render GET /services/srv-a1/deploys?limit=1" "render GET /services/srv-f2/deploys?limit=1" "render PUT /services/srv-a1/env-vars/DB_URL" "neon GET /users/me/organizations" "neon GET /projects?org_id=org-aaa-111&search=casino-uat&limit=100" "neon POST /projects" "neon GET /projects/abc-123-45/endpoints" \
   "neon GET /projects/abc-123-45/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false"; do al $c || fail "allowlist wrongly refuses: $c"; done
 for c in "render DELETE /services/srv-a1" "render PUT /services/srv-a1/env-vars" "render PUT /services/srv-a1/env-vars/PATH" "render PUT /services/srv-a1/env-vars/AWS_SECRET_KEY" "render PUT /services/srv-a1/env-vars/render_x" "render PUT /services/srv-f2/env-vars/DB_URL" \
   "render PUT /services/srv-zz9/env-vars/DB_URL" "render POST /services/srv-zz9/deploys" "render GET /services/srv-zz9/deploys/dep-b2" "render GET /services?name=other-service&limit=20" "render GET /services?name=casino-uat-backend-old&limit=20" \
   "render GET /services/srv-a1/env-vars" "render GET /services/srv-a1/env-vars/DB_URL" "render POST /services/srv-a1/suspend" "render POST /services/srv-a1/scale" "render POST /services/srv-a1/jobs" "render PATCH /services/srv-a1" "render GET /owners/tea-a1/members" \
-  "render GET /billing" "render GET /services/srv-a1/deploys" "neon GET /projects?search=casino-uat&limit=100" "neon GET /projects?org_id=org-zzz-999&search=casino-uat&limit=100" "neon GET /projects?org_id=org-aaa-111" "neon GET /users/me" "neon GET /users/me/organizations?x=1" "neon GET /organizations/org-aaa-111/api_keys" "neon POST /users/me/organizations" "neon DELETE /projects/abc-123-45" "neon GET /projects" "neon GET /projects/abc-123-45" "neon GET /projects/other-9999/endpoints" "neon GET /projects/abc-123-45/api_keys" \
+  "render GET /billing" "render GET /services/srv-a1/deploys" "render GET /services/srv-zz9/deploys?limit=1" "render GET /services/srv-a1/deploys?limit=2" "render GET /services/srv-a1/deploys?limit=1&cursor=x" "render GET /services/srv-a1/deploys?limit=1/x" "neon GET /projects?search=casino-uat&limit=100" "neon GET /projects?org_id=org-zzz-999&search=casino-uat&limit=100" "neon GET /projects?org_id=org-aaa-111" "neon GET /users/me" "neon GET /users/me/organizations?x=1" "neon GET /organizations/org-aaa-111/api_keys" "neon POST /users/me/organizations" "neon DELETE /projects/abc-123-45" "neon GET /projects" "neon GET /projects/abc-123-45" "neon GET /projects/other-9999/endpoints" "neon GET /projects/abc-123-45/api_keys" \
   "neon GET /projects/abc-123-45/connection_uri?pooled=true" "neon GET /projects/other-9999/connection_uri?database_name=neondb&role_name=neondb_owner&pooled=false" "neon GET /api_keys" "neon POST /projects/abc-123-45/branches" "neon PATCH /projects/abc-123-45" \
   "neon POST /projects/abc-123-45/branches/br-1/roles/neondb_owner/reset_password" "render GET /../owners"; do
   ! al $c || fail "allowlist wrongly allows: $c"; done

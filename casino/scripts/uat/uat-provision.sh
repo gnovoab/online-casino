@@ -7,7 +7,8 @@
 # method+path (no DELETE, no replace-all env PUT, no env-var read-back, no jobs, no billing/members/keys) whose service and project ids are
 # pinned to the ones this run resolved; the Render create body carries NO secret value (S14): secrets go afterwards one key per PUT, then one
 # deploy by digest; generated secrets are masked line by line AND JSON-escaped at creation, go by file to Render, and never reach
-# GITHUB_OUTPUT, GITHUB_ENV, summary, artifacts or logs; dry run (default) sends GET only. A re-run never writes secrets of an existing
+# GITHUB_OUTPUT, GITHUB_ENV, summary, artifacts or logs; one read-only deploy list call (limit 1, resolved ids only) finds a deploy id a 202 did not name;
+# an overall deadline (about 40 minutes, SECONDS) stops slow APIs with the recovery text; dry run (default) sends GET only. A re-run never writes secrets of an existing
 # backend (S15); recovery is force_rotate=true plus a recorded owner decision.
 . "$(dirname "${BASH_SOURCE[0]}")/uat-deploy.sh"
 RENDER_BASE="https://api.render.com/v1"; NEON_BASE="https://console.neon.tech/api/v2"
@@ -17,7 +18,7 @@ UAT_ISSUER="casino-uat"; UAT_AUDIENCE="casino-uat-api"
 # The only env var keys this tool may set on Render (create body and single-key PUT).
 ENV_KEYS=" PORT SPRING_PROFILES_ACTIVE DB_URL DB_USER DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER CASINO_UAT_JWT_ISSUER CASINO_UAT_JWT_AUDIENCE CASINO_ALLOWED_ORIGIN BACKEND_HOST CASINO_ENVIRONMENT "
 CREATE_PUT_KEYS="DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER"; FORCE_PUT_KEYS="DB_URL DB_USER $CREATE_PUT_KEYS"
-PCOUNT=""; STAGE=""; B_ID=""; F_ID=""; NEON_ID=""; OWNER_ID=""; ORG_ID=""; ORG_CAND=""
+PCOUNT=""; STAGE=""; B_ID=""; F_ID=""; NEON_ID=""; OWNER_ID=""; ORG_ID=""; ORG_CAND=""; FIRST=""; NEWEST=""; ST=""; POLLS=""; DEADLINE_AT=""
 nap() { sleep "${NAP_SECONDS:-5}"; }
 # pinned <srv-id>: the id is one of the two services this run resolved (or just created).
 pinned() { [ -n "${1:-}" ] && { [ "$1" = "${B_ID:-}" ] || [ "$1" = "${F_ID:-}" ]; }; }
@@ -28,7 +29,7 @@ allowed() {
   case "$1 $2" in
     "render GET")
       re='^/(services\?name=(casino-uat-backend|casino-uat-frontend)&limit=20|owners\?limit=20)$'; [[ "$p" =~ $re ]] && return 0
-      re='^/services/(srv-[a-z0-9]+)/deploys/dep-[a-z0-9]+$'; [[ "$p" =~ $re ]] && pinned "${BASH_REMATCH[1]}"; return ;;
+      re='^/services/(srv-[a-z0-9]+)/deploys(/dep-[a-z0-9]+|\?limit=1)$'; [[ "$p" =~ $re ]] && pinned "${BASH_REMATCH[1]}"; return ;;
     "render POST")
       [ "$p" = /services ] && return 0
       re='^/services/(srv-[a-z0-9]+)/deploys$'; [[ "$p" =~ $re ]] && pinned "${BASH_REMATCH[1]}"; return ;;
@@ -47,8 +48,10 @@ allowed() {
 api() { # the -w output is the only status source: it is 000 on a transport failure
   local svc="$1" m="$2" p="$3" out="$4" body="${5:-}" base key code
   allowed "$svc" "$m" "$p" || die "call refused by the allowlist: $svc $m ${p%%\?*}"
+  [ -z "$DEADLINE_AT" ] || [ "$SECONDS" -lt "$DEADLINE_AT" ] || die "overall deadline reached (about 40 minutes): stopped before completion, no further call sent"
   [ "$DRY_RUN" = false ] || [ "$m" = GET ] || die "dry run sends GET only: refused $svc $m"
-  [ "$svc $m $p" != "neon POST /projects" ] || [ -z "$body" ] || jq -e --arg o "${ORG_ID:-}" '$o != "" and .project.org_id == $o' "$body" > /dev/null || die "create refused: org_id is not the pinned Neon organisation"
+  [ "$svc $m $p" != "neon POST /projects" ] || { [ -n "$body" ] || die "create refused: empty body"
+    jq -e --arg o "${ORG_ID:-}" '$o != "" and .project.org_id == $o' "$body" > /dev/null || die "create refused: org_id is not the pinned Neon organisation"; }
   [ "$svc $m $p" != "render POST /services" ] || jq -e --arg o "${OWNER_ID:-}" '.ownerId == $o and .image.ownerId == $o' "$body" > /dev/null || die "create refused: ownerId is not the pinned Render owner"
   case "$svc" in render) base="$RENDER_BASE"; key="$RENDER_API_KEY" ;; *) base="$NEON_BASE"; key="$NEON_API_KEY" ;; esac
   [ "$out" = /dev/null ] || rm -f "$out" # a transport failure must never leave a stale answer for the next jq read
@@ -64,12 +67,12 @@ api() { # the -w output is the only status source: it is 000 on a transport fail
 # call <svc> <method> <path> <outfile> [bodyfile]: api that must answer 2xx; logs "svc METHOD path-without-query -> status".
 call() {
   local code; code="$(api "$@")"; echo "  $1 $2 ${3%%\?*} -> $code"
-  [[ "$code" =~ ^2[0-9][0-9]$ ]] || { [ "$2" != GET ] || safe_detail "$1" "$4" "$3"; die "$1 $2 ${3%%\?*} answered HTTP $code (detail withheld)"; }
+  [[ "$code" =~ ^2[0-9][0-9]$ ]] || { [ "$2" = PUT ] || safe_detail "$1" "$4" "$3"; die "$1 $2 ${3%%\?*} answered HTTP $code (detail withheld)"; }
 }
-# safe_detail <svc> <outfile> <path>: after a FAILED read-only GET only, prints the provider's error "message" field (nothing else of the body) to stderr:
+# safe_detail <svc> <outfile> <path>: after a FAILED GET or one of the three POSTs the allowlist has (neon /projects, render /services, render deploys; error replies carry no secret), prints the provider's error "message" field (nothing else of the body) to stderr:
 # only [A-Za-z0-9 .,;_()/=+-] kept (no colon, hash or bracket, so no workflow command can form), capped at 200 characters, and withheld when it contains
 # either account key, the first 8 characters of either key, any generated secret line or any token of 16 or more [A-Za-z0-9_.-]. Never for
-# connection_uri (it carries the password), never for a non-GET (call checks), never the raw body.
+# connection_uri (it carries the password), never for a PUT (call checks), never the raw body.
 safe_detail() {
   local m c s f l; [[ "$3" != *connection_uri* ]] || return 0
   m="$(jq -r '.message? | strings' "$2" 2> /dev/null | head -c 4000)" || return 0; c="$(printf '%s' "$m" | LC_ALL=C tr -cd '[:alnum:] .,;_()/=+-')"; [ -n "$c" ] || return 0
@@ -201,28 +204,54 @@ render_create() {
   rm -f "$W/env.json"; f="$W/rc-$1.json"; call render POST /services "$f" "$W/create-$1.json"; rm -f "$W/create-$1.json"
   sid="$(jq -r '.service.id // empty' "$f")"; [[ "$sid" =~ ^srv-[a-z0-9]+$ ]] || die "$1: create returned no usable service id"
   printf -v "${pfx}_ID" '%s' "$sid"; printf -v "${pfx}_URL" '%s' "$(jq -r '.service.serviceDetails.url // empty' "$f")"
+  FIRST="$(jq -r '.deployId // .deploy.id // empty | strings' "$f" 2> /dev/null || true)"; [[ "$FIRST" =~ ^dep-[a-z0-9]+$ ]] || FIRST="" # Render's own create-time deploy, when the reply names it
 }
 # url_check <backend|frontend>: the predicted host (which the env vars were built from) must be the real one; otherwise stop for the owner.
 url_check() {
   local want got; [ "$1" = backend ] && { want="https://$BACKEND_NAME.onrender.com"; got="$B_URL"; } || { want="https://$FRONTEND_NAME.onrender.com"; got="$F_URL"; }
-  [ "$got" = "$want" ] || die "$1 service url differs from the predicted $want (name taken on Render?): the environment values built from it are wrong; owner decision needed, nothing was deleted"
+  [ "$got" = "$want" ] || { STAGE="$1 service url differs from the predicted one: the run stopped at the url check, nothing was deleted and no later step ran; owner decision needed: remove the stray service in the Render dashboard, then decide a new name in a PR"; die "$1 service url differs from the predicted $want (name taken on Render?): the environment values built from it are wrong; owner decision needed, nothing was deleted"; }
+}
+# poll_budget: sets POLLS from WAIT_POLLS (at most 3 digits). poll_status <srv id> <deploy id>: sets ST to the validated status of one deploy (GET of that deploy only).
+poll_budget() { POLLS="${WAIT_POLLS:-60}"; [[ "$POLLS" =~ ^[0-9]{1,3}$ ]] || die "WAIT_POLLS must be a number of at most 3 digits"; }
+poll_status() {
+  call render GET "/services/$1/deploys/$2" "$W/wd.json" > "$W/wd.log"
+  ST="$(jq -r '.status // "unknown" | strings' "$W/wd.json" 2> /dev/null)" || die "deploy $2: the status reply could not be read (detail withheld)"
+  [[ "$ST" =~ ^[a-z_]+$ ]] || die "deploy $2: the status has an unexpected shape (detail withheld)"
+}
+# newest_deploy <srv id>: the one read-only list call (limit 1, resolved service only). Sets NEWEST to the newest deploy id, "" when the list is empty.
+newest_deploy() {
+  call render GET "/services/$1/deploys?limit=1" "$W/dl.json"
+  jq -e 'type == "array"' "$W/dl.json" > /dev/null 2>&1 || die "Render deploy list has an unexpected shape (detail withheld)"
+  NEWEST="$(jq -r '[.[]? | (.deploy.id? // .id? // empty) | strings] | (.[0] // "")' "$W/dl.json")"
+  [ -z "$NEWEST" ] || [[ "$NEWEST" =~ ^dep-[a-z0-9]+$ ]] || die "Render deploy list: unexpected deploy id shape (detail withheld)"
+}
+# settle_first <srv id>: Render may start its own deploy at create (FIRST from the create reply, else the newest listed). Wait for it to reach an end state, bounded by the
+# poll budget, and CONTINUE whatever the end state (a first deploy of a backend without secrets is expected to fail); the deploy by digest that follows is the one confirmed.
+settle_first() {
+  local i last=""; poll_budget
+  # a listing right after the create may still be empty: three listings, a nap between (a list reply of the wrong shape stops the run, as in deploy_digest)
+  for i in 1 2 3; do [ -n "$FIRST" ] && break; newest_deploy "$1"; FIRST="$NEWEST"; [ -n "$FIRST" ] || [ "$i" = 3 ] || nap; done
+  [ -n "$FIRST" ] || { echo "  no create-time deploy found after three listings: nothing to wait for"; return 0; }
+  for i in $(seq 1 "$POLLS"); do
+    poll_status "$1" "$FIRST"; [ "$ST" = "$last" ] || { echo "  first deploy $FIRST: $ST"; last="$ST"; }
+    case "$ST" in live | build_failed | update_failed | pre_deploy_failed | canceled | deactivated) echo "  first deploy $FIRST ended as $ST: continuing"; return 0 ;; esac
+    nap
+  done
+  echo "  first deploy $FIRST still $last after the wait: continuing"
 }
 # wait_deploy <service id> <deploy id> <digest>: poll the deploy status; prints status changes only. When live, the deploy image reference is
 # compared with the digest if the API returns it (Proxy: the field name is unverified).
 wait_deploy() {
-  local i st img last=""
-  [[ "${WAIT_POLLS:-60}" =~ ^[0-9]{1,3}$ ]] || die "WAIT_POLLS must be a number of at most 3 digits"
-  for i in $(seq 1 "${WAIT_POLLS:-60}"); do
-    call render GET "/services/$1/deploys/$2" "$W/wd.json" > "$W/wd.log"; st="$(jq -r '.status // "unknown" | strings' "$W/wd.json")"
-    [[ "$st" =~ ^[a-z_]+$ ]] || die "deploy $2: the status has an unexpected shape (detail withheld)"
-    [ "$st" = "$last" ] || { echo "  deploy $2: $st"; last="$st"; }
-    case "$st" in
+  local i img last=""; poll_budget
+  for i in $(seq 1 "$POLLS"); do
+    poll_status "$1" "$2"; [ "$ST" = "$last" ] || { echo "  deploy $2: $ST"; last="$ST"; }
+    case "$ST" in
       live) img="$(jq -r '[.image.ref?, .image.sha?, .imageUrl?] | map(select(type == "string")) | join(" ")' "$W/wd.json")"
         if [ -z "$img" ]; then echo "  deploy $2: image reference not returned by the API (Proxy), digest not re-checked"
         elif [[ "$img" == *"$3"* ]]; then echo "  deploy $2: image reference carries the digest (Proxy)"
         else die "deploy $2 is live but its image reference does not carry $3"; fi
         return 0 ;;
-      build_failed | update_failed | pre_deploy_failed | canceled | deactivated) die "deploy $2 ended as $st" ;;
+      build_failed | update_failed | pre_deploy_failed | canceled | deactivated) die "deploy $2 ended as $ST" ;;
     esac
     nap
   done
@@ -242,21 +271,43 @@ put_keys() {
   done
 }
 # deploy_digest <backend|frontend>: ONE deploy by digest of the service resolved in this run (imageUrl field is Proxy; no tag fallback). Sets <PFX>_DEP.
+# FIRST is the newest deploy that existed before the POST. A 202 with no usable id is not fatal: the newest listed deploy that is not FIRST (bounded retry) is the one.
 deploy_digest() {
-  local id dig pfx o; if [ "$1" = backend ]; then id="$B_ID"; dig="$BACKEND_DIGEST"; pfx=B; else id="$F_ID"; dig="$FRONTEND_DIGEST"; pfx=F; fi
+  local id dig pfx o i; if [ "$1" = backend ]; then id="$B_ID"; dig="$BACKEND_DIGEST"; pfx=B; else id="$F_ID"; dig="$FRONTEND_DIGEST"; pfx=F; fi
   jq -n --arg ref "$(image_name "$1")@$dig" '{imageUrl: $ref}' > "$W/dep.json"
-  call render POST "/services/$id/deploys" "$W/dep-out.json" "$W/dep.json"; o="$(jq -r '.id // .deploy.id // empty' "$W/dep-out.json")"; rm -f "$W/dep.json" "$W/dep-out.json"
-  [[ "$o" =~ ^dep-[a-z0-9]+$ ]] || die "$1: the deploy returned no usable deploy id: check the Render dashboard"
+  call render POST "/services/$id/deploys" "$W/dep-out.json" "$W/dep.json"; o="$(jq -r '.id // .deploy.id // empty' "$W/dep-out.json" 2> /dev/null || true)"; rm -f "$W/dep.json" "$W/dep-out.json"
+  [[ "$o" =~ ^dep-[a-z0-9]+$ ]] || {
+    o=""; echo "  $1: the deploy POST named no usable deploy id: looking for the newest listed deploy"
+    for i in 1 2 3 4 5 6; do newest_deploy "$id"; [ -z "$NEWEST" ] || [ "$NEWEST" = "$FIRST" ] || { o="$NEWEST"; echo "  $1: using the newest listed deploy $o"; break; }; nap; done
+    [ -n "$o" ] || die "$1: the deploy returned no usable deploy id and no newer deploy is listed: check the Render dashboard"
+  }
   printf -v "${pfx}_DEP" '%s' "$o"
+}
+# deploy_state <backend|frontend>: DRY RUN ONLY, read only. Reads the newest deploy of an EXISTING service with the already allowlisted GET /services/<resolved id>/deploys?limit=1
+# (reply shape per the Render OpenAPI: a list of {deploy: {id, status, trigger, image: {ref, sha}}}) and notes its id, status, trigger and whether the image carries the dispatched digest.
+# It shows the NEWEST deploy only: a failed newest deploy leaves the previous one serving, so "failed" here is not "down". Never stops the run on an unreadable reply and never prints one.
+deploy_state() {
+  local id dig name code dep st tr img
+  if [ "$1" = backend ]; then id="$B_ID"; dig="$BACKEND_DIGEST"; name="$BACKEND_NAME"; else id="$F_ID"; dig="$FRONTEND_DIGEST"; name="$FRONTEND_NAME"; fi
+  [ -n "$id" ] || return 0
+  code="$(api render GET "/services/$id/deploys?limit=1" "$W/ds.json")"
+  [[ "$code" =~ ^2[0-9][0-9]$ ]] || { note "Render $name: newest deploy not readable (HTTP $code); read the Render dashboard"; return 0; }
+  ds() { jq -r "[.[0]? | (.deploy? // .) | $1 | strings] | (.[0] // \"\")" "$W/ds.json" 2> /dev/null || true; }
+  dep="$(ds .id?)"; st="$(ds .status?)"; tr="$(ds .trigger?)"; img="$(ds .image.ref?) $(ds .image.sha?)"
+  if [ -z "$dep" ]; then note "Render $name: no deploy listed (or the reply is unreadable): state unknown, read the Render dashboard"; return 0; fi
+  [[ "$dep" =~ ^dep-[a-z0-9]+$ && "$st" =~ ^[a-z_]+$ && "${tr:-none}" =~ ^[a-z_]+$ ]] || { note "Render $name: newest deploy reply has an unexpected shape; read the Render dashboard"; return 0; }
+  note "Render $name: newest deploy $dep is $st (trigger ${tr:-not returned}); image $([ "$img" = " " ] && echo "reference not returned (Proxy)" || { [[ "$img" == *"$dig"* ]] && echo "carries the dispatched digest" || echo "does NOT carry the dispatched digest"; })"
 }
 # provision: env DRY_RUN FORCE_ROTATE (booleans) BACKEND_DIGEST FRONTEND_DIGEST REGISTRY_OWNER RENDER_API_KEY NEON_API_KEY RUNNER_TEMP.
 provision() {
-  local keyre='^[A-Za-z0-9_.-]{20,200}$' s15 deploy_stage
+  local keyre='^[A-Za-z0-9_.-]{20,200}$' s15 deploy_stage fstage n0="" b0="" f0=""
   s15="backend created but its secrets are NOT complete: a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision (sessions end, identity hashes break)"
-  deploy_stage="backend secrets written, deploy by digest not confirmed: a re-run does not redeploy; redeploy through uat-deploy once the hooks are on uat"
+  deploy_stage="backend secrets written, deploy by digest not confirmed: a re-run does not redeploy the backend (it creates only a missing frontend); redeploy through uat-deploy once the hooks are on uat"
+  fstage="frontend step not confirmed: a re-run creates only a missing frontend, writes no secret and redeploys nothing; read both deploy states in the Render dashboard, and redeploy through uat-deploy (hooks on uat) any service that is not live"
   guard; refuse_debug; bool dry_run "${DRY_RUN:-}"; bool force_rotate "${FORCE_ROTATE:-}"; validate_inputs
   [[ "${RENDER_API_KEY:-}" =~ $keyre && "${NEON_API_KEY:-}" =~ $keyre ]] || die "environment secrets RENDER_API_KEY and NEON_API_KEY are missing or malformed (owner creates them on environment uat-provision)"
   printf '::add-mask::%s\n' "$RENDER_API_KEY" "$NEON_API_KEY"
+  [[ "${DEADLINE_SECONDS:-2400}" =~ ^[0-9]{1,5}$ ]] || die "DEADLINE_SECONDS must be a number"; DEADLINE_AT=$((SECONDS + 10#${DEADLINE_SECONDS:-2400}))
   umask 077; W="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/uat-provision.XXXXXX")"; S="$W/secrets"; mkdir "$S"; : > "$W/plan.md"
   trap 'rc=$?; [ "$rc" = 0 ] || [ -z "$STAGE" ] || echo "uat-provision: $STAGE" >&2; rm -rf "$W"; unset RENDER_API_KEY NEON_API_KEY' EXIT
   echo "UAT provision (dry_run=$DRY_RUN, force_rotate=$FORCE_ROTATE) at $(date -u +%FT%TZ)"
@@ -273,19 +324,27 @@ provision() {
   elif [ "$FORCE_ROTATE" = true ]; then note "Render $BACKEND_NAME: present, would re-read DB credentials, regenerate the JWT key pair and pepper (single-key writes, private key then public key) and redeploy $BACKEND_DIGEST"
   else note "Render $BACKEND_NAME: present, left untouched (secrets are never written again without force_rotate)"; fi
   if [ -z "$F_ID" ]; then note "Render $FRONTEND_NAME (free, $RENDER_REGION): absent, would create from $(image_name frontend)@$FRONTEND_DIGEST"; else note "Render $FRONTEND_NAME: present, left untouched"; fi
+  [ "$DRY_RUN" != true ] || { deploy_state backend; deploy_state frontend; }
   if [ "$DRY_RUN" = true ]; then note "dry run: GET calls only, nothing created, no secret generated"
   else
+    n0="$NEON_ID"; b0="$B_ID"; f0="$F_ID"
     if [ -z "$B_ID" ] || [ "$FORCE_ROTATE" = true ]; then neon_ensure; gen_secrets; fi
     B_DEP=""; F_DEP=""
     if [ -z "$B_ID" ]; then
       STAGE="$s15"; render_create backend
-      url_check backend; put_keys $CREATE_PUT_KEYS; STAGE="$deploy_stage"; deploy_digest backend
+      url_check backend; put_keys $CREATE_PUT_KEYS; STAGE="$deploy_stage"; settle_first "$B_ID"; deploy_digest backend
     elif [ "$FORCE_ROTATE" = true ]; then
       STAGE="rotation incomplete: re-run with force_rotate=true (private and public key may be a mismatched pair until it completes)"
-      put_keys $FORCE_PUT_KEYS; STAGE="$deploy_stage"; deploy_digest backend
+      put_keys $FORCE_PUT_KEYS; STAGE="$deploy_stage"; newest_deploy "$B_ID"; FIRST="$NEWEST"; deploy_digest backend
     fi
-    if [ -z "$F_ID" ]; then render_create frontend; url_check frontend; deploy_digest frontend; fi
-    [ -z "$B_DEP" ] || { wait_deploy "$B_ID" "$B_DEP" "$BACKEND_DIGEST"; STAGE=""; }; [ -z "$F_DEP" ] || wait_deploy "$F_ID" "$F_DEP" "$FRONTEND_DIGEST"
+    if [ -z "$F_ID" ]; then STAGE="$fstage"; render_create frontend; url_check frontend; settle_first "$F_ID"; deploy_digest frontend; fi
+    [ -z "$B_DEP" ] || { STAGE="$deploy_stage"; wait_deploy "$B_ID" "$B_DEP" "$BACKEND_DIGEST"; }
+    [ -z "$F_DEP" ] || { STAGE="$fstage"; wait_deploy "$F_ID" "$F_DEP" "$FRONTEND_DIGEST"; }
+    STAGE=""
+    { echo "Done in this run (the lines above describe what was found at the start):"
+      echo "- Neon project $NEON_PROJECT: $([ -n "$n0" ] && echo "present, kept" || { [ -n "$NEON_ID" ] && echo created || echo "absent, not created"; })"
+      echo "- Render $BACKEND_NAME: $([ -z "$b0" ] && echo "created, secrets written, deploy $B_DEP by digest confirmed live" || { [ -n "$B_DEP" ] && echo "present, rotated, deploy $B_DEP by digest confirmed live" || echo "present, left untouched"; })"
+      echo "- Render $FRONTEND_NAME: $([ -z "$f0" ] && echo "created, deploy $F_DEP by digest confirmed live" || echo "present, left untouched")"; } >> "$W/plan.md"
     note "result: frontend $F_URL (give it to uat-smoke as base_url), backend $B_URL"
   fi
   cat "$W/plan.md"; { echo "### UAT provision (dry_run=$DRY_RUN)"; cat "$W/plan.md"; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
