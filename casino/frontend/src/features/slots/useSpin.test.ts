@@ -455,10 +455,14 @@ describe("useSpin", () => {
     await spin(result);
     const sent = fetchFn.mock.calls.length;
     refetchBalance.mockClear();
+    const changed = vi.fn();
+    window.addEventListener("casino:balance-changed", changed);
     unmount();
     await act(async () => release());
+    window.removeEventListener("casino:balance-changed", changed);
 
     expect(fetchFn).toHaveBeenCalledTimes(sent);
+    expect(changed).toHaveBeenCalledOnce(); // the header still re-reads the wallet
     expect(refetchBalance).not.toHaveBeenCalled();
   });
 

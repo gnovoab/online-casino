@@ -268,6 +268,8 @@ export function useSpin(
       if (mounted.current && !dropIfStale(current)) await onSpinError(error);
     } finally {
       busy.current = false;
+      // Left mid-spin: the wallet may have moved, and the header only re-reads on this event.
+      if (!mounted.current) window.dispatchEvent(new Event("casino:balance-changed"));
     }
   }
 
