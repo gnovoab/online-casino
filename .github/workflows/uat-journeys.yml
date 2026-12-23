@@ -101,7 +101,7 @@ jobs:
           validate_digest "$BACKEND_DIGEST"; validate_digest "$FRONTEND_DIGEST" # S1: nothing multi-line reaches GITHUB_OUTPUT
           [[ "$PROV" != *$'\n'* && "$PROV" != *$'\r'* && -n "$PROV" ]] || die "digest provenance must be one non-empty line"
           bash casino/scripts/uat/uat-journeys.test.sh
-          [ "$MODE" != journeys ] || bash casino/scripts/uat/uat-journeys.sh run_limit # at most 3 real runs in 24 hours, even if the helper is bypassed; API errors fail closed
+          [ "$MODE" != journeys ] || bash casino/scripts/uat/uat-journeys.sh run_limit # at most 6 real runs in 24 hours, even if the helper is bypassed; API errors fail closed
           { echo "mode=$MODE"; echo "base_url=$BASE_URL"; echo "backend_digest=$BACKEND_DIGEST"; echo "frontend_digest=$FRONTEND_DIGEST"; echo "provenance=$PROV"; } >> "$GITHUB_OUTPUT"
       - name: Journeys (guard again, then the plan or the journeys)
         if: ${{ steps.plan.outputs.mode != 'skip' }}
