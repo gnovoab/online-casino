@@ -79,6 +79,22 @@ starts without a profile (production defaults: ECS JSON logs, Swagger/OpenAPI `4
 unexposed). Run the Gradle `bootRun` task or set **Active profiles** to `dev` in the Run
 Configuration. `bootRun` activates `dev` by default.
 
+## Hosted UAT Profile (`uat`)
+
+Both services include a thin `application-uat.yml` overlay (environment placeholders only, no
+secrets or hostnames) and a fail-closed `FootballUatStartupValidator` registered through
+`META-INF/spring.factories` that rejects unsafe `uat` startup before any bean exists
+(`SPRING_PROFILES_ACTIVE=uat` alone; Render `PORT` binding; direct Neon DB + `sslmode=verify-full`;
+Kafka SASL/TLS with `SCRAM-SHA-256/512`; `ENGINE_SNAPSHOT_ENABLED=false` and
+`ENGINE_SNAPSHOT_CLIENT_ENABLED=false` with a required https `ENGINE_SNAPSHOT_BASE_URL`; health-only
+management; `ENGINE_SCHEDULER_ENABLED=true`/`ENGINE_RELAY_ENABLED=true` with practical UAT
+durations; and Sportsbook `football.auth.issuer=casino-uat`, `football.auth.audience=casino-uat-api`
+via `CASINO_JWT_AUDIENCE`). The complete env matrix and guard invariants are in
+[`configuration.md`](configuration.md#hosted-uat-profile-uat-board-441--435-item-8) and
+[`docs/config-matrix.md`](docs/config-matrix.md). Dockerfiles pin both base images to the same
+multi-arch digests as `casino/backend/Dockerfile` (2 external digest-pinned `FROM` lines each,
+`runtime-prebuilt` retained for CI image scanning).
+
 ## Profiles, Endpoints & Configuration
 
 | Endpoint | `dev` profile | Default (prod) |
