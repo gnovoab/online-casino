@@ -275,7 +275,8 @@ class InternalRefundAuditFilterTest {
             JTI.toString(),
             Set.of("virtual-football"),
             new BigDecimal("10000.00"),
-            new BigDecimal("1000000.00"));
+            new BigDecimal("1000000.00"),
+            null);
     SecurityContextHolder.getContext()
         .setAuthentication(
             new UsernamePasswordAuthenticationToken(

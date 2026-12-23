@@ -2,13 +2,15 @@ package com.gnovoab.casino.shared.security;
 
 import java.math.BigDecimal;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 public record AuthenticatedService(
     String serviceId,
     String jti,
     Set<String> allowedGameIds,
     BigDecimal maxWagerAmount,
-    BigDecimal maxPayoutAmount) {
+    BigDecimal maxPayoutAmount,
+    @Nullable Set<String> allowedOperations) {
 
   /**
    * Checks if the given gameId is allowed for this authenticated service.

@@ -63,12 +63,18 @@ class InternalServiceJwtAuthenticationFilterTest {
             Map.of(
                 "slot-engine",
                 new InternalSecurityProperties.ClientConfig(
+                    true,
                     Map.of(
                         "kid-1", ServiceJwtTestSupport.publicPem(KEY_1),
                         "kid-2", ServiceJwtTestSupport.publicPem(KEY_2)),
                     Set.of("classic-3reel"),
                     new BigDecimal("1000.00"),
-                    new BigDecimal("250000.00"))));
+                    new BigDecimal("250000.00"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
     filter = new InternalServiceJwtAuthenticationFilter(properties, WALLET_PROPERTIES, CLOCK);
     SecurityContextHolder.clearContext();
   }
@@ -103,6 +109,199 @@ class InternalServiceJwtAuthenticationFilterTest {
     assertThat(principal.isGameAllowed("classic-3reel-vip")).isFalse();
     assertThat(principal.maxWagerAmount()).isEqualByComparingTo("1000.00");
     assertThat(principal.maxPayoutAmount()).isEqualByComparingTo("250000.00");
+    assertThat(principal.allowedOperations()).isNull();
+  }
+
+  @Test
+  @DisplayName("Explicit allowedOperations is carried to the authenticated principal")
+  void allowedOperationsCarried() throws Exception {
+    InternalSecurityProperties properties =
+        new InternalSecurityProperties(
+            true,
+            "casino-wallet-internal",
+            300,
+            30,
+            true,
+            600,
+            600,
+            600,
+            600,
+            8192,
+            0.60,
+            Map.of(
+                "slot-engine",
+                new InternalSecurityProperties.ClientConfig(
+                    true,
+                    Map.of("kid-1", ServiceJwtTestSupport.publicPem(KEY_1)),
+                    Set.of("classic-3reel"),
+                    new BigDecimal("1000.00"),
+                    new BigDecimal("250000.00"),
+                    Set.of("wagers", "payouts", "ledger-entries"),
+                    null,
+                    null,
+                    null,
+                    null)));
+    InternalServiceJwtAuthenticationFilter opsFilter =
+        new InternalServiceJwtAuthenticationFilter(properties, WALLET_PROPERTIES, CLOCK);
+    String token =
+        ServiceJwtTestSupport.signServiceToken(KEY_1, "kid-1", "slot-engine", NOW_EPOCH, null);
+    MockHttpServletRequest request = requestWithToken(token);
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+    opsFilter.doFilter(request, response, chain);
+    verify(chain).doFilter(request, response);
+    AuthenticatedService principal =
+        Objects.requireNonNull(
+            (AuthenticatedService)
+                Objects.requireNonNull(SecurityContextHolder.getContext().getAuthentication())
+                    .getPrincipal());
+    assertThat(principal.allowedOperations())
+        .containsExactlyInAnyOrder("wagers", "payouts", "ledger-entries");
+  }
+
+  @Test
+  @DisplayName("Known disabled client issuer returns 503 SERVICE_UNAVAILABLE without key parsing")
+  void disabledClientReturns503() throws Exception {
+    InternalSecurityProperties properties =
+        new InternalSecurityProperties(
+            true,
+            "casino-wallet-internal",
+            300,
+            30,
+            true,
+            600,
+            600,
+            600,
+            600,
+            8192,
+            0.60,
+            Map.of(
+                "slot-engine",
+                new InternalSecurityProperties.ClientConfig(
+                    true,
+                    Map.of("kid-1", ServiceJwtTestSupport.publicPem(KEY_1)),
+                    Set.of("classic-3reel"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null),
+                "virtual-football",
+                new InternalSecurityProperties.ClientConfig(
+                    false,
+                    Map.of(),
+                    Set.of("virtual-football"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
+    InternalServiceJwtAuthenticationFilter statusFilter =
+        new InternalServiceJwtAuthenticationFilter(properties, WALLET_PROPERTIES, CLOCK);
+    String disabledToken =
+        ServiceJwtTestSupport.signServiceToken(
+            UNKNOWN_KEY, "virtual-football-2026-01", "virtual-football", NOW_EPOCH, null);
+    assertUnavailable(statusFilter, disabledToken);
+
+    // Structural/header invalidity still returns 401 before issuer status classification.
+    Map<String, Object> badAlg = new LinkedHashMap<>();
+    badAlg.put("alg", "none");
+    badAlg.put("typ", "JWT");
+    badAlg.put("kid", "virtual-football-2026-01");
+    Map<String, Object> claims = ServiceJwtTestSupport.validClaims("virtual-football", NOW_EPOCH);
+    String badAlgToken = ServiceJwtTestSupport.signJson(badAlg, claims, UNKNOWN_KEY.getPrivate());
+    assertUnauthorizedWith(statusFilter, badAlgToken);
+  }
+
+  @Test
+  @DisplayName("Enabled client with missing key is UNAVAILABLE (503) while another client works")
+  void missingKeyEnabledClientReturns503WhileOtherWorks() throws Exception {
+    InternalSecurityProperties properties =
+        new InternalSecurityProperties(
+            true,
+            "casino-wallet-internal",
+            300,
+            30,
+            true,
+            600,
+            600,
+            600,
+            600,
+            8192,
+            0.60,
+            Map.of(
+                "slot-engine",
+                new InternalSecurityProperties.ClientConfig(
+                    true,
+                    Map.of("kid-1", ServiceJwtTestSupport.publicPem(KEY_1)),
+                    Set.of("classic-3reel"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null),
+                "virtual-football",
+                new InternalSecurityProperties.ClientConfig(
+                    true,
+                    Map.of(),
+                    Set.of("virtual-football"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
+    InternalServiceJwtAuthenticationFilter statusFilter =
+        new InternalServiceJwtAuthenticationFilter(properties, WALLET_PROPERTIES, CLOCK);
+    String unavailableToken =
+        ServiceJwtTestSupport.signServiceToken(
+            UNKNOWN_KEY, "virtual-football-2026-01", "virtual-football", NOW_EPOCH, null);
+    assertUnavailable(statusFilter, unavailableToken);
+
+    SecurityContextHolder.clearContext();
+    String slotToken =
+        ServiceJwtTestSupport.signServiceToken(KEY_1, "kid-1", "slot-engine", NOW_EPOCH, null);
+    MockHttpServletRequest slotReq = requestWithToken(slotToken);
+    MockHttpServletResponse slotRes = new MockHttpServletResponse();
+    FilterChain slotChain = mock(FilterChain.class);
+    statusFilter.doFilter(slotReq, slotRes, slotChain);
+    verify(slotChain).doFilter(slotReq, slotRes);
+  }
+
+  private void assertUnavailable(InternalServiceJwtAuthenticationFilter target, String token)
+      throws Exception {
+    SecurityContextHolder.clearContext();
+    MockHttpServletRequest request = requestWithToken(token);
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+    target.doFilter(request, response, chain);
+    assertThat(response.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+    assertThat(response.getContentAsString())
+        .contains("\"status\":503")
+        .contains("\"errorCode\":\"SERVICE_UNAVAILABLE\"");
+    assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    verify(chain, never()).doFilter(any(), any());
+  }
+
+  private void assertUnauthorizedWith(InternalServiceJwtAuthenticationFilter target, String token)
+      throws Exception {
+    SecurityContextHolder.clearContext();
+    MockHttpServletRequest request = requestWithToken(token);
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    FilterChain chain = mock(FilterChain.class);
+    target.doFilter(request, response, chain);
+    assertThat(response.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED.value());
+    assertThat(response.getContentAsString()).contains("UNAUTHORIZED");
+    verify(chain, never()).doFilter(any(), any());
   }
 
   @Test
@@ -355,8 +554,14 @@ class InternalServiceJwtAuthenticationFilterTest {
             Map.of(
                 "slot-engine",
                 new InternalSecurityProperties.ClientConfig(
+                    true,
                     Map.of("kid-1", ServiceJwtTestSupport.publicPem(KEY_1)),
                     Set.of("classic-3reel"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
                     null,
                     null)));
     InternalServiceJwtAuthenticationFilter defaultFilter =

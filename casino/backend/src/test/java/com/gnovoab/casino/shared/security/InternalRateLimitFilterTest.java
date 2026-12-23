@@ -181,6 +181,144 @@ class InternalRateLimitFilterTest {
     assertPasses("POST", "/v1/internal/wallets/" + playerId + "/wagers", 10);
   }
 
+  @Test
+  @DisplayName("Per-client rate limits override global budgets and stay isolated per client")
+  void perClientRateLimitsIsolated() throws Exception {
+    InternalSecurityProperties perClient =
+        new InternalSecurityProperties(
+            true,
+            "casino-wallet-internal",
+            300,
+            30,
+            true,
+            10,
+            10,
+            10,
+            10,
+            8192,
+            0.60,
+            Map.of(
+                "slot-engine",
+                new InternalSecurityProperties.ClientConfig(
+                    true,
+                    Map.of(),
+                    Set.of("classic-3reel"),
+                    null,
+                    null,
+                    Set.of("wagers", "payouts", "ledger-entries"),
+                    1,
+                    2,
+                    1,
+                    1),
+                "virtual-football",
+                new InternalSecurityProperties.ClientConfig(
+                    true,
+                    Map.of(),
+                    Set.of("virtual-football"),
+                    null,
+                    null,
+                    Set.of("wagers", "payouts", "refunds", "ledger-entries"),
+                    3,
+                    null,
+                    null,
+                    null)));
+    filter = new InternalRateLimitFilter(perClient, CLOCK, 10);
+    String playerId = UUID.randomUUID().toString();
+    setPrincipal("slot-engine");
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/wagers", 1);
+    assertRateLimited("POST", "/v1/internal/wallets/" + playerId + "/wagers");
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/payouts", 2);
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/payouts", 2);
+    assertRateLimited("POST", "/v1/internal/wallets/" + playerId + "/payouts");
+
+    // Another client still has its own independent budget; unset fields fall back to global 10.
+    setPrincipal("virtual-football");
+    for (int i = 0; i < 3; i++) {
+      assertPasses("POST", "/v1/internal/wallets/" + playerId + "/wagers", 3);
+    }
+    assertRateLimited("POST", "/v1/internal/wallets/" + playerId + "/wagers");
+    assertPasses("POST", "/v1/internal/wallets/" + playerId + "/payouts", 10);
+  }
+
+  @Test
+  @DisplayName("Per-client bulkhead caps each client at 2 of 3 global permits")
+  void perClientBulkheadIsolation() throws Exception {
+    InternalRateLimitFilter bulkheadFilter =
+        new InternalRateLimitFilter(properties(100, 100, 100, 100, 0.60), CLOCK, 5);
+    String wagerPath = "/v1/internal/wallets/" + UUID.randomUUID() + "/wagers";
+    AtomicInteger aThirdStatus = new AtomicInteger();
+    AtomicInteger bFirstStatus = new AtomicInteger();
+    AtomicInteger bSecondStatus = new AtomicInteger();
+
+    setPrincipal("slot-engine");
+    MockHttpServletRequest a1 = request("POST", wagerPath);
+    MockHttpServletResponse a1Res = new MockHttpServletResponse();
+    FilterChain a1Chain =
+        (req, res) -> {
+          setPrincipal("slot-engine");
+          MockHttpServletRequest a2 = request("POST", wagerPath);
+          MockHttpServletResponse a2Res = new MockHttpServletResponse();
+          try {
+            bulkheadFilter.doFilter(
+                a2,
+                a2Res,
+                (r2, s2) -> {
+                  setPrincipal("slot-engine");
+                  MockHttpServletRequest a3 = request("POST", wagerPath);
+                  MockHttpServletResponse a3Res = new MockHttpServletResponse();
+                  try {
+                    bulkheadFilter.doFilter(a3, a3Res, (r3, s3) -> {});
+                    aThirdStatus.set(a3Res.getStatus());
+
+                    // A holds 2 of 3 global permits; B can still acquire the remaining one.
+                    setPrincipal("virtual-football");
+                    MockHttpServletRequest b1 = request("POST", wagerPath);
+                    MockHttpServletResponse b1Res = new MockHttpServletResponse();
+                    MockHttpServletRequest b2 = request("POST", wagerPath);
+                    MockHttpServletResponse b2Res = new MockHttpServletResponse();
+                    bulkheadFilter.doFilter(
+                        b1,
+                        b1Res,
+                        (r4, s4) -> {
+                          bFirstStatus.set(b1Res.getStatus());
+                          // Global is saturated (2 A + 1 B), so nested B request gets 503.
+                          try {
+                            setPrincipal("virtual-football");
+                            bulkheadFilter.doFilter(b2, b2Res, (r5, s5) -> {});
+                            bSecondStatus.set(b2Res.getStatus());
+                          } catch (Exception ex) {
+                            throw new RuntimeException(ex);
+                          }
+                        });
+                  } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                  }
+                });
+          } catch (Exception ex) {
+            throw new RuntimeException(ex);
+          }
+        };
+    bulkheadFilter.doFilter(a1, a1Res, a1Chain);
+
+    assertThat(aThirdStatus.get()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+    assertThat(bFirstStatus.get()).isEqualTo(HttpStatus.OK.value());
+    assertThat(bSecondStatus.get()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
+
+    // Once permits are released, both clients can acquire again.
+    setPrincipal("slot-engine");
+    MockHttpServletRequest afterA = request("POST", wagerPath);
+    MockHttpServletResponse afterARes = new MockHttpServletResponse();
+    FilterChain afterAChain = mock(FilterChain.class);
+    bulkheadFilter.doFilter(afterA, afterARes, afterAChain);
+    verify(afterAChain).doFilter(afterA, afterARes);
+    setPrincipal("virtual-football");
+    MockHttpServletRequest afterB = request("POST", wagerPath);
+    MockHttpServletResponse afterBRes = new MockHttpServletResponse();
+    FilterChain afterBChain = mock(FilterChain.class);
+    bulkheadFilter.doFilter(afterB, afterBRes, afterBChain);
+    verify(afterBChain).doFilter(afterB, afterBRes);
+  }
+
   private static MockHttpServletRequest request(String method, String pathAndQuery) {
     int queryIndex = pathAndQuery.indexOf('?');
     String path = queryIndex >= 0 ? pathAndQuery.substring(0, queryIndex) : pathAndQuery;
@@ -215,7 +353,8 @@ class InternalRateLimitFilterTest {
             UUID.randomUUID().toString(),
             Set.of("classic-3reel"),
             new BigDecimal("10000.00"),
-            new BigDecimal("1000000.00"));
+            new BigDecimal("1000000.00"),
+            null);
     SecurityContextHolder.getContext()
         .setAuthentication(
             new UsernamePasswordAuthenticationToken(

@@ -181,6 +181,8 @@ public class SecurityConfig {
           new InternalServiceJwtAuthenticationFilter(
               internalSecurityProperties, walletProperties, clock);
       InternalRefundAuditFilter internalRefundAuditFilter = new InternalRefundAuditFilter();
+      InternalRouteAuthorizationFilter internalRouteAuthorizationFilter =
+          new InternalRouteAuthorizationFilter();
       InternalRateLimitFilter internalRateLimitFilter =
           new InternalRateLimitFilter(internalSecurityProperties, clock, maxPoolSize);
       InternalBodyCapFilter internalBodyCapFilter =
@@ -188,7 +190,8 @@ public class SecurityConfig {
       http.addFilterBefore(
               internalServiceJwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
           .addFilterAfter(internalRefundAuditFilter, InternalServiceJwtAuthenticationFilter.class)
-          .addFilterAfter(internalRateLimitFilter, InternalRefundAuditFilter.class)
+          .addFilterAfter(internalRouteAuthorizationFilter, InternalRefundAuditFilter.class)
+          .addFilterAfter(internalRateLimitFilter, InternalRouteAuthorizationFilter.class)
           .addFilterAfter(internalBodyCapFilter, InternalRateLimitFilter.class);
     }
     // Response header guard: ensure Cache-Control: no-store on every /v1/internal/** response
