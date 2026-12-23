@@ -35,6 +35,8 @@ env:
   FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
   DRY_RUN: ${{ inputs.dry_run }}
   FORCE_ROTATE: ${{ inputs.force_rotate }}
+  # Deploy wait: 120 polls of 5 s (about 10 minutes) per service; the job timeout below covers two waits plus the creates.
+  WAIT_POLLS: "120"
 # One serialized group for hosted operations (ADR-008 7.1); a running provision is never cancelled.
 concurrency:
   group: uat-hosted-ops
@@ -65,7 +67,7 @@ jobs:
   provision:
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: uat-provision
     permissions:
       contents: read

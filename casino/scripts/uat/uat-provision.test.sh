@@ -245,7 +245,7 @@ reset; fx GET "$OQ" 200 '{"organizations":[{"id":"ORG/../x"}]}'; expect_fail "od
 reset; DRY=false run || { cat "$tmp/o" >&2; fail "real run failed"; }; ! grep -E '^(POST|PUT)' "$S/reqs" | grep -q 'organizations' || fail "no write to organisations"
 reset; fx GET "$PQ" 400 '{"code":"","message":"MSGOK org_id is required","extra":"BODYSENTINEL"}'; expect_fail "neon 400 shows the message field only" "neon error message: MSGOK org_id is required" run
 reset; fx GET "$PQ" 402 '{"message":"MSGOK payment required"}'; expect_fail "neon 402 stops with HTTP 402" "answered HTTP 402" run; grep -qF "MSGOK payment required" "$tmp/o" || fail "402 message missing"
-reset; fx GET "/owners?limit=20" 401 "{\"message\":\"MSGOK $(printf 'x%.0s' $(seq 300))\"}"; expect_fail "render message capped" "render error message: MSGOK x" run
+reset; fx GET "/owners?limit=20" 401 "{\"message\":\"MSGOK $(printf 'ab %.0s' $(seq 100))\"}"; expect_fail "render message capped" "render error message: MSGOK ab" run
 [ "$(grep 'render error message' "$tmp/o" | sed 's/^  render error message: //' | tr -d '\n' | wc -c | tr -d ' ')" = 200 ] || fail "the message must be capped at exactly 200 characters"
 reset; fx GET "/owners?limit=20" 401 "{\"message\":\"echo $NK here\"}"; expect_fail "message containing a key is withheld" "answered HTTP 401" run; ! grep -q 'error message' "$tmp/o" || fail "key-bearing message printed"
 reset; fx GET "/owners?limit=20" 401 '{"message":["BODYSENTINEL"]}'; expect_fail "non-string message ignored" "answered HTTP 401" run; ! grep -q 'error message' "$tmp/o" || fail "non-string message printed"
@@ -254,6 +254,61 @@ reset; fx GET "/projects/$PID/connection_uri?database_name=neondb&role_name=neon
 reset; fx GET /services/srv-bk1/deploys/dep-b1 404 "{\"message\":\"MSGOK\"}"; DRY=false expect_fail "failed deploy poll shows its message on stderr" "answered HTTP 404" run; grep -qF "render error message: MSGOK" "$tmp/o" || fail "deploy poll message missing"
 pass "Neon organisation cases (one, several with holder, several none, several holding, zero); safe error message: shown capped at 200, never body, never secrets, never non-GET or connection_uri"
 pass "refusals leak nothing (no key, password or response body in any failure)"
+
+# ---- hardening (Security M1/L1, Principal items of #135/#136) ----
+shown() { grep -v '^::add-mask::' "$tmp/o" | grep -qE '##\[|::'; } # a workflow command form outside the legitimate mask lines
+reset; fx GET "/owners?limit=20" 401 '{"message":"MSGOK ##[stop-commands]x ::add-mask::y"}'; expect_fail "vendor workflow-command text is neutralised" "render error message: MSGOK stop-commandsx add-masky" run
+! shown || fail "a ## or :: command form reached the log"
+reset; fx GET "/owners?limit=20" 401 "{\"message\":\"echo ${NK:0:8} here\"}"; expect_fail "message with the first 8 characters of a key is withheld" "answered HTTP 401" run; ! grep -q 'error message' "$tmp/o" || fail "key prefix printed"
+reset; fx GET "/owners?limit=20" 401 '{"message":"trace abcdefghij0123456789 end"}'; expect_fail "message with a 16+ character token is withheld" "answered HTTP 401" run; ! grep -q 'error message' "$tmp/o" || fail "long token printed"
+reset; fx GET "/owners?limit=20" 401 '{"message":"short tokens only, ok"}'; expect_fail "short plain message is shown" "render error message: short tokens only, ok" run
+mkdir -p "$tmp/sd"; printf 'GENSECRET-line-77\n' > "$tmp/sd/pepper"; printf '{"message":"bad GENSECRET-line-77 here"}' > "$tmp/msg.json"
+[ -z "$(bash -c '. "$1"; S="$2"; safe_detail render "$3" /owners' _ "$LIB" "$tmp/sd" "$tmp/msg.json" 2>&1)" ] || fail "message containing a generated secret must be withheld"
+printf '{"message":"bad but clean"}' > "$tmp/msg.json"
+bash -c '. "$1"; S="$2"; safe_detail render "$3" /owners' _ "$LIB" "$tmp/sd" "$tmp/msg.json" 2>&1 | grep -qF 'render error message: bad but clean' || fail "the same function must print a clean message"
+pass "error text: only the safe character set, no ## or :: form, key prefix, 16+ character token and generated secret withheld"
+reset; fx GET "$OQ" 200 'not json at all'; expect_fail "non-JSON organisations reply stops" "Neon organisations reply has an unexpected shape" run
+reset; fx GET "$OQ" 200 '{"organizations":{"id":"org-aaa-111"}}'; expect_fail "object instead of array stops" "organisations reply has an unexpected shape" run
+reset; fx GET "$OQ" 200 '{"organizations":[{"id":""},{"name":"no id"}]}'; expect_fail "empty and missing organisation ids are filtered, none left" "no organisation: owner decision" run
+reset; fx GET "$OQ" 200 "{\"organizations\":[{\"id\":\"\"},{\"id\":\"$OID\"}]}"; run || fail "an empty id next to a good one must not break the run"; only_get || fail "empty id case wrote"
+reset; fx GET "$OQ" 200 '{"organizations":[{"id":"*"}]}'; expect_fail "glob character in an organisation id refused" "unexpected shape" run
+reset; fx GET "$PQ" 200 'not json'; DRY=false expect_fail "non-JSON project list never means absent" "project list reply has an unexpected shape" run
+! grep -q '^POST' "$S/reqs" || fail "a project list that cannot be read must not lead to a create"
+reset; fx GET "$PQ" 200 '{"projects":null}'; DRY=false expect_fail "projects null never means absent" "project list reply has an unexpected shape" run; ! grep -q '^POST' "$S/reqs" || fail "create after projects null"
+reset; orgs "$OID" "$O2"; fx GET "$(pq $OID)" 200 'oops'; fx GET "$(pq $O2)" 200 '{"projects":[]}'; expect_fail "jq failure on one organisation is not 'holds the project'" "project list reply has an unexpected shape" run
+pass "unexpected JSON shapes (organisations and project list) stop the run; an unreadable list is never absent and never holds the project; empty ids filtered; glob id refused"
+# the create body org check, in api itself (a body for another organisation, or with no pinned organisation, is refused before curl)
+printf '{"project":{"name":"casino-uat","org_id":"org-other-999"}}' > "$tmp/cb.json"
+reset; PATH="$tmp/bin:$PATH" DRY_RUN=false RENDER_API_KEY=$RK NEON_API_KEY=$NK bash -c '. "$1"; ORG_ID=org-aaa-111; api neon POST /projects /dev/null "$2"' _ "$LIB" "$tmp/cb.json" > "$tmp/o" 2>&1 && fail "a create for another organisation passed"
+grep -qF "create refused: org_id is not the pinned Neon organisation" "$tmp/o" && [ ! -s "$S/reqs" ] || fail "create body org check must refuse before curl"
+reset; PATH="$tmp/bin:$PATH" DRY_RUN=false RENDER_API_KEY=$RK NEON_API_KEY=$NK bash -c '. "$1"; ORG_ID=""; api neon POST /projects /dev/null "$2"' _ "$LIB" "$tmp/cb.json" > "$tmp/o" 2>&1 && fail "a create with no pinned organisation passed"
+grep -qF "create refused" "$tmp/o" && [ ! -s "$S/reqs" ] || fail "empty pinned org must refuse the create"
+pass "create body: org_id must equal the pinned organisation, refused before curl otherwise (also when none is pinned)"
+# a stale answer file never survives a failed call
+reset; fx GET "/owners?limit=20" 200 '{"message":"STALE"}'; PATH="$tmp/bin:$PATH" DRY_RUN=true RENDER_API_KEY=$RK NEON_API_KEY=$NK bash -c '. "$1"; api render GET "/owners?limit=20" "$2"' _ "$LIB" "$tmp/stale.json" > /dev/null
+[ -s "$tmp/stale.json" ] || fail "the stub should have written the first answer"
+fx GET "/owners?limit=20" fail ''; PATH="$tmp/bin:$PATH" DRY_RUN=true RENDER_API_KEY=$RK NEON_API_KEY=$NK bash -c '. "$1"; api render GET "/owners?limit=20" "$2"' _ "$LIB" "$tmp/stale.json" > /dev/null
+[ ! -e "$tmp/stale.json" ] || fail "api must remove the response file before each curl"
+pass "api removes the response file before each curl"
+# real run order, the owner's other project present in the list: only casino-uat is ever created, nothing else is read or written
+reset; fx GET "$PQ" 200 '{"projects":[{"id":"lively-lake-73860831","name":"lively-lake-73860831"}]}'; DRY=false run || { cat "$tmp/o" >&2; fail "real run with another project present failed"; }; noleak "real run beside another project"
+paste -sd' ' "$S/reqs" | tr -s ' ' > "$tmp/seq"; [ "$(cat "$tmp/seq")" = "$want" ] || { cat "$tmp/seq"; fail "call sequence with another project present differs"; }
+[ "$(grep -c '^POST /projects$' "$S/reqs")" = 1 ] && ! grep -q 'lively' "$S/reqs" "$S/bodies/"* || fail "another project must never be addressed or written"
+jq -e --arg o "$OID" '.project.name == "casino-uat" and .project.org_id == $o' "$S/bodies/"*"-POST__projects" > /dev/null || fail "the create is casino-uat under the pinned organisation"
+! grep -E '^(PUT|PATCH|DELETE)' "$S/reqs" | grep -q '/projects' || fail "no write to any project"
+pass "real run beside an unrelated project: Neon create of casino-uat under the pinned organisation only, the other project is never addressed"
+# S15 text applies to a failure of the backend create POST itself; the deploy stage text to deploy failures after the secrets
+reset; printf '500\n{}\n' > "$S/r/POST__services__1"; DRY=false expect_fail "backend create failure carries the S15 recovery text" "answered HTTP 500" run
+grep -qF "a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision" "$tmp/o" || fail "S15 text missing after a failed backend create"
+reset; fx POST /services/srv-bk1/deploys 500 '{}'; DRY=false expect_fail "backend deploy POST failure" "answered HTTP 500" run
+grep -qF "backend secrets written, deploy by digest not confirmed: a re-run does not redeploy; redeploy through uat-deploy once the hooks are on uat" "$tmp/o" || fail "deploy stage text missing after a failed deploy POST"
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_failed"}'; DRY=false expect_fail "failed backend deploy" "ended as build_failed" run
+grep -qF "deploy by digest not confirmed" "$tmp/o" || fail "deploy stage text missing after a failed wait"
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"build_in_progress"}'; DRY=false expect_fail "backend never live" "not live after the wait" run; grep -qF "deploy by digest not confirmed" "$tmp/o" || fail "deploy stage text missing after a timeout"
+reset; DRY=false run || fail "the clean real run failed"; ! grep -q 'uat-provision: ' "$tmp/o" || fail "no recovery text on success"
+reset; fx GET /services/srv-bk1/deploys/dep-b1 200 '{"status":"::stop-commands::x"}'; DRY=false expect_fail "deploy status shape is validated before it is printed" "status has an unexpected shape" run
+! shown || fail "a status was echoed with a command form"
+pass "recovery texts: S15 on any failure after a backend create, deploy-not-confirmed from the secrets to the backend wait; deploy status validated"
 
 # ---- the allowlist itself (ids pinned to this run: backend srv-a1, frontend srv-f2, Neon project abc-123-45) ----
 al() { PATH="$tmp/bin:$PATH" bash -c '. "$1"; shift; B_ID=srv-a1; F_ID=srv-f2; NEON_ID=abc-123-45; ORG_CAND=" org-aaa-111 "; allowed "$@"' _ "$LIB" "$@"; }

@@ -17,7 +17,7 @@ UAT_ISSUER="casino-uat"; UAT_AUDIENCE="casino-uat-api"
 # The only env var keys this tool may set on Render (create body and single-key PUT).
 ENV_KEYS=" PORT SPRING_PROFILES_ACTIVE DB_URL DB_USER DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER CASINO_UAT_JWT_ISSUER CASINO_UAT_JWT_AUDIENCE CASINO_ALLOWED_ORIGIN BACKEND_HOST CASINO_ENVIRONMENT "
 CREATE_PUT_KEYS="DB_PASSWORD JWT_PRIVATE_KEY_PEM JWT_PUBLIC_KEY_PEM IDENTITY_HASH_PEPPER"; FORCE_PUT_KEYS="DB_URL DB_USER $CREATE_PUT_KEYS"
-STAGE=""; B_ID=""; F_ID=""; NEON_ID=""; OWNER_ID=""; ORG_ID=""; ORG_CAND=""
+PCOUNT=""; STAGE=""; B_ID=""; F_ID=""; NEON_ID=""; OWNER_ID=""; ORG_ID=""; ORG_CAND=""
 nap() { sleep "${NAP_SECONDS:-5}"; }
 # pinned <srv-id>: the id is one of the two services this run resolved (or just created).
 pinned() { [ -n "${1:-}" ] && { [ "$1" = "${B_ID:-}" ] || [ "$1" = "${F_ID:-}" ]; }; }
@@ -51,6 +51,7 @@ api() { # the -w output is the only status source: it is 000 on a transport fail
   [ "$svc $m $p" != "neon POST /projects" ] || [ -z "$body" ] || jq -e --arg o "${ORG_ID:-}" '$o != "" and .project.org_id == $o' "$body" > /dev/null || die "create refused: org_id is not the pinned Neon organisation"
   [ "$svc $m $p" != "render POST /services" ] || jq -e --arg o "${OWNER_ID:-}" '.ownerId == $o and .image.ownerId == $o' "$body" > /dev/null || die "create refused: ownerId is not the pinned Render owner"
   case "$svc" in render) base="$RENDER_BASE"; key="$RENDER_API_KEY" ;; *) base="$NEON_BASE"; key="$NEON_API_KEY" ;; esac
+  [ "$out" = /dev/null ] || rm -f "$out" # a transport failure must never leave a stale answer for the next jq read
   if [ -n "$body" ]; then
     code="$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/json"\nheader = "Content-Type: application/json"\n' "$key" \
       | curl -q -sS -K - --proto =https --tlsv1.2 --max-time 60 -X "$m" --data-binary @"$body" -o "$out" -w '%{http_code}' "$base$p" 2> /dev/null || true)"
@@ -66,15 +67,17 @@ call() {
   [[ "$code" =~ ^2[0-9][0-9]$ ]] || { [ "$2" != GET ] || safe_detail "$1" "$4" "$3"; die "$1 $2 ${3%%\?*} answered HTTP $code (detail withheld)"; }
 }
 # safe_detail <svc> <outfile> <path>: after a FAILED read-only GET only, prints the provider's error "message" field (nothing else of the body) to stderr:
-# control characters removed, capped at 200 characters, and withheld when it contains either account key or any generated secret line/value. Never for
+# only [A-Za-z0-9 .,;_()/=+-] kept (no colon, hash or bracket, so no workflow command can form), capped at 200 characters, and withheld when it contains
+# either account key, the first 8 characters of either key, any generated secret line or any token of 16 or more [A-Za-z0-9_.-]. Never for
 # connection_uri (it carries the password), never for a non-GET (call checks), never the raw body.
 safe_detail() {
-  local m s f l; [[ "$3" != *connection_uri* ]] || return 0
-  m="$(jq -r '.message? | strings' "$2" 2> /dev/null | head -c 4000 | tr -d '[:cntrl:]')" || return 0; [ -n "$m" ] || return 0
-  for s in "${RENDER_API_KEY:-}" "${NEON_API_KEY:-}"; do [ -z "$s" ] || [[ "$m" != *"$s"* ]] || return 0; done
+  local m c s f l; [[ "$3" != *connection_uri* ]] || return 0
+  m="$(jq -r '.message? | strings' "$2" 2> /dev/null | head -c 4000)" || return 0; c="$(printf '%s' "$m" | LC_ALL=C tr -cd '[:alnum:] .,;_()/=+-')"; [ -n "$c" ] || return 0
+  for s in "${RENDER_API_KEY:-}" "${NEON_API_KEY:-}"; do [ -z "$s" ] || { [[ "$m$c" != *"$s"* && "$m$c" != *"${s:0:8}"* ]] || return 0; }; done
+  ! printf '%s' "$c" | grep -qE '[A-Za-z0-9_.-]{16,}' || return 0
   for f in "${S:-/nonexistent}"/*; do [ -f "$f" ] || continue
-    while IFS= read -r l || [ -n "$l" ]; do [ "${#l}" -lt 8 ] || [[ "$m" != *"$l"* ]] || return 0; done < "$f"; done
-  echo "  $1 error message: $(printf '%s' "$m" | cut -c1-200)" >&2
+    while IFS= read -r l || [ -n "$l" ]; do [ "${#l}" -lt 8 ] || [[ "$m$c" != *"$l"* ]] || return 0; done < "$f"; done
+  echo "  $1 error message: $(printf '%s' "$c" | cut -c1-200)" >&2
 }
 refuse_debug() {
   [ "${RUNNER_DEBUG:-}" != 1 ] && [ "${ACTIONS_STEP_DEBUG:-}" != true ] && [[ $- != *x* ]] || die "debug logging or xtrace is on: refused (it could expose a secret); turn ACTIONS_STEP_DEBUG and RUNNER_DEBUG off"
@@ -83,33 +86,44 @@ mask_json() { local j; j="$(jq -Rs 'rtrimstr("\n")' "$1")"; j="${j#\"}"; j="${j%
 mask_lines() { local l; while IFS= read -r l || [ -n "$l" ]; do [ -z "$l" ] || printf '::add-mask::%s\n' "$l"; done < "$1"; }
 bool() { [[ "${2:-}" =~ ^(true|false)$ ]] || die "$1 must be true or false"; }
 note() { echo "- $*" >> "$W/plan.md"; }
-# neon_org: the Neon account is organisation based (GET /projects needs org_id; Proxy). Sets ORG_ID by API: the one organisation, or when several the
-# one that already holds the project by name; zero, several with none, or several holding it: stop for the owner (no guessing). Then pinned for the run.
+# proj_count <file>: sets PCOUNT to the number of projects named NEON_PROJECT in a Neon project list; stops on any other reply shape (a jq failure is never "holds it" or "absent").
+proj_count() {
+  jq -e '.projects | type == "array"' "$1" > /dev/null 2>&1 || die "Neon project list reply has an unexpected shape: nothing was created"
+  PCOUNT="$(jq -r --arg n "$NEON_PROJECT" '[.projects[] | select(.name? == $n)] | length' "$1")" || die "Neon project list could not be read"
+}
+# neon_org: the Neon account is organisation based (GET /projects needs org_id; verified by dry run 51204919195). Sets ORG_ID by API: the one organisation, or when
+# several the one that already holds the project by name; zero, several with none, or several holding it: stop for the owner (no guessing). Then pinned for the run.
 neon_org() {
-  local o hits="" n=0 ids
+  local o first="" list="" hits=0 hit="" n=0
   call neon GET /users/me/organizations "$W/no.json"
-  ids="$(jq -r '.organizations[]?.id | strings' "$W/no.json")"
-  for o in $ids; do [[ "$o" =~ ^[a-z0-9-]{4,64}$ ]] || die "Neon organisation id has an unexpected shape"; ORG_CAND="$ORG_CAND $o "; n=$((n + 1)); done
+  jq -e '.organizations | type == "array"' "$W/no.json" > /dev/null 2>&1 || die "Neon organisations reply has an unexpected shape"
+  while IFS= read -r o; do
+    [ -n "$o" ] || continue
+    [[ "$o" =~ ^[a-z0-9-]{4,64}$ ]] || die "Neon organisation id has an unexpected shape"
+    [ -n "$first" ] || first="$o"; list="$list$o"$'\n'; ORG_CAND="$ORG_CAND $o "; n=$((n + 1))
+  done < <(jq -r '.organizations[] | (.id? // empty) | strings' "$W/no.json")
   [ "$n" -gt 0 ] || die "the Neon key sees no organisation: owner decision needed, nothing was created"
-  if [ "$n" = 1 ]; then ORG_ID="${ids}"
+  if [ "$n" = 1 ]; then ORG_ID="$first"
   else
-    for o in $ids; do
+    while IFS= read -r o <&3; do
+      [ -n "$o" ] || continue
       call neon GET "/projects?org_id=$o&search=$NEON_PROJECT&limit=100" "$W/np.json"
-      [ "$(jq -r --arg n "$NEON_PROJECT" '[.projects[]? | select(.name == $n)] | length' "$W/np.json")" = 0 ] || hits="$hits $o"
-    done
-    set -- $hits
-    [ "$#" -ge 1 ] || die "the Neon key sees $n organisations and none holds $NEON_PROJECT: owner decision needed (no guess, nothing created)"
-    [ "$#" = 1 ] || die "more than one Neon organisation holds $NEON_PROJECT: owner decision needed"
-    ORG_ID="$1"
+      proj_count "$W/np.json"; [ "$PCOUNT" = 0 ] || { hits=$((hits + 1)); hit="$o"; }
+    done 3<<< "$list"
+    [ "$hits" -ge 1 ] || die "the Neon key sees $n organisations and none holds $NEON_PROJECT: owner decision needed (no guess, nothing created)"
+    [ "$hits" = 1 ] || die "more than one Neon organisation holds $NEON_PROJECT: owner decision needed"
+    ORG_ID="$hit"
   fi
   ORG_CAND=" $ORG_ID "
 }
-# neon_find: sets NEON_ID (empty if absent) in the pinned organisation; exactly one exact-name match or none.
+# neon_find: sets NEON_ID (empty if absent) in the pinned organisation; exactly one exact-name match or none. Only a project named exactly NEON_PROJECT is ever
+# read further or written; any other project of the account (for example the owner's generated-name one) is never touched.
 neon_find() {
+  local cnt
   call neon GET "/projects?org_id=$ORG_ID&search=$NEON_PROJECT&limit=100" "$W/np.json"
-  NEON_ID="$(jq -r --arg n "$NEON_PROJECT" '[.projects[]? | select(.name == $n) | .id] | if length > 1 then "MANY" else (.[0] // "") end' "$W/np.json")"
-  [ "$NEON_ID" != MANY ] || die "more than one Neon project named $NEON_PROJECT"
-  [ -z "$NEON_ID" ] || [[ "$NEON_ID" =~ ^[a-z0-9-]{4,64}$ ]] || die "Neon project id has an unexpected shape"
+  proj_count "$W/np.json"; cnt="$PCOUNT"; [ "$cnt" -le 1 ] || die "more than one Neon project named $NEON_PROJECT"
+  NEON_ID="$(jq -r --arg n "$NEON_PROJECT" '[.projects[] | select(.name? == $n) | .id? // empty | strings] | (.[0] // "")' "$W/np.json")"
+  if [ "$cnt" = 1 ]; then [[ "$NEON_ID" =~ ^[a-z0-9-]{4,64}$ ]] || die "Neon project id has an unexpected shape"; fi
 }
 # render_find <backend|frontend>: sets <PFX>_ID and <PFX>_URL by exact-name lookup; refuses a service that is not an explicitly free web service of the pinned owner.
 render_find() {
@@ -197,8 +211,10 @@ url_check() {
 # compared with the digest if the API returns it (Proxy: the field name is unverified).
 wait_deploy() {
   local i st img last=""
+  [[ "${WAIT_POLLS:-60}" =~ ^[0-9]{1,3}$ ]] || die "WAIT_POLLS must be a number of at most 3 digits"
   for i in $(seq 1 "${WAIT_POLLS:-60}"); do
-    call render GET "/services/$1/deploys/$2" "$W/wd.json" > "$W/wd.log"; st="$(jq -r '.status // "unknown"' "$W/wd.json")"
+    call render GET "/services/$1/deploys/$2" "$W/wd.json" > "$W/wd.log"; st="$(jq -r '.status // "unknown" | strings' "$W/wd.json")"
+    [[ "$st" =~ ^[a-z_]+$ ]] || die "deploy $2: the status has an unexpected shape (detail withheld)"
     [ "$st" = "$last" ] || { echo "  deploy $2: $st"; last="$st"; }
     case "$st" in
       live) img="$(jq -r '[.image.ref?, .image.sha?, .imageUrl?] | map(select(type == "string")) | join(" ")' "$W/wd.json")"
@@ -235,7 +251,9 @@ deploy_digest() {
 }
 # provision: env DRY_RUN FORCE_ROTATE (booleans) BACKEND_DIGEST FRONTEND_DIGEST REGISTRY_OWNER RENDER_API_KEY NEON_API_KEY RUNNER_TEMP.
 provision() {
-  local keyre='^[A-Za-z0-9_.-]{20,200}$'
+  local keyre='^[A-Za-z0-9_.-]{20,200}$' s15 deploy_stage
+  s15="backend created but its secrets are NOT complete: a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision (sessions end, identity hashes break)"
+  deploy_stage="backend secrets written, deploy by digest not confirmed: a re-run does not redeploy; redeploy through uat-deploy once the hooks are on uat"
   guard; refuse_debug; bool dry_run "${DRY_RUN:-}"; bool force_rotate "${FORCE_ROTATE:-}"; validate_inputs
   [[ "${RENDER_API_KEY:-}" =~ $keyre && "${NEON_API_KEY:-}" =~ $keyre ]] || die "environment secrets RENDER_API_KEY and NEON_API_KEY are missing or malformed (owner creates them on environment uat-provision)"
   printf '::add-mask::%s\n' "$RENDER_API_KEY" "$NEON_API_KEY"
@@ -260,14 +278,14 @@ provision() {
     if [ -z "$B_ID" ] || [ "$FORCE_ROTATE" = true ]; then neon_ensure; gen_secrets; fi
     B_DEP=""; F_DEP=""
     if [ -z "$B_ID" ]; then
-      render_create backend; STAGE="backend created but its secrets are NOT complete: a re-run will not write them; recovery needs force_rotate=true and a recorded owner decision (sessions end, identity hashes break)"
-      url_check backend; put_keys $CREATE_PUT_KEYS; STAGE=""; deploy_digest backend
+      STAGE="$s15"; render_create backend
+      url_check backend; put_keys $CREATE_PUT_KEYS; STAGE="$deploy_stage"; deploy_digest backend
     elif [ "$FORCE_ROTATE" = true ]; then
       STAGE="rotation incomplete: re-run with force_rotate=true (private and public key may be a mismatched pair until it completes)"
-      put_keys $FORCE_PUT_KEYS; STAGE=""; deploy_digest backend
+      put_keys $FORCE_PUT_KEYS; STAGE="$deploy_stage"; deploy_digest backend
     fi
     if [ -z "$F_ID" ]; then render_create frontend; url_check frontend; deploy_digest frontend; fi
-    [ -z "$B_DEP" ] || wait_deploy "$B_ID" "$B_DEP" "$BACKEND_DIGEST"; [ -z "$F_DEP" ] || wait_deploy "$F_ID" "$F_DEP" "$FRONTEND_DIGEST"
+    [ -z "$B_DEP" ] || { wait_deploy "$B_ID" "$B_DEP" "$BACKEND_DIGEST"; STAGE=""; }; [ -z "$F_DEP" ] || wait_deploy "$F_ID" "$F_DEP" "$FRONTEND_DIGEST"
     note "result: frontend $F_URL (give it to uat-smoke as base_url), backend $B_URL"
   fi
   cat "$W/plan.md"; { echo "### UAT provision (dry_run=$DRY_RUN)"; cat "$W/plan.md"; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
