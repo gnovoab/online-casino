@@ -181,7 +181,7 @@ The `uat` profile and `UatStartupValidator` stay in the code and are inert unles
 
 ### 7.4 API provisioning with account keys (owner directive of 22 December 2026, recorded on #240)
 
-Agents create the two Render services and the Neon project by API, so the owner does not build them by hand. A `uat-provision` workflow (DevOps / CI-CD, not yet built) implements this section. Vendor behaviour below is Proxy or Unavailable until the first run.
+Agents create the two Render services and the Neon project by API, so the owner does not build them by hand. The `uat-provision` workflow (`.github/workflows/uat-provision.yml`, DevOps / CI-CD) implements this section. Vendor behaviour below is Proxy or Unavailable until the first run.
 
 **Environment `uat-provision`** (created and protected before any secret is added; a dispatch to a missing environment auto-creates it unprotected, §7.1.1):
 
@@ -207,12 +207,12 @@ Agents create the two Render services and the Neon project by API, so the owner 
 
 **Allowlisted calls.** The script sends only these and fails before sending anything else:
 - Render: list owners; list and read services by name; create a free-plan Frankfurt web service from an existing image `ghcr.io/gnovoab/casino-*@sha256:<digest>`; set environment variables of `casino-uat-backend` and `casino-uat-frontend` **one key per call** (`PUT /services/{id}/env-vars/{key}`), only for a named allowlist of keys fixed in the script; trigger and read deploys of those two services.
-- Neon: list and read projects; create project `casino-uat` in AWS Frankfurt; read its branches, endpoints, databases and roles; read the direct (non-pooler) connection details; reveal the role password; reset it only with `force_rotate=true`.
+- Neon: list and read projects; create project `casino-uat` in AWS Frankfurt; read its branches, endpoints, databases and roles; read the direct (non-pooler) connection details; read the role password through the connection URI; the script never calls the password reset.
 - **NEVER:** any `DELETE`, including Neon project, branch and role delete; Render service suspend and resume; one-off jobs (`/jobs`); bulk env-var replace (the replace-all `PUT /services/{id}/env-vars`); reading env-var values; Render registry credentials and secret files; Neon `api_keys` and any API key create, list or revoke; billing, plan or payment; members, invitations, teams, organisation, project sharing or transfer; custom domains; any resource other than the three named above. Teardown stays with the owner (§7.3).
 
 **Controlled exception for secrets.** This replaces the go-live runbook rule that the owner generates the JWT key pair and pepper and pastes them and the DB password into Render by hand. Inside the provisioning step only, the JWT RSA key pair and the identity pepper are generated on the runner and the DB password is fetched from Neon. Each value is masked line by line (`::add-mask::` per line; a multi-line PEM is not masked as one value) and also in its JSON-escaped form (the PEM with `\n` escapes, as sent in a request body), sent straight to Render as an environment variable of `casino-uat-backend`, and never leaves the step: no output, artifact, summary, cache, log or file outside the step's temporary directory, which is deleted at step end. `JWT_PUBLIC_KEY_PEM` is the only non-secret value.
 - **Idempotency never reads a value.** The secrets (JWT key pair, pepper, DB password) are written only when this run created `casino-uat-backend`, or when `force_rotate=true`; on any other run they are left untouched.
-- **`force_rotate=true`** needs a recorded owner decision before dispatch, not only the gate click (a new key pair ends all sessions; a new pepper breaks existing identity hashes, acceptable on synthetic data only).
+- **`force_rotate=true`** re-reads the DB credentials and never resets the DB password. It needs a recorded owner decision before dispatch, not only the gate click (a new key pair ends all sessions; a new pepper breaks existing identity hashes, acceptable on synthetic data only).
 - **Workflow rules.** No `set -x` or other shell tracing; secrets reach `curl` by stdin or by a file in the step's temporary directory, never on the command line; response bodies of env-var and password calls are never printed (status code only); a `trap` deletes the temporary directory on failure as well as on success.
 
 **Key lifetime.** The owner revokes both keys in the vendor consoles and deletes both secrets no later than the morning after the first provisioning run, and in any case by 5 January 2027 or the first public exposure (§4.6), whichever is earlier, and before #276 lands. Later deploys return to the deploy hooks (`uat-deploy`, §6). Re-provisioning needs new keys and a new owner decision.
@@ -231,7 +231,7 @@ Agents create the two Render services and the Neon project by API, so the owner 
 - **S14 Create body.** The Render create call carries no secret values in its `envVars` body.
 - **S15 Partial failure.** If a run creates `casino-uat-backend` and fails before writing its secrets, a re-run does not write them (fail-safe). Recovery needs `force_rotate=true` and a recorded owner decision; the runbook documents this.
 
-**Residual risks (stated; owner acceptance pending with the directive record):**
+**Residual risks (stated; owner acceptance pending; not covered by the #240 directive record):**
 - Shared owner login: an agent could in principle approve the `uat-provision` gate. "Agents never approve" is a process rule, not a technical control (§6, §7.1.1).
 - Any workflow merged to `main` that declares `environment: uat-provision` can read both keys after one owner approval of its gate.
 - While the keys exist, a bad change on `main` or a wrong call could act on the whole vendor account. The allowlist is in our code, not a vendor-side limit; UAT-only, card-free accounts and the short key lifetime bound the damage.
