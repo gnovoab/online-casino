@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { replaceStoredSession, wipeSession } from "../../auth/sessionStore";
+import { getExcluded, replaceStoredSession, wipeSession } from "../../auth/sessionStore";
 import { slotConfig } from "../../test/slotTestData";
 import { useSpin } from "./useSpin";
 
@@ -406,5 +406,85 @@ describe("useSpin", () => {
     await spin(result);
     await act(async () => result.current.refresh());
     expect(result.current.phase).toBe("check-failed");
+  });
+
+  const excluded = problem(403, "SELF_EXCLUDED");
+
+  it.each<[string, Record<string, Reply[]>]>([
+    ["the spin", { [`POST ${ROUNDS}`]: [excluded] }],
+    ["the previous-spin check", { [`GET ${LATEST}`]: [excluded] }],
+  ])("starts no request after 403 SELF_EXCLUDED on %s", async (refused, routes) => {
+    const fetchFn = serve(routes);
+    const refetchBalance = vi.fn();
+    const changed = vi.fn();
+    window.addEventListener("casino:balance-changed", changed);
+    const { result } = renderHook(() => useSpin(slotConfig, refetchBalance, vi.fn()));
+    if (refused === "the spin") {
+      await waitFor(() => expect(result.current.phase).toBe("ready"));
+      changed.mockClear();
+      refetchBalance.mockClear();
+      await spin(result);
+    }
+    await waitFor(() => expect(getExcluded()).toBe(true));
+    await act(async () => {});
+    window.removeEventListener("casino:balance-changed", changed);
+
+    expect(fetchFn).toHaveBeenCalledTimes(refused === "the spin" ? 2 : 1);
+    expect(refetchBalance).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Reply]>([
+    ["settles", settled],
+    ["needs a history read", problem(409, "ACTIVE_ROUND_IN_PROGRESS")],
+  ])("starts no request when the spin %s after unmount", async (_name, late) => {
+    const fetchFn = serve({ [`POST ${ROUNDS}`]: [late] });
+    let release = () => {};
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      const reply = fetchFn(url, init);
+      if (url !== ROUNDS) return reply;
+      return new Promise<Response>((resolve) => {
+        release = () => resolve(reply);
+      });
+    });
+    const refetchBalance = vi.fn();
+    const { result, unmount } = renderHook(() => useSpin(slotConfig, refetchBalance, vi.fn()), {
+      reactStrictMode: true,
+    });
+    await waitFor(() => expect(result.current.phase).toBe("ready"));
+    await spin(result);
+    const sent = fetchFn.mock.calls.length;
+    refetchBalance.mockClear();
+    unmount();
+    await act(async () => release());
+
+    expect(fetchFn).toHaveBeenCalledTimes(sent);
+    expect(refetchBalance).not.toHaveBeenCalled();
+  });
+
+  it("clears only a bet problem on a bet change", async () => {
+    const { result } = await open({
+      [`POST ${ROUNDS}`]: [problem(422, "INSUFFICIENT_FUNDS"), "offline"],
+    });
+    await spin(result);
+    act(() => result.current.changeBet());
+    expect(result.current.notice).toBeNull();
+
+    await spin(result);
+    act(() => result.current.changeBet());
+    expect(result.current.notice?.text).toMatch(/will not spin twice/);
+  });
+
+  it("marks how a round arrived", async () => {
+    const { result } = await open({
+      [`GET ${LATEST}`]: [ok(round("PAYOUT_PENDING"))],
+      [`GET ${BY_ID}`]: [settled],
+      [`POST ${ROUNDS}`]: [settled],
+    });
+    expect(result.current.source).toBe("recovered");
+    await act(async () => result.current.refresh());
+    expect(result.current.source).toBe("payout");
+    await spin(result);
+    expect(result.current.source).toBe("spin");
   });
 });
