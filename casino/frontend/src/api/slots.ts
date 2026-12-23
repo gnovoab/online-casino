@@ -1,14 +1,52 @@
 import { apiRequest } from "./client";
 
 /**
- * Hand-written subset of `GameConfigResponse` from
- * `casino-games/slot-engine/openapi.yaml`, limited to the fields the route reads.
- * Not generated: not covered by `npm run api:check`.
+ * Hand-written subset of `casino-games/slot-engine/openapi.yaml`, limited to the
+ * fields the route reads. Not generated: not covered by `npm run api:check`.
  */
 export interface SlotGameConfig {
   gameId: string;
   displayName: string;
+  costInCredits: number;
+  gridDimensions: { reelCount: number; reelHeights: number[] };
+  paylines: { paylineId: string; rows: number[] }[];
+  symbols: { id: string; label: string }[];
+  coinValuesMinorUnits: number[];
+  defaultCoinValueMinorUnits: number;
 }
+
+const STATUSES = [
+  "INITIATED",
+  "WAGER_UNKNOWN",
+  "PAYOUT_PENDING",
+  "SETTLED",
+  "FAILED",
+  "RECONCILIATION_REQUIRED",
+] as const;
+
+export interface LineWin {
+  paylineId: string;
+  symbolId: string;
+  matchCount: number;
+  lineWinMinorUnits: number;
+}
+
+export interface SlotRound {
+  roundId: string;
+  status: (typeof STATUSES)[number];
+  totalWin: number | null;
+  balanceAfterWager: number | null;
+  balanceAfterPayout: number | null;
+  /** `grid[reel][row]`; set only on `SETTLED` and `PAYOUT_PENDING`. */
+  grid: string[][] | null;
+  lineWins: LineWin[];
+}
+
+type Step = Partial<LineWin> & { type?: string; grid?: string[][] };
+
+const headers = { "X-Casino-Client": "web" };
+const base = (gameId: string) => `/v1/slots/${encodeURIComponent(gameId)}`;
+const isMoney = (value: unknown) => value === null || Number.isFinite(value);
 
 export async function getSlotConfig(gameId: string, signal?: AbortSignal): Promise<SlotGameConfig> {
   const config = await apiRequest<SlotGameConfig>(
@@ -16,7 +54,77 @@ export async function getSlotConfig(gameId: string, signal?: AbortSignal): Promi
     `/v1/slots/${encodeURIComponent(gameId)}/config`,
     { headers: { "X-Casino-Client": "web" }, signal },
   );
-  if (typeof config?.displayName !== "string" || !config.displayName)
+  if (
+    !config?.displayName ||
+    !Number.isInteger(config.costInCredits) ||
+    !Array.isArray(config.gridDimensions?.reelHeights) ||
+    !Array.isArray(config.paylines) ||
+    !config.symbols?.length ||
+    !config.coinValuesMinorUnits?.includes(config.defaultCoinValueMinorUnits)
+  )
     throw new Error("Malformed slot config response");
   return config;
+}
+
+/** Validates a `RoundResponse` before any of it reaches the balance or the screen. */
+function toRound(raw: unknown, config: SlotGameConfig): SlotRound {
+  const round = raw as SlotRound & { currency?: string; steps?: Step[] | null };
+  const fail = () => new Error("Malformed round response");
+  if (
+    typeof round?.roundId !== "string" ||
+    !STATUSES.includes(round.status) ||
+    round.currency !== "PLAY" ||
+    ![round.totalWin, round.balanceAfterWager, round.balanceAfterPayout].every(isMoney)
+  )
+    throw fail();
+  if (round.status !== "SETTLED" && round.status !== "PAYOUT_PENDING")
+    return { ...round, grid: null, lineWins: [] };
+
+  const steps = Array.isArray(round.steps) ? round.steps : [];
+  const grid = steps[0]?.type === "SPIN_LAND" ? steps[0].grid : undefined;
+  const { reelCount, reelHeights } = config.gridDimensions;
+  const lineWins = steps.filter((step) => step.type === "PAYLINE_WIN") as LineWin[];
+  if (
+    grid?.length !== reelCount ||
+    !grid.every((reel, i) => reel.length === reelHeights[i]) ||
+    !steps.some((step) => step.type === "ROUND_COMPLETE") ||
+    !lineWins.every((win) => Number.isInteger(win.lineWinMinorUnits)) ||
+    round.totalWin === null ||
+    (round.status === "SETTLED" && round.balanceAfterPayout === null)
+  )
+    throw fail();
+  return { ...round, grid, lineWins };
+}
+
+/** `null` is `204`: this player has never played this game. */
+export async function getLatestRound(
+  gameId: string,
+  config: SlotGameConfig,
+): Promise<SlotRound | null> {
+  const raw = await apiRequest<unknown>("GET", `${base(gameId)}/rounds/latest`, { headers });
+  return raw === undefined ? null : toRound(raw, config);
+}
+
+export async function getRound(
+  gameId: string,
+  roundId: string,
+  config: SlotGameConfig,
+): Promise<SlotRound> {
+  const path = `${base(gameId)}/rounds/${encodeURIComponent(roundId)}`;
+  return toRound(await apiRequest<unknown>("GET", path, { headers }), config);
+}
+
+/** The server decides the outcome; the body carries the bet only. */
+export async function postSpin(
+  gameId: string,
+  coinValueMinorUnits: number,
+  idempotencyKey: string,
+  config: SlotGameConfig,
+): Promise<SlotRound> {
+  const raw = await apiRequest<unknown>("POST", `${base(gameId)}/rounds`, {
+    headers,
+    idempotencyKey,
+    body: { coinValueMinorUnits },
+  });
+  return toRound(raw, config);
 }
