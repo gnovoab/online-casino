@@ -1,8 +1,8 @@
 # ADR-008: Hosted UAT Topology, Trust Boundaries, Client-IP Contract, Expand/Contract Rule, Expiry and Teardown
 
-- **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 21 December 2026 (sources in §9); this ADR records them, it does not make new ones. §11 item 2 (`uat-release` environment) was **resolved by owner decision on 22 December 2026** (§7.1.1); synthetic journey accounts were **approved by owner decision on 23 December 2026** (§7.5); two items remain **OPEN** and undecided and are listed in §11 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
+- **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 21 December 2026 (sources in §9); this ADR records them, it does not make new ones. §11 item 2 (`uat-release` environment) was **resolved by owner decision on 22 December 2026** (§7.1.1); synthetic journey accounts were **approved by owner decision on 23 December 2026** (§7.5); adding `slot-engine` was **approved by owner decision on 23 December 2026** (D1 to D4, §12.1; the design in §12 is proposed and not built); the items still **OPEN** are listed in §11 and §12.12 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
 - **Date:** 21 December 2026, last amended 23 December 2026.
-- **Changelog:** 23 December 2026: new §7.5 synthetic journey accounts (owner decision); §11 item 4 (weekly schedule) opened. 22 December 2026: §11 item 2 resolved (§7.1.1); setup-check wording corrected (Security L7); R3 agent dispatch (§6); new §7.4 API provisioning (directive recorded on #240 comment 7970850587); revisions 1 to 3 per the Security Reviewer and Code Reviewer findings on online-casino PR #134.
+- **Changelog:** 23 December 2026: new §12, Slots in hosted UAT (owner decisions D1 to D4), with open items S1 to S7. 23 December 2026: new §7.5 synthetic journey accounts (owner decision); §11 item 4 (weekly schedule) opened. 22 December 2026: §11 item 2 resolved (§7.1.1); setup-check wording corrected (Security L7); R3 agent dispatch (§6); new §7.4 API provisioning (directive recorded on #240 comment 7970850587); revisions 1 to 3 per the Security Reviewer and Code Reviewer findings on online-casino PR #134.
 - **Author Role:** Software Architect (`agents/02-design/architect.md`), with the DevOps / CI-CD design revision 2 (`agents/03-build/devops-cicd.md`) as input
 - **Work Item:** [ai-task-board#279](https://github.com/gnovoab/ai-task-board/issues/279) (design: [#240](https://github.com/gnovoab/ai-task-board/issues/240))
 - **Supersedes / Extends:** Extends `ADR-005` in [`architecture-phase-1.md`](architecture-phase-1.md) (same-site cookie constraint, Slice 1.4 edge controls). Supersedes nothing.
@@ -23,7 +23,7 @@ UAT needs the casino frontend and backend on public free-tier hosting for a shor
 
 ## 2. Decision
 
-**Topology (a):** two Render web services, each running one container image from GHCR, deployed by digest.
+**Topology (a)** (§12 proposes a third service, `slot-engine`; not built): two Render web services, each running one container image from GHCR, deployed by digest.
 
 - **Frontend service:** an nginx container (base image pinned by digest, owner decision; the node build stage is digest-pinned too, design revision 2 input) serves the built SPA and proxies `/v1/` only, same-origin, to the backend's public HTTPS URL. nginx sets every security header from one shared snippet, and rewrites `index.html` once at container start to inject the marker (allowlist `{uat, empty}`, fail closed on any other value or marker count). nginx verifies the backend TLS certificate and host (#269).
 - **Backend service:** the Spring Boot image running the `uat` profile (`SPRING_PROFILES_ACTIVE=uat`, `UatStartupValidator`).
@@ -170,7 +170,7 @@ Configured settings (Verified by read-only API on 22 December 2026):
 The order matters:
 
 1. Set `UAT_ENABLED=false` and cancel any queued, waiting and in-progress `uat-*` workflow runs ([#330](https://github.com/gnovoab/ai-task-board/issues/330)).
-2. Delete the two Render services and the Neon project (in the vendor consoles; the provisioning job never deletes, §7.4).
+2. Delete the two Render services (three once §12 is deployed) and the Neon project (in the vendor consoles; the provisioning job never deletes, §7.4).
 3. Delete the environments `uat`, `uat-data`, `uat-provision` (with their secrets) and `uat-release`; revoke any Neon or Render API key that still exists.
 4. Keep or delete the GHCR packages. GHCR package and attestation teardown stays owner-only.
 5. Delete the repository variables `UAT_ENABLED` and `UAT_EXPIRES_ON` last. A missing variable fails the guard closed (`window()`, `uat-release.sh` lines 21-26). Deleting the environments while the variables still allow runs would let a dispatch from `main` auto-create `uat-release` unprotected and publish without approval.
@@ -299,9 +299,187 @@ Owner decision, verbatim: "Approved: synthetic test accounts with example.invali
 
 ## 11. Open Items for the Code Owner
 
-Items 1, 3 and 4 are **OPEN** and undecided. This ADR does not decide them; the Code Owner does, at or before sign-off. Item 2 is resolved.
+Items 1, 3 and 4 are **OPEN** and undecided. The open items for Slots are in §12.12. This ADR does not decide them; the Code Owner does, at or before sign-off. Item 2 is resolved.
 
 1. **OPEN: probe P3 outcome.** If the frontend path shows separate buckets instead of one shared bucket (§4.5), no rule exists. The owner needs to choose one.
 2. **RESOLVED by owner decision on 22 December 2026: `uat-release` environment.** The `uat-release` publish path is gated by its own protected environment `uat-release` (on the `push` job): no secrets, the owner as the only required reviewer, prevent self-review off, admin bypass off, deployment branches `protected_branches` (equivalent to `main` only while `main` is the ONLY protected branch; not checked by the setup check, proposed W1b [#331](https://github.com/gnovoab/ai-task-board/issues/331)). The environment is not what blocks a run; the fail-closed repository-variable guard is. A credential-free read-only setup check reports the checked settings and lists what it does not check, and renewal is pull-based. Details and record: §7.1.1, §7.2, §9.
 3. **OPEN: rollback-limit wording.** "A rollback never reverts the schema; if N-1 cannot run on the current schema no rollback is possible and the owner decides" (§6) is derived from the expand/contract rule, not an explicit owner decision. It is PROVISIONAL until the owner confirms it at sign-off.
 4. **OPEN: weekly journey schedule.** §7.5 lists a weekly schedule trigger, which the 23 December 2026 decision does not name. §7.2 says no scheduled workflow is added (the framework allows no scheduler or daemon). Until the owner decides, the journey workflow runs on manual dispatch and `workflow_run` only.
+
+## 12. Slots in Hosted UAT (amendment of 23 December 2026)
+
+**Status: Proposed. Nothing in this section is built or deployed.** Sections 1 to 11 describe the two-service UAT as it runs today and stay in force. Where this section changes one of them, the change applies only once the PR that implements it is merged. Work items: [#345](https://github.com/gnovoab/ai-task-board/issues/345) (design), [#428](https://github.com/gnovoab/ai-task-board/issues/428) (deploy prep).
+
+### 12.1 What the Code Owner decided
+
+On 23 December 2026 the owner answered "yes, approved" to the coordinator's recommendations D1 to D4. The wording below is the coordinator's summary, not owner text; the board record is to be linked here before merge.
+
+| Id | Decision |
+| --- | --- |
+| **D1** | Add Slots to this ADR. This opens casino's internal wallet API on a public URL protected only by a service token, for UAT with synthetic data. |
+| **D2** | One database role for the Slots database in UAT, extending the casino waiver [#245](https://github.com/gnovoab/ai-task-board/issues/245). |
+| **D3** | Fix [#163](https://github.com/gnovoab/ai-task-board/issues/163) before the Slots wallet client is enabled. |
+| **D4** | Build the spin screen. |
+
+Merges and `uat-*` environment approvals stay with the owner. Everything else in this section is a design proposal for review; choices that need the owner are in §12.12.
+
+### 12.2 Problem and topology
+
+`slot-engine` is a separate Spring Boot service with its own database. It verifies player tokens against casino's JWKS and moves money only through casino's `/v1/internal/wallets/**`. UAT has neither the service nor an open internal API: `application-uat.yml` sets `internal-services.enabled: false` and `UatStartupValidator` refuses to start with `true`.
+
+**Proposal:** a third Render web service, `casino-uat-slot-engine` (free plan, Frankfurt, one instance, image by digest, auto deploy off, health check `/actuator/health`), and a second database, `slot_engine`, in the existing Neon project `casino-uat`.
+
+```mermaid
+flowchart LR
+  B[Browser] -->|HTTPS| N[nginx frontend]
+  N -->|"/v1/slots/"| S[slot-engine, uat profile]
+  N -->|"other /v1/, except /v1/internal"| J[casino backend, uat profile]
+  S -->|"JWKS; /v1/internal/wallets/** with service token, public URL"| J
+  T[Any direct caller] -->|HTTPS| J
+  T -->|HTTPS| S
+  J --> D1[(Neon: neondb)]
+  S --> D2[(Neon: slot_engine)]
+```
+
+| Alternative | Why not proposed |
+| --- | --- |
+| Render private network between the services | Free web services cannot receive private network traffic (Proxy: Render docs). Needs a paid plan; UAT accounts are card-free (§7.4). |
+| Run slot-engine inside the casino container | One failure domain and one digest for two artefacts, as rejected in §3 (d). |
+| Slots tables in the casino database | Rejected by ADR-SL-01 (`casino-games/slot-engine/architecture.md` §5). |
+| A second Neon project for Slots | Better isolation and its own compute allowance, but the approved scope is the same project. Kept as the fallback if §12.4 isolation is refused. |
+
+### 12.3 Trust boundaries: the internal wallet API becomes public (D1)
+
+- **nginx denies it.** Locations for `/v1/internal` and `/v1/internal/` return 404 at the edge and never reach an upstream. nginx matches the normalised path but forwards the raw one, so tests must cover encoded letters, `%2F`, `..`, double slashes, `;` parameters and double encoding.
+- **The edge deny is not a boundary.** The API stays reachable by anyone on the backend's direct `*.onrender.com` URL. There, only the application's own controls protect it.
+- **Controls that already exist (Verified in code):** RS256 service token with issuer, audience `casino-wallet-internal`, `kid`, UUID `jti` and a lifetime limit; per-service rate limit and bulkhead; 8 KB body cap; `allowed-game-ids` limited to `classic-3reel`; wager cap 1,000.00 and payout cap 250,000.00.
+- **Residual risks (for the Security Reviewer and exposure record [#244](https://github.com/gnovoab/ai-task-board/issues/244)):**
+  - A stolen Slots signing key can debit or credit any UAT player within the caps. Data is synthetic and credits are play money.
+  - `jti` is checked for shape only; no replay store was found in the filter. Within its lifetime a captured token can be reused, limited by TLS, the 60 s lifetime Slots uses and wallet idempotency.
+  - Requests with bad tokens are rejected before the per-service limiter, so no per-IP limit applies to them.
+  - The switch opens every internal route, including `refunds`, which Slots does not call today (§12.12).
+- **Validator change, not removal.** `UatStartupValidator` may accept `internal-services.enabled=true` only when exactly one client, `slot-engine`, is configured with a non-blank key, the exact game list above and caps no higher than today's. Every other uat rule stays.
+- **On/off switch.** The setting lives in the committed `uat` profile, not in a Render variable. Opening the API is a reviewed release; closing it is a deploy or rollback by digest, with no account key needed.
+- **Slots direct URL.** It is public too. Only health is open; `/v1/slots/**` needs a player token. The Slots rate limit is per player, so unauthenticated calls have no limit there.
+- §4.2 is unchanged: neither service widens `internal-proxies`.
+
+### 12.4 Database (D2)
+
+- Same project and direct endpoint, separate database `slot_engine`, separate Flyway history. Slots never receives the casino database name or password.
+- **Migration blocker (Verified):** `V1__create_game_rounds.sql` ends with `GRANT ... TO slot_engine_app`, so it fails if that role does not exist. The app also requires `FLYWAY_DB_USER` and `FLYWAY_DB_PASSWORD`.
+- **Proposal:** the single role is named `slot_engine_app`, owns `slot_engine`, and fills both the runtime and Flyway settings. No applied migration is edited.
+- **What D2 gives up:** a Slots compromise can alter the Slots schema, as #245 already accepts for casino.
+- **What D2 did not mention:** a role created through the Neon API joins `neon_superuser`, which can read and write all data (Proxy: Neon docs). A Slots compromise could therefore reach the casino database too. Avoiding that needs a role created by SQL. This is open (§12.12).
+- **Waiver expiry conflict.** #245 records that the waiver expires at the first hosted deploy, backstop 2027-01-31. The hosted smoke passed on 23 December 2026 (run 51299532785), so that event appears to have happened. D2 extends the scope but states no new date; the owner must set one in writing.
+- The expand/contract rule (§6) applies to each database separately. Slots must pin `ignoreMigrationPatterns("*:future")` as casino does (#278).
+
+### 12.5 Auth, JWKS and service keys
+
+| Setting (slot-engine) | UAT value | Kind |
+| --- | --- | --- |
+| `SPRING_PROFILES_ACTIVE`, `PORT` | `uat`, `8080` | plain |
+| `SLOT_AUTH_ISSUER`, `SLOT_AUTH_AUDIENCE` | `casino-uat`, `casino-uat-api` (must equal casino's) | plain |
+| `SLOT_JWKS_URL` | `https://casino-uat-backend.onrender.com/.well-known/jwks.json` | plain |
+| `SLOT_WALLET_BASE_URL` | `https://casino-uat-backend.onrender.com` | plain |
+| `DB_URL`, `DB_USER`, `FLYWAY_DB_USER` | direct endpoint, `sslmode=verify-full`; `slot_engine_app` | plain |
+| `DB_PASSWORD`, `FLYWAY_DB_PASSWORD` | same Neon password | **secret** |
+| `SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM` | RSA key generated in provisioning | **secret** |
+| `SLOT_WALLET_SIGNING_PUBLIC_KEY_PEM` | its public half | public |
+
+- casino's backend gets one new variable, `SLOT_ENGINE_PUBLIC_KEY_PEM` (public). The Slots key pair is separate from the player JWT pair and used nowhere else.
+- Slots needs its own `uat` profile and fail-closed startup validator, matching casino's rules: no `dev` profile, no default issuer or audience, HTTPS JWKS and wallet URLs on the exact casino UAT host, a direct Neon host with `verify-full`, and the wallet and sweeper flags equal.
+- **D3 gate:** `slot.wallet.enabled` and `slot.sweeper.enabled` stay `false` in the `uat` profile until the #163 fix is merged. They are turned on together in a later release. The 18 December 2026 owner direction on #163 asks for the same order.
+
+### 12.6 Provisioning allow-list changes (extends §7.4)
+
+Everything in §7.4 stays: owner gate, `uat-provision` keys, GET-only dry run, pinned ids, one key per PUT, no secret in a create body, masking, and the **NEVER** list. The additions are exact:
+
+- **Render:** the service name `casino-uat-slot-engine` in the lookup, create and deploy calls; image `ghcr.io/gnovoab/casino-slot-engine@sha256:<digest>` only.
+- **Render variables, pinned per service** (today one shared key list applies to the backend only): the §12.5 keys on slot-engine; `SLOT_ENGINE_PUBLIC_KEY_PEM` on the backend; `SLOT_BACKEND_HOST` on the frontend. No other key on an existing service.
+- **Neon:** read the project's branches, and list and create on its default branch only the role `slot_engine_app` and the database `slot_engine`; read the connection URI for exactly that pair, not pooled. Password reset stays forbidden.
+- **Idempotency.** Secrets are written only when the run creates slot-engine. The casino JWT pair, pepper and database password are never touched, so adding Slots ends no session.
+- **Partial failure.** If a run stops between writing the private key and the public key, the pair does not match and wallet calls fail closed. Recovery is a separate `rotate_slot_key` input that rewrites only the Slots pair. Like `force_rotate`, it needs its own recorded owner decision.
+- **Keys.** The 23 December directive on [#374](https://github.com/gnovoab/ai-task-board/issues/374) is to revoke the account keys once smoke passes, and it has passed. Under §7.4 re-provisioning needs new keys and a new owner decision (§12.12).
+- **Owner step after provisioning:** paste the third deploy hook as `UAT_RENDER_SLOT_HOOK` on environment `uat`, unless [#393](https://github.com/gnovoab/ai-task-board/issues/393) automates hooks first.
+
+### 12.7 Images, scan and attestation (extends §6)
+
+- `uat-release` builds, scans, attests and tags **three** images from one commit in one run: `casino-backend`, `casino-frontend`, `casino-slot-engine`. The CRITICAL/HIGH scan stays blocking for each, with no ignore list.
+- `slot-engine` joins the required CI checks for the released commit. Its job always runs in full on pushes to `main` (Verified: `detect-slot-engine-changes.sh`).
+- **Blockers today (Verified):** the Slots `Dockerfile` base images are not pinned by digest, so the release pin check would refuse it; CI neither builds nor scans a Slots image; Tomcat 11.0.27 carries CVE-2026-118028 until [PR #150](https://github.com/gnovoab/online-casino/pull/150) merges.
+- F4 and F5 apply to all three digests: valid attestation, same release run, same revision, all different, and an exact match with the manifest.
+
+### 12.8 Deploy and rollback with three digests
+
+- `uat-deploy` takes three digests and requires all three hooks before it triggers anything. A dry run stays the default.
+- **Deploy order:** backend, slot-engine, frontend. **Rollback order:** frontend, slot-engine, backend. Callers are therefore never newer than the API they call.
+- Hooks trigger deploys but do not wait for them, so order alone does not prevent a short overlap. Every release must work with the previous version of its neighbours.
+- Records gain a slot-engine digest and deploy id under a new schema version. A partial failure records which services were triggered.
+- **Rolling back to a release from before Slots** (two digests) must be an explicit choice, never inferred. The old frontend has no Slots route and the old backend refuses the internal API. slot-engine keeps running, because no job may suspend or delete it, and its open rounds stay unsettled. The plan must say so before the owner approves.
+- Smoke failure still triggers nothing automatically (§6). The dispatch forms allowed for agents change with the new inputs and need the same Security review as before (R3, §6).
+
+### 12.9 Edge routing (extends §5)
+
+- `location ^~ /v1/slots/` proxies to `SLOT_BACKEND_HOST` with the same TLS verification, Origin check, body limit, cleared forwarding headers and security headers as `/v1/`. It also drops the `Cookie` header; Slots uses only the bearer token.
+- The container guard validates `SLOT_BACKEND_HOST` like `BACKEND_HOST` and refuses to start without it. The variable must therefore exist before the new frontend is deployed.
+- The spin screen (D4) is part of the casino frontend, on the same origin. The CSP is not relaxed; the Slots bridge contract already requires this.
+- The lobby offers the game only through a same-origin `launchPath` ([PR #91](https://github.com/gnovoab/online-casino/pull/91), open).
+
+### 12.10 Free-tier limits and failure behaviour
+
+Vendor figures come from public documentation read on 23 December 2026; none was tested on our accounts.
+
+| Limit or behaviour | Effect with Slots | Label |
+| --- | --- | --- |
+| Render: 750 free instance hours per workspace per month; all free services are suspended when they run out | Three services share the hours, about 250 each. Exhausting them takes casino down too | Proxy |
+| Render: sleeps after 15 idle minutes, about one minute to wake | Up to three cold starts plus Neon before the first spin | Proxy |
+| Neon Free: 100 compute hours per project per month, sleeps after 5 idle minutes | Both databases share the allowance. The sweeper polls every 30 s, so Neon stays awake while Slots runs | Proxy |
+| Slots memory use and start time on the free plan | Not measured | Unavailable |
+| Real hours left this month; Render egress shared with other tenants | Read on the dashboard; not observable | Unavailable |
+
+| Failure | Behaviour |
+| --- | --- |
+| casino asleep, no cached JWKS key | Slots answers 503 (JWKS read timeout 2 s) until casino wakes; never skips verification |
+| casino asleep during a wager | The 3 s timeout is ambiguous: the round becomes `WAGER_UNKNOWN`, no spin, resolved later by ledger lookup |
+| Slots asleep with a pending payout | The sweeper does not run. The payout waits for the next wake; after 20 h it halts as `RECONCILIATION_REQUIRED` (Proxy) |
+| Slots down | `/v1/slots/` returns 502 from nginx; login, wallet and lobby keep working |
+
+Hikari `minimum-idle: 0` and the 90 s first-connection wait are carried over from casino's `uat` profile. No keep-alive ping is added.
+
+### 12.11 Smoke, teardown and delivery order
+
+**Smoke additions** (still no credential, no account, no write):
+
+1. slot-engine wakes within its own time budget; the job timeout grows to fit.
+2. `GET /v1/slots/classic-3reel/config` through the frontend returns 401, with proof that slot-engine answered. casino can also return 401, so the status alone is not enough.
+3. `/v1/internal/` through the frontend returns the edge 404, plain and encoded.
+4. On the exact pinned backend host, an internal route without a token returns 401 or 403. This is the smoke's first direct backend call, so the Security Reviewer must accept the extra host.
+5. The §5 security headers are present on `/v1/slots/`.
+
+A real spin is Product QA evidence, not smoke. §7.5 approves synthetic accounts, not wagers (§12.12).
+
+**Teardown (§7.3):** step 2 deletes **three** Render services; deleting the Neon project removes both databases and the role. Step 3 also removes the third hook with environment `uat`. Step 4 covers the third GHCR package. The order does not change, and `UAT_EXPIRES_ON` covers Slots with no separate window.
+
+**Delivery order** (each a separate reviewed PR; no step weakens a gate):
+
+1. PR #150 (Tomcat and lockfile scan); pin the Slots base images; build and scan the Slots image in CI.
+2. Slots `uat` profile and validator, wallet off; the #163 fix.
+3. casino `uat` profile and validator change (§12.3), with nginx routing and the internal deny.
+4. Release, provision, deploy, rollback, smoke and setup-check scripts for three services, with their offline tests.
+5. Provision before deploying the new images: the backend must have the public key and the frontend the Slots host, or they refuse to start.
+6. Deploy with the wallet off, then smoke.
+7. Release with the wallet on, once #163 is merged; then the lobby entry, the spin screen and Product QA evidence.
+
+### 12.12 Open items for the Code Owner
+
+None of these is decided. The recommendation is the Architect's.
+
+| Id | Question | Recommendation |
+| --- | --- | --- |
+| **S1** | New expiry for waiver #245, now covering Slots (§12.4) | `UAT_EXPIRES_ON`, no later than 2027-01-31 |
+| **S2** | Slots role created by API (can reach casino data) or by SQL (isolated, needs a new SQL step in provisioning) | SQL role if the Security Reviewer finds the step safe; otherwise accept the risk in writing in #244 |
+| **S3** | New or kept Render and Neon keys for one more provisioning run (§12.6) | New keys for one run, revoked the next morning |
+| **S4** | Keep `refunds` closed in UAT while Slots does not use it | Yes, closed |
+| **S5** | May Product QA journeys place wagers with synthetic accounts, and how many | Yes, with a small fixed limit per run |
+| **S6** | After rolling back to a release from before Slots, leave slot-engine running or have the owner suspend it | Owner suspends it in the Render dashboard |
+| **S7** | `classic-3reel` domain checkpoint ([#150](https://github.com/gnovoab/ai-task-board/issues/150), draft [PR #116](https://github.com/gnovoab/online-casino/pull/116)): required before UAT play or not | Decide before step 7 |
