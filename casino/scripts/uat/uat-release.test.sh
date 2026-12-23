@@ -184,14 +184,13 @@ expect_fail "check_digest_pair: only football sportsbook rejected" "both or neit
 expect_fail "check_digest_pair: malformed rejected" "malformed" check_digest_pair "sha256:abc" "$FS"
 expect_ok "check_digest_pair: both valid" check_digest_pair "$FE" "$FS"
 expect_ok "check_digest_pair: neither" check_digest_pair "" ""
-# football Dockerfiles are pinned by the parallel prerequisite (#441); check_pins encodes the requirement without editing them
-if (check_pins "$ROOT/virtual-sports/football/engine/backend/Dockerfile" 2) > /dev/null 2>&1; then echo "INFO: football engine Dockerfile is digest-pinned"; else echo "INFO: football engine Dockerfile NOT digest-pinned yet (#441 prerequisite); uat-release refuses until it is"; fi
-if (check_pins "$ROOT/virtual-sports/football/sportsbook/backend/Dockerfile" 2) > /dev/null 2>&1; then echo "INFO: football sportsbook Dockerfile is digest-pinned"; else echo "INFO: football sportsbook Dockerfile NOT digest-pinned yet (#441 prerequisite); uat-release refuses until it is"; fi
-sed -e "s|^FROM eclipse-temurin:21-jdk-alpine|FROM eclipse-temurin:21-jdk-alpine$D|" -e "s|^FROM eclipse-temurin:21-jre-alpine|FROM eclipse-temurin:21-jre-alpine$D|" "$ROOT/virtual-sports/football/engine/backend/Dockerfile" > "$tmp/fe.Dockerfile"
-sed -e "s|^FROM eclipse-temurin:21-jdk-alpine|FROM eclipse-temurin:21-jdk-alpine$D|" -e "s|^FROM eclipse-temurin:21-jre-alpine|FROM eclipse-temurin:21-jre-alpine$D|" "$ROOT/virtual-sports/football/sportsbook/backend/Dockerfile" > "$tmp/fs.Dockerfile"
-expect_ok "pins: pinned football engine Dockerfile shape (2 external FROM)" check_pins "$tmp/fe.Dockerfile" 2
-expect_ok "pins: pinned football sportsbook Dockerfile shape (2 external FROM)" check_pins "$tmp/fs.Dockerfile" 2
-pass "catalogue: football Dockerfile pin requirement encoded, files untouched"
+# Football Dockerfiles are pinned by the parallel prerequisite (#441/#159/#160): check_pins encodes the requirement without
+# editing or asserting the live pin state, so this test passes whichever merges first (unpinned or already digest-pinned).
+for n in fe fs; do
+  printf 'FROM eclipse-temurin:21-jdk-alpine%s AS build\nFROM eclipse-temurin:21-jre-alpine%s AS runtime-base\nFROM runtime-base AS runtime-prebuilt\nFROM runtime-base AS runtime\n' "$D" "$D" > "$tmp/$n.Dockerfile"
+  expect_ok "pins: pinned football Dockerfile shape ($n, 2 external FROM)" check_pins "$tmp/$n.Dockerfile" 2
+done
+pass "catalogue: football Dockerfile pin requirement encoded with synthetic fixtures, independent of live pin state"
 
 # ---- logic: CI gate evidence ----
 mkrun() { printf '{"workflow_runs":[{"id":%s,"run_number":%s,"run_attempt":1,"head_sha":"%s","event":"%s","head_branch":"%s","status":"%s","conclusion":"success"}]}' "$1" "$2" "$3" "$4" "${5:-main}" "${6:-completed}"; }
