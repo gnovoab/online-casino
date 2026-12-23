@@ -6,16 +6,17 @@ type State<T> = { data: T | null; error: unknown; loading: boolean };
 /**
  * One GET with manual retry. A failed attempt stays visible while its retry is
  * in flight; a `429` holds the retry until `Retry-After` has elapsed.
- * `load` must be referentially stable.
+ * `load` must be referentially stable; its signal aborts on teardown.
  */
-export function useSlotRequest<T>(load: () => Promise<T>) {
+export function useSlotRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [state, setState] = useState<State<T>>({ data: null, error: null, loading: true });
   const [attempt, setAttempt] = useState(0);
   const [cooldown, setCooldown] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    load()
+    const controller = new AbortController();
+    load(controller.signal)
       .then((data) => {
         if (!cancelled) setState({ data, error: null, loading: false });
       })
@@ -28,6 +29,7 @@ export function useSlotRequest<T>(load: () => Promise<T>) {
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [load, attempt]);
 

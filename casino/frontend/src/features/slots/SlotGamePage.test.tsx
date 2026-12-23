@@ -117,6 +117,28 @@ describe("slot game route", () => {
     expect(screen.getByRole("link", { name: "Back to Lobby" })).toBeInTheDocument();
   });
 
+  it("aborts the in-flight config and balance reads on leaving the route", async () => {
+    serve({});
+    const served = globalThis.fetch;
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      // The shell header also reads the wallet, without a signal.
+      if ((url === CONFIG || url === WALLET) && init?.signal) {
+        signals.push(init.signal);
+        return new Promise<Response>(() => {});
+      }
+      return served(url, init);
+    });
+    const { router } = renderRouter(ROUTE);
+    await waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+
+    await userEvent.click(screen.getByRole("link", { name: "Back to Lobby" }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+  });
+
   it("renders Game Not Found with focus and a way back, without server detail (AC-UI-3)", async () => {
     serve({
       "/v1/slots/unknown-slot/config": [

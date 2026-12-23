@@ -186,6 +186,23 @@ rec_check() {
   [ "$(wc -c < "$1/record.json" | tr -d ' ')" -le 65536 ] || die "record.json is larger than 64 KB"
   jq -e . "$1/record.json" > /dev/null 2>&1 || die "record.json is not valid JSON"
 }
+# run_limit: refuse when 3 or more REAL uat-journeys runs on main were created in the last 24 hours (security estimate: up to 400 to 550 leftover synthetic accounts a day
+# if dispatched repeatedly). A fixed constant, not an input, so it holds even when the helper is bypassed. Real = everything whose run name does not end in "(dry)" (run-name in the
+# workflow; a run with an unknown name counts as real) and whose conclusion is not "skipped"; this run is excluded. Needs GH_TOKEN, REPO, GITHUB_RUN_ID. Any API error or odd answer dies.
+RUNS_MAX_24H=3
+# A re-run keeps the run id and the original created_at, so it would not count itself: only attempt 1 may start real journeys (missing, non-numeric, 0 or more than 1 refuses).
+# Only real runs call run_limit; a dry-run plan re-run sends nothing, so it is not blocked (the name stays "(dry)").
+run_limit() {
+  local s since out n
+  [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || die "run limit: re-run or unknown attempt '${GITHUB_RUN_ATTEMPT:-}' refused, start a new dispatch instead"
+  [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,15}$ && "${REPO:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "run limit: REPO or GITHUB_RUN_ID missing or malformed"
+  s=$(( $(date -u +%s) - 86400 )); since="$(date -u -d "@$s" +%FT%TZ 2> /dev/null || date -u -r "$s" +%FT%TZ)" || die "run limit: cannot compute the 24-hour start"
+  out="$(gh api "repos/$REPO/actions/workflows/uat-journeys.yml/runs?branch=main&per_page=100&created=%3E%3D$since")" || die "run limit: API error, refusing (fail closed)"
+  n="$(printf '%s' "$out" | jq -er --arg self "$GITHUB_RUN_ID" --arg since "$since" 'if (.workflow_runs | type) == "array" and .total_count <= 100 then [.workflow_runs[] | select((.id | tostring) != $self and .created_at >= $since and .conclusion != "skipped" and ((.display_title // "") | endswith("(dry)") | not))] | length else error("unexpected answer") end' 2> /dev/null)" || die "run limit: unreadable or truncated answer, refusing (fail closed)"
+  [[ "$n" =~ ^[0-9]+$ ]] || die "run limit: count is not a number, refusing"
+  [ "$n" -lt "$RUNS_MAX_24H" ] || die "run limit: $n real journey runs in the last 24 hours (limit $RUNS_MAX_24H), refusing"
+  echo "run limit: $n of $RUNS_MAX_24H real runs in the last 24 hours, ok"
+}
 # ---- entry ----------------------------------------------------------------------------------------------------------------------------------------------
 # journey_run <plan|journeys>: guard first (main, kill switch, expiry), then inputs; plan sends nothing at all.
 journey_run() {
@@ -210,8 +227,9 @@ journey_run() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
     run) shift; journey_run "${1:-}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"; exit "${PIPESTATUS[0]}" ;;
+    run_limit) run_limit ;;
     rec_check) rec_check "${2:-}" ;;
     record_digests) record_digests "${2:-/nonexistent}" ;;
-    *) die "usage: uat-journeys.sh run <plan|journeys> | rec_check <dir> | record_digests <record.json>" ;;
+    *) die "usage: uat-journeys.sh run <plan|journeys> | run_limit | rec_check <dir> | record_digests <record.json>" ;;
   esac
 fi

@@ -10,11 +10,11 @@ export interface SlotGameConfig {
   displayName: string;
 }
 
-export async function getSlotConfig(gameId: string): Promise<SlotGameConfig> {
+export async function getSlotConfig(gameId: string, signal?: AbortSignal): Promise<SlotGameConfig> {
   const config = await apiRequest<SlotGameConfig>(
     "GET",
     `/v1/slots/${encodeURIComponent(gameId)}/config`,
-    { headers: { "X-Casino-Client": "web" } },
+    { headers: { "X-Casino-Client": "web" }, signal },
   );
   if (typeof config?.displayName !== "string" || !config.displayName)
     throw new Error("Malformed slot config response");
