@@ -190,8 +190,11 @@ rec_check() {
 # if dispatched repeatedly). A fixed constant, not an input, so it holds even when the helper is bypassed. Real = everything whose run name does not end in "(dry)" (run-name in the
 # workflow; a run with an unknown name counts as real) and whose conclusion is not "skipped"; this run is excluded. Needs GH_TOKEN, REPO, GITHUB_RUN_ID. Any API error or odd answer dies.
 RUNS_MAX_24H=3
+# A re-run keeps the run id and the original created_at, so it would not count itself: only attempt 1 may start real journeys (missing, non-numeric, 0 or more than 1 refuses).
+# Only real runs call run_limit; a dry-run plan re-run sends nothing, so it is not blocked (the name stays "(dry)").
 run_limit() {
   local s since out n
+  [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || die "run limit: re-run or unknown attempt '${GITHUB_RUN_ATTEMPT:-}' refused, start a new dispatch instead"
   [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,15}$ && "${REPO:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "run limit: REPO or GITHUB_RUN_ID missing or malformed"
   s=$(( $(date -u +%s) - 86400 )); since="$(date -u -d "@$s" +%FT%TZ 2> /dev/null || date -u -r "$s" +%FT%TZ)" || die "run limit: cannot compute the 24-hour start"
   out="$(gh api "repos/$REPO/actions/workflows/uat-journeys.yml/runs?branch=main&per_page=100&created=%3E%3D$since")" || die "run limit: API error, refusing (fail closed)"

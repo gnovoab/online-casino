@@ -9,7 +9,7 @@
 # artifact (a JSON file parsed strictly by jq, never executed): that is why the job has actions: read, the only permission beyond contents: read.
 name: UAT Journeys
 # The run name records the mode so the 24-hour run limit can tell a dry run from a real one: "(dry)" only for a manual dry run, "(real)" for everything else (fail closed).
-run-name: UAT Journeys (${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'dry' || 'real' }})
+run-name: UAT Journeys (${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && 'dry' || 'real' }})
 
 on:
   workflow_dispatch:
@@ -79,8 +79,8 @@ jobs:
           . casino/scripts/uat/uat-release.sh
           guard
           if [ "$EVENT" = workflow_dispatch ]; then
-            BASE_URL="$INPUT_BASE_URL"; BACKEND_DIGEST="$INPUT_BACKEND_DIGEST"; FRONTEND_DIGEST="$INPUT_FRONTEND_DIGEST"; PROV="$INPUT_PROVENANCE"; MODE=plan
-            [ "$INPUT_DRY_RUN" = true ] || MODE=journeys
+            BASE_URL="$INPUT_BASE_URL"; BACKEND_DIGEST="$INPUT_BACKEND_DIGEST"; FRONTEND_DIGEST="$INPUT_FRONTEND_DIGEST"; PROV="$INPUT_PROVENANCE"
+            case "$INPUT_DRY_RUN" in true) MODE=plan ;; false) MODE=journeys ;; *) die "dry_run must be exactly true or false" ;; esac # same decision as run-name; anything else fails closed
           else
             [ -n "${UAT_FRONTEND_HOST:-}" ] || die "UAT_FRONTEND_HOST (repository variable) is required for post-deploy runs"
             BASE_URL="https://$UAT_FRONTEND_HOST"; MODE=journeys

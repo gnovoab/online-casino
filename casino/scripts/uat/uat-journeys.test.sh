@@ -193,7 +193,7 @@ runs() { # runs <dry|real|skipped|old|self> ...: a gh answer with one run per ar
     case "$a" in dry) it="${it/real)/dry)}" ;; skipped) it="${it/\"success\"/\"skipped\"}" ;; old) it="${it/$NOWT/$OLDT}" ;; self) it="${it/\"id\":$i/\"id\":4242}" ;; esac; j="$j$it,"; done
   printf '{"total_count":%s,"workflow_runs":[%s]}' "$#" "${j%,}" > "$FIX/gh.json"
 }
-lim() { PATH="$tmp/bin:$PATH" REPO=o/r GITHUB_RUN_ID=4242 bash "$JOUR" run_limit 2>&1; }
+lim() { PATH="$tmp/bin:$PATH" REPO=o/r GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT="${LATT-1}" bash "$JOUR" run_limit 2>&1; }
 limt() { local want="$1" name="$2" out rc=0; shift 2; out="$(lim)" || rc=$?; [ "$rc" = "$want" ] || fail "run limit '$name': exit $rc, wanted $want: $out"; [ "$want" = 0 ] || [[ "$out" == *"run limit"* ]] || fail "run limit '$name': no one-line message"; }
 rm -f "$FIX/gh.fail"; runs; limt 0 "0 runs"
 runs real real; limt 0 "2 real runs"
@@ -202,12 +202,16 @@ runs real real real real; limt 1 "4 real runs"
 runs real dry dry real dry; limt 0 "dry runs are not counted"
 runs real real skipped old self; limt 0 "skipped, old and this run are not counted"
 runs real real real self; limt 1 "3 others plus this run"
+runs real real; LATT=1 limt 0 "attempt 1"
+for a in 2 3 0 "" abc 1x " 1" -1; do LATT="$a" limt 1 "attempt '$a'"; done
+runs real real; out="$(PATH="$tmp/bin:$PATH" REPO=o/r GITHUB_RUN_ID=4242 env -u GITHUB_RUN_ATTEMPT bash "$JOUR" run_limit 2>&1)" && fail "missing attempt passes"; [[ "$out" == *"start a new dispatch"* ]] || fail "attempt refusal has no one-line message"
 grep -q 'branch=main' "$FIX/gh.log" && grep -q 'created=%3E%3D' "$FIX/gh.log" && grep -q 'workflows/uat-journeys.yml/runs' "$FIX/gh.log" || fail "run limit does not ask for this workflow on main in the last 24 hours"
 runs; touch "$FIX/gh.fail"; limt 1 "API error"; rm -f "$FIX/gh.fail"
 echo 'not json' > "$FIX/gh.json"; limt 1 "unreadable answer"
 printf '{"total_count":101,"workflow_runs":[]}' > "$FIX/gh.json"; limt 1 "truncated answer (more than one page)"
-runs real real real; PATH="$tmp/bin:$PATH" REPO=o/r GITHUB_RUN_ID=4242 RUNS_MAX_24H=99 bash "$JOUR" run_limit > /dev/null 2>&1 && fail "the limit can be raised from the environment"
-grep -q "run_limit # at most 3" "$WF" && grep -q "run-name: UAT Journeys (\${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'dry' || 'real' }})" "$WF" || fail "workflow lacks the run limit call or the mode in run-name"
+runs real real real; PATH="$tmp/bin:$PATH" REPO=o/r GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=1 RUNS_MAX_24H=99 bash "$JOUR" run_limit > /dev/null 2>&1 && fail "the limit can be raised from the environment"
+grep -q "run_limit # at most 3" "$WF" && grep -q "run-name: UAT Journeys (\${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && 'dry' || 'real' }})" "$WF" || fail "workflow lacks the run limit call or the mode in run-name"
+grep -q 'case "\$INPUT_DRY_RUN" in true) MODE=plan' "$WF" || fail "dry_run decision is not the strict true/false case"
 awk '/run_limit/ { v = NR } /echo "mode=\$MODE"/ { o = NR } END { exit !(v && o && v < o) }' "$WF" || fail "run limit is not checked before the outputs"
 grep -q 'per_page=100&name=uat-deploy-record' "$WF" && grep -q 'timeout-minutes: 30' "$WF" || fail "artifact list filter or Journeys step timeout missing"
 grep -q 'uat-dispatch.test.sh' "$ROOT/.github/workflows/casino-ci.yml" || fail "casino-ci does not run uat-dispatch.test.sh"
