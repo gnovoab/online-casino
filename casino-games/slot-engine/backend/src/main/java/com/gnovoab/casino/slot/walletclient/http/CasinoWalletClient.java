@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -78,41 +79,31 @@ public final class CasinoWalletClient implements WalletPort {
   private static final String PROBLEM_IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_KEY_CONFLICT";
   private static final String PROBLEM_EXTERNAL_REF_CONFLICT = "EXTERNAL_REFERENCE_CONFLICT";
   private static final String PROBLEM_GAME_MISMATCH = "GAME_MISMATCH";
-  private static final String PROBLEM_SETTLEMENT_CONFLICT = "SETTLEMENT_CONFLICT";
   private static final String PROBLEM_PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE";
   private static final String PROBLEM_WAGER_NOT_FOUND = "WAGER_NOT_FOUND";
   private static final String PROBLEM_PAYOUT_WINDOW_EXPIRED = "PAYOUT_WINDOW_EXPIRED";
-  private static final String PROBLEM_REFUND_WINDOW_EXPIRED = "REFUND_WINDOW_EXPIRED";
-  private static final String PROBLEM_REFUND_EXCEEDS_WAGER = "REFUND_EXCEEDS_WAGER";
 
-  private static final Map<Integer, String[]> RECOGNIZED_PROBLEMS =
-      Map.ofEntries(
-          Map.entry(400, new String[] {PROBLEM_VALIDATION}),
-          Map.entry(401, new String[] {PROBLEM_UNAUTHORIZED}),
-          Map.entry(
-              403,
-              new String[] {PROBLEM_SELF_EXCLUDED, PROBLEM_GAME_ACCESS_DENIED, PROBLEM_FORBIDDEN}),
-          Map.entry(404, new String[] {PROBLEM_PLAYER_NOT_FOUND, PROBLEM_LEDGER_NOT_FOUND}),
-          Map.entry(
-              409,
-              new String[] {
-                PROBLEM_IDEMPOTENCY_CONFLICT,
-                PROBLEM_EXTERNAL_REF_CONFLICT,
-                PROBLEM_GAME_MISMATCH,
-                PROBLEM_SETTLEMENT_CONFLICT
-              }),
-          Map.entry(413, new String[] {PROBLEM_PAYLOAD_TOO_LARGE}),
-          Map.entry(
-              422,
-              new String[] {
-                PROBLEM_INSUFFICIENT_FUNDS,
-                PROBLEM_WAGER_NOT_FOUND,
-                PROBLEM_PAYOUT_WINDOW_EXPIRED,
-                PROBLEM_REFUND_WINDOW_EXPIRED,
-                PROBLEM_REFUND_EXCEEDS_WAGER
-              }),
-          Map.entry(429, new String[] {PROBLEM_RATE_LIMIT}),
-          Map.entry(503, new String[] {PROBLEM_SERVICE_UNAVAILABLE}));
+  // One allowlist per operation (architecture 9.1). A code outside the calling operation's list is
+  // unverified: WAGER stays ambiguous and PAYOUT stays pending. 429/503 are classified separately.
+  private static final Map<Integer, Set<String>> WAGER_PROBLEMS =
+      Map.of(
+          400, Set.of(PROBLEM_VALIDATION),
+          401, Set.of(PROBLEM_UNAUTHORIZED),
+          403, Set.of(PROBLEM_SELF_EXCLUDED, PROBLEM_GAME_ACCESS_DENIED),
+          404, Set.of(PROBLEM_PLAYER_NOT_FOUND),
+          409, Set.of(PROBLEM_IDEMPOTENCY_CONFLICT, PROBLEM_EXTERNAL_REF_CONFLICT),
+          413, Set.of(PROBLEM_PAYLOAD_TOO_LARGE),
+          422, Set.of(PROBLEM_INSUFFICIENT_FUNDS));
+
+  private static final Map<Integer, Set<String>> PAYOUT_PROBLEMS =
+      Map.of(
+          400, Set.of(PROBLEM_VALIDATION),
+          401, Set.of(PROBLEM_UNAUTHORIZED),
+          403, Set.of(PROBLEM_GAME_ACCESS_DENIED, PROBLEM_FORBIDDEN),
+          404, Set.of(PROBLEM_PLAYER_NOT_FOUND),
+          409, Set.of(PROBLEM_GAME_MISMATCH, PROBLEM_EXTERNAL_REF_CONFLICT),
+          413, Set.of(PROBLEM_PAYLOAD_TOO_LARGE),
+          422, Set.of(PROBLEM_WAGER_NOT_FOUND, PROBLEM_PAYOUT_WINDOW_EXPIRED));
 
   private static final HttpResponse.BodyHandler<BoundedBody> BOUNDED_BODY_HANDLER =
       info -> new BoundedBodySubscriber(MAX_RESPONSE_BODY_BYTES);
@@ -128,7 +119,7 @@ public final class CasinoWalletClient implements WalletPort {
   private final HttpClient httpClient;
 
   public CasinoWalletClient(
-      URI baseUrl,
+      WalletEndpoint endpoint,
       ServiceJwtMinter jwtMinter,
       WalletResilience resilience,
       TracePropagation tracePropagation,
@@ -137,7 +128,7 @@ public final class CasinoWalletClient implements WalletPort {
       Duration wagerReadTimeout,
       Duration payoutReadTimeout,
       Duration lookupReadTimeout) {
-    this.baseUrl = normalizeBaseUrl(baseUrl);
+    this.baseUrl = Objects.requireNonNull(endpoint, "endpoint").baseUrl();
     this.jwtMinter = Objects.requireNonNull(jwtMinter, "jwtMinter");
     this.resilience = Objects.requireNonNull(resilience, "resilience");
     this.tracePropagation = Objects.requireNonNull(tracePropagation, "tracePropagation");
@@ -414,7 +405,7 @@ public final class CasinoWalletClient implements WalletPort {
       }
       return WagerAttempt.ambiguous(true, 0);
     }
-    if (status >= 400 && status < 500 && isRecognized(status, errorCode)) {
+    if (status >= 400 && status < 500 && isRecognized(WAGER_PROBLEMS, status, errorCode)) {
       return WagerAttempt.preCommit(classifyPreCommitFailure(status, errorCode), false, 0);
     }
     return WagerAttempt.ambiguous(false, 0);
@@ -442,7 +433,9 @@ public final class CasinoWalletClient implements WalletPort {
       return PayoutAttempt.transientFailure(true, retryAfter == null ? 0 : retryAfter);
     }
     if (status >= 400 && status < 500) {
-      return PayoutAttempt.nonRetryable();
+      return isRecognized(PAYOUT_PROBLEMS, status, errorCode(response))
+          ? PayoutAttempt.nonRetryable()
+          : PayoutAttempt.transientFailure(false, 0);
     }
     return PayoutAttempt.transientFailure(true, 0);
   }
@@ -517,20 +510,9 @@ public final class CasinoWalletClient implements WalletPort {
     return PROBLEM_MEDIA_TYPE.equals(normalized.trim());
   }
 
-  private static boolean isRecognized(int status, @Nullable String errorCode) {
-    if (errorCode == null) {
-      return false;
-    }
-    String[] codes = RECOGNIZED_PROBLEMS.get(status);
-    if (codes == null) {
-      return false;
-    }
-    for (String code : codes) {
-      if (code.equals(errorCode)) {
-        return true;
-      }
-    }
-    return false;
+  private static boolean isRecognized(
+      Map<Integer, Set<String>> allowlist, int status, @Nullable String errorCode) {
+    return errorCode != null && allowlist.getOrDefault(status, Set.of()).contains(errorCode);
   }
 
   private static PreCommitFailure classifyPreCommitFailure(int status, @Nullable String errorCode) {
@@ -721,40 +703,6 @@ public final class CasinoWalletClient implements WalletPort {
       throw new IllegalArgumentException(
           "slot.wallet amountMinorUnits is outside supported bounds");
     }
-  }
-
-  private static String normalizeBaseUrl(URI baseUrl) {
-    Objects.requireNonNull(baseUrl, "baseUrl");
-    String scheme = baseUrl.getScheme();
-    String host = baseUrl.getHost();
-    if (scheme == null
-        || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
-        || host == null) {
-      throw new IllegalArgumentException("slot.wallet.base-url must be an absolute http(s) URL");
-    }
-    if (baseUrl.getRawUserInfo() != null
-        || baseUrl.getRawQuery() != null
-        || baseUrl.getRawFragment() != null) {
-      throw new IllegalArgumentException(
-          "slot.wallet.base-url must not contain userinfo, query, or fragment");
-    }
-    if ("http".equalsIgnoreCase(scheme) && !isLoopbackHost(host)) {
-      throw new IllegalArgumentException(
-          "slot.wallet.base-url must use https unless the host is loopback");
-    }
-    String value = baseUrl.toString();
-    while (value.endsWith("/")) {
-      value = value.substring(0, value.length() - 1);
-    }
-    return value;
-  }
-
-  private static boolean isLoopbackHost(String host) {
-    String normalized = host.toLowerCase(Locale.ROOT);
-    return "localhost".equals(normalized)
-        || "127.0.0.1".equals(normalized)
-        || "::1".equals(normalized)
-        || "[::1]".equals(normalized);
   }
 
   private static Duration requirePositiveTimeout(Duration timeout, String name) {

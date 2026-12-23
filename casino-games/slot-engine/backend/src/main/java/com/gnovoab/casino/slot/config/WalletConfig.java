@@ -63,9 +63,8 @@ public class WalletConfig {
       TracePropagation tracePropagation,
       SlotMetrics slotMetrics,
       Environment environment) {
-    properties.validateEnabledConfiguration(environment);
     return new CasinoWalletClient(
-        properties.baseUrlUri(),
+        properties.endpoint(environment),
         walletServiceJwtMinter,
         walletResilience,
         tracePropagation,
