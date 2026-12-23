@@ -563,7 +563,7 @@ class UatConfigurationBindingTest {
                     new MapPropertySource("attack", Map.of(key, "seed-uat.redpanda.com:9092"))))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageStartingWith("uat profile rejected (fail closed)")
-            .hasMessageContaining(key)
+            .hasMessageContaining(key.replace('-', '.'))
             .hasMessageNotContaining("seed-uat.redpanda.com");
       }
     }
@@ -611,6 +611,118 @@ class UatConfigurationBindingTest {
           .hasMessageStartingWith("uat profile rejected (fail closed)")
           .hasMessageContaining("football.wallet.allowed-game-ids")
           .hasMessageNotContaining("other-game");
+    }
+  }
+
+  @Test
+  @DisplayName("dash-relocated Kafka aliases abort before beans across source paths")
+  void dashRelocatedKafkaAliasesRejectedBeforeBeans() {
+    Map<String, String> attacks =
+        Map.of(
+            "spring.kafka.producer.boot-strapservers", "attacker.example:9092",
+            "spring.kafka.prod-ucer.bootstrap-servers", "attacker.example:9093",
+            "spring.kafka.producer.pro-perties.bootstrap.servers", "attacker.example:9094",
+            "spring.kafka.producer.pro-perties.sasl.jaas.config", "jaas-secret-value",
+            "spring.kafka.producer.s-ecurity.protocol", "PLAINTEXT",
+            "spring.kafka.consumer.boots-trap-servers", "attacker.example:9095",
+            "spring.kafka.streams.boot-strapservers", "attacker.example:9096");
+    assertThatThrownBy(
+            () -> startWithSource(new MapPropertySource("attack", new HashMap<>(attacks))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.producer.boot.strapservers")
+        .hasMessageContaining("spring.kafka.prod.ucer.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.producer.pro.perties.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.producer.pro.perties.sasl.jaas.config")
+        .hasMessageContaining("spring.kafka.producer.s.ecurity.protocol")
+        .hasMessageContaining("spring.kafka.consumer.boots.trap.servers")
+        .hasMessageContaining("spring.kafka.streams.boot.strapservers")
+        .hasMessageNotContaining("attacker.example")
+        .hasMessageNotContaining("jaas-secret")
+        .hasMessageNotContaining("PLAINTEXT");
+    Map<String, Object> envAttacks =
+        Map.of(
+            "SPRING_KAFKA_PRODUCER_BOOT-STRAPSERVERS", "attacker.example:9092",
+            "SPRING_KAFKA_PROD-UCER_BOOTSTRAP-SERVERS", "attacker.example:9093",
+            "SPRING_KAFKA_PRODUCER_PRO-PERTIES_BOOTSTRAP_SERVERS", "attacker.example:9094",
+            "SPRING_KAFKA_PRODUCER_PRO-PERTIES_SASL_JAAS_CONFIG", "jaas-secret-value",
+            "SPRING_KAFKA_PRODUCER_S-ECURITY_PROTOCOL", "PLAINTEXT",
+            "SPRING_KAFKA_CONSUMER_BOOTS-TRAP-SERVERS", "attacker.example:9095",
+            "SPRING_KAFKA_STREAMS_BOOT-STRAPSERVERS", "attacker.example:9096");
+    assertThatThrownBy(() ->
+            startWithSource(
+                new SystemEnvironmentPropertySource("test-systemEnvironment", envAttacks)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.producer.boot.strapservers")
+        .hasMessageContaining("spring.kafka.prod.ucer.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.producer.pro.perties.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.producer.pro.perties.sasl.jaas.config")
+        .hasMessageContaining("spring.kafka.producer.s.ecurity.protocol")
+        .hasMessageContaining("spring.kafka.consumer.boots.trap.servers")
+        .hasMessageContaining("spring.kafka.streams.boot.strapservers")
+        .hasMessageNotContaining("attacker.example")
+        .hasMessageNotContaining("jaas-secret")
+        .hasMessageNotContaining("PLAINTEXT");
+    String json =
+        "{"
+            + "\"spring.kafka.producer.boot-strapservers\":\"attacker.example:9092\","
+            + "\"spring.kafka.prod-ucer.bootstrap-servers\":\"attacker.example:9093\","
+            + "\"spring.kafka.producer.pro-perties.bootstrap.servers\":\"attacker.example:9094\","
+            + "\"spring.kafka.producer.pro-perties.sasl.jaas.config\":\"jaas-secret-value\","
+            + "\"spring.kafka.producer.s-ecurity.protocol\":\"PLAINTEXT\","
+            + "\"spring.kafka.consumer.boots-trap-servers\":\"attacker.example:9095\","
+            + "\"spring.kafka.streams.boot-strapservers\":\"attacker.example:9096\"}";
+    assertThatThrownBy(() ->
+            startWithSource(
+                new MapPropertySource(
+                    "spring.application.json",
+                    Map.<String, Object>of(
+                        "spring.kafka.producer.boot-strapservers", "attacker.example:9092",
+                        "spring.kafka.prod-ucer.bootstrap-servers", "attacker.example:9093",
+                        "spring.kafka.producer.pro-perties.bootstrap.servers",
+                            "attacker.example:9094",
+                        "spring.kafka.producer.pro-perties.sasl.jaas.config", "jaas-secret-value",
+                        "spring.kafka.producer.s-ecurity.protocol", "PLAINTEXT",
+                        "spring.kafka.consumer.boots-trap-servers", "attacker.example:9095",
+                        "spring.kafka.streams.boot-strapservers", "attacker.example:9096"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka.producer.boot.strapservers")
+        .hasMessageContaining("spring.kafka.prod.ucer.bootstrap.servers")
+        .hasMessageContaining("spring.kafka.producer.pro.perties.sasl.jaas.config")
+        .hasMessageContaining("spring.kafka.producer.s.ecurity.protocol")
+        .hasMessageNotContaining("attacker.example")
+        .hasMessageNotContaining("jaas-secret");
+    assertThatThrownBy(() ->
+            startWithSource(new MapPropertySource("json", Map.of("SPRING_APPLICATION_JSON", json))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("spring.kafka")
+        .hasMessageNotContaining("attacker.example")
+        .hasMessageNotContaining("jaas-secret")
+        .hasMessageNotContaining("PLAINTEXT");
+  }
+
+  @Test
+  @DisplayName("env-source dash-equivalent guarded-root alias aborts before beans")
+  void envRootDashEquivalentAliasRejectedBeforeBeans() {
+    assertThatThrownBy(() ->
+            startWithSource(
+                new SystemEnvironmentPropertySource(
+                    "test-systemEnvironment",
+                    Map.of("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_IN-CLUDE", "health"))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("uat profile rejected (fail closed)")
+        .hasMessageContaining("management.endpoints.web.exposure.include")
+        .hasMessageNotContaining("health");
+    try (ConfigurableApplicationContext ignored =
+        startWithSource(
+            new SystemEnvironmentPropertySource(
+                "test-systemEnvironment",
+                Map.of("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE", "health")))) {
+      assertThat(ignored.getEnvironment().getProperty("management.endpoints.web.exposure.include"))
+          .isEqualTo("health");
     }
   }
 }
