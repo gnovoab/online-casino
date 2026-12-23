@@ -1,0 +1,185 @@
+package com.gnovoab.virtualsports.football.sportsbook.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.gnovoab.virtualsports.football.sportsbook.support.TestKeys;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.Environment;
+
+@DisplayName("Sportsbook UAT profile config-data & Kafka binding (board #441)")
+class UatConfigurationBindingTest {
+
+  private static final String DB =
+      "jdbc:postgresql://ep-uat-1.eu-west-2.aws.neon.tech/football_sportsbook?sslmode=verify-full"
+          + "&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory";
+  private static final String JAAS =
+      "org.apache.kafka.common.security.scram.ScramLoginModule required username=\"uat\""
+          + " password=\"secret\";";
+  private static final String KEY =
+      Base64.getEncoder().encodeToString(TestKeys.rsa().getPrivate().getEncoded());
+
+  @SpringBootConfiguration
+  @EnableConfigurationProperties({
+    KafkaProperties.class,
+    AuthProperties.class,
+    FeedProperties.class,
+    WalletProperties.class,
+    RateLimitProperties.class
+  })
+  static class UatTestConfig {}
+
+  @SpringBootConfiguration
+  @EnableConfigurationProperties({AuthProperties.class, KafkaProperties.class})
+  static class PlainTestConfig {}
+
+  private static Map<String, Object> uatEnvironment() {
+    Map<String, Object> props = new HashMap<>();
+    props.put("PORT", "18082");
+    props.put("SERVER_PORT", "18080");
+    props.put("DB_URL", DB);
+    props.put("DB_USER", "football_sportsbook_app");
+    props.put("DB_PASSWORD", "db-password");
+    props.put("FLYWAY_USER", "football_sportsbook_flyway");
+    props.put("FLYWAY_PASSWORD", "flyway-password");
+    props.put("KAFKA_BOOTSTRAP_SERVERS", "seed-uat.redpanda.com:9092");
+    props.put("KAFKA_SASL_MECHANISM", "SCRAM-SHA-256");
+    props.put("KAFKA_SASL_JAAS_CONFIG", JAAS);
+    props.put("FOOTBALL_ERROR_TYPE_BASE_URI", "https://uat.example.test/errors");
+    props.put("CASINO_JWKS_URI", "https://casino-uat-backend.example.test/.well-known/jwks.json");
+    props.put("CASINO_JWT_ISSUER", "casino-uat");
+    props.put("CASINO_JWT_AUDIENCE", "casino-uat-api");
+    props.put("CASINO_INTERNAL_BASE_URL", "https://casino-uat-backend.example.test");
+    props.put("ENGINE_SNAPSHOT_BASE_URL", "https://football-uat-engine.example.test");
+    props.put("FOOTBALL_SERVICE_JWT_KID", "virtual-football-2026-01");
+    props.put("FOOTBALL_SERVICE_JWT_PRIVATE_KEY", KEY);
+    return props;
+  }
+
+  private static ConfigurableApplicationContext start(Map<String, Object> overrides) {
+    Map<String, Object> props = uatEnvironment();
+    props.putAll(overrides);
+    return new SpringApplicationBuilder(UatTestConfig.class)
+        .web(WebApplicationType.NONE)
+        .profiles("uat")
+        .properties(props)
+        .run();
+  }
+
+  @Test
+  @DisplayName(
+      "uat profile resolves PORT precedence, Hikari, Kafka SASL/TLS and auth/wallet values")
+  void uatProfileBindsDocumentedValues() {
+    Map<String, Object> overrides = new HashMap<>();
+    overrides.put("FOOTBALL_WALLET_WAGER_RATE_PER_MINUTE", "300");
+    try (ConfigurableApplicationContext context = start(overrides)) {
+      Environment env = context.getEnvironment();
+      assertThat(env.getProperty("server.port")).isEqualTo("18082");
+      assertThat(env.getProperty("spring.datasource.url")).isEqualTo(DB);
+      assertThat(env.getProperty("spring.datasource.hikari.initialization-fail-timeout"))
+          .isEqualTo("90000");
+      assertThat(env.getProperty("spring.datasource.hikari.connection-timeout")).isEqualTo("30000");
+      assertThat(env.getProperty("spring.datasource.hikari.maximum-pool-size")).isEqualTo("5");
+      assertThat(env.getProperty("spring.datasource.hikari.minimum-idle")).isEqualTo("0");
+      assertThat(env.getProperty("spring.datasource.hikari.connection-init-sql"))
+          .isEqualTo("SET lock_timeout = '5000ms'");
+      assertThat(env.getProperty("spring.kafka.properties.security.protocol"))
+          .isEqualTo("SASL_SSL");
+      assertThat(env.getProperty("spring.kafka.properties.sasl.mechanism"))
+          .isEqualTo("SCRAM-SHA-256");
+      assertThat(env.getProperty("spring.kafka.properties.sasl.jaas.config")).isEqualTo(JAAS);
+      assertThat(env.getProperty("football.errors.problem-type-base-uri"))
+          .isEqualTo("https://uat.example.test/errors");
+      assertThat(env.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health");
+      assertThat(env.getProperty("springdoc.api-docs.enabled")).isEqualTo("false");
+      assertThat(env.getProperty("football.security.allow-insecure-http")).isEqualTo("false");
+
+      KafkaProperties kafka = context.getBean(KafkaProperties.class);
+      assertThat(kafka.getBootstrapServers()).containsExactly("seed-uat.redpanda.com:9092");
+      for (Map<String, Object> client :
+          List.of(
+              kafka.buildAdminProperties(),
+              kafka.buildProducerProperties(),
+              kafka.buildConsumerProperties())) {
+        assertThat(client)
+            .containsEntry("security.protocol", "SASL_SSL")
+            .containsEntry("sasl.mechanism", "SCRAM-SHA-256")
+            .containsEntry("sasl.jaas.config", JAAS);
+      }
+
+      AuthProperties auth = context.getBean(AuthProperties.class);
+      assertThat(auth.jwksUri().toString())
+          .isEqualTo("https://casino-uat-backend.example.test/.well-known/jwks.json");
+      assertThat(auth.issuer()).isEqualTo("casino-uat");
+      assertThat(auth.audience()).isEqualTo("casino-uat-api");
+
+      FeedProperties feed = context.getBean(FeedProperties.class);
+      assertThat(feed.topic()).isEqualTo("vs.soccer.match-events.v1");
+      assertThat(feed.dlqTopic()).isEqualTo("vs.soccer.sportsbook.dlq.v1");
+      assertThat(feed.snapshotBaseUrl().toString())
+          .isEqualTo("https://football-uat-engine.example.test");
+      assertThat(feed.snapshotEnabled()).isFalse();
+      assertThat(feed.snapshotBearerToken()).isEmpty();
+
+      WalletProperties wallet = context.getBean(WalletProperties.class);
+      assertThat(wallet.baseUrl().toString()).isEqualTo("https://casino-uat-backend.example.test");
+      assertThat(wallet.gameId()).isEqualTo("virtual-football");
+      assertThat(wallet.allowedGameIds()).containsExactly("virtual-football");
+      assertThat(wallet.rateLimits().wagerPerMinute()).isEqualTo(300);
+      assertThat(wallet.rateLimits().payoutPerMinute()).isEqualTo(480);
+      assertThat(wallet.rateLimits().refundPerMinute()).isEqualTo(480);
+      assertThat(wallet.rateLimits().lookupPerMinute()).isEqualTo(480);
+      assertThat(wallet.serviceJwt().kid()).isEqualTo("virtual-football-2026-01");
+      assertThat(wallet.serviceJwt().privateKey()).isEqualTo(KEY);
+      assertThat(context.getBean(RateLimitProperties.class).placementPerMinute()).isEqualTo(30);
+    }
+  }
+
+  @Test
+  @DisplayName("uat env placeholders override defaults for Kafka and duration knobs")
+  void uatEnvOverridesBind() {
+    Map<String, Object> overrides = new HashMap<>();
+    overrides.put("KAFKA_SECURITY_PROTOCOL", "SASL_SSL");
+    overrides.put("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512");
+    overrides.put("FOOTBALL_LOCK_TIMEOUT_MS", "7000");
+    overrides.put("FOOTBALL_REPLAY_BATCH_SIZE", "4");
+    try (ConfigurableApplicationContext context = start(overrides)) {
+      assertThat(
+              context.getEnvironment().getProperty("spring.datasource.hikari.connection-init-sql"))
+          .isEqualTo("SET lock_timeout = '7000ms'");
+      KafkaProperties kafka = context.getBean(KafkaProperties.class);
+      assertThat(kafka.getProperties()).containsEntry("sasl.mechanism", "SCRAM-SHA-512");
+      assertThat(kafka.buildProducerProperties()).containsEntry("sasl.mechanism", "SCRAM-SHA-512");
+      assertThat(context.getBean(FeedProperties.class).replayBatchSize()).isEqualTo(4);
+    }
+  }
+
+  @Test
+  @DisplayName("non-uat audience keeps casino-api default and honors CASINO_JWT_AUDIENCE override")
+  void audienceEnvPlumbingOutsideUat() {
+    try (ConfigurableApplicationContext defaults =
+        new SpringApplicationBuilder(PlainTestConfig.class).web(WebApplicationType.NONE).run()) {
+      assertThat(defaults.getBean(AuthProperties.class).audience()).isEqualTo("casino-api");
+      assertThat(defaults.getBean(KafkaProperties.class).getProperties())
+          .containsEntry("security.protocol", "PLAINTEXT");
+    }
+    try (ConfigurableApplicationContext overridden =
+        new SpringApplicationBuilder(PlainTestConfig.class)
+            .web(WebApplicationType.NONE)
+            .properties(Map.of("CASINO_JWT_AUDIENCE", "casino-custom-api"))
+            .run()) {
+      assertThat(overridden.getBean(AuthProperties.class).audience())
+          .isEqualTo("casino-custom-api");
+    }
+  }
+}

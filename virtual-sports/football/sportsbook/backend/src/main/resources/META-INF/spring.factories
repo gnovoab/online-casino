@@ -1,0 +1,2 @@
+org.springframework.context.ApplicationListener=\
+com.gnovoab.virtualsports.football.sportsbook.config.FootballUatStartupValidator
