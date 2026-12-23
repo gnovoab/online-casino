@@ -220,6 +220,22 @@ class UatConfigurationBindingTest {
   }
 
   @Test
+  @DisplayName("embedded-IPv4 IPv6 loopback bootstrap and error URI overrides abort before beans")
+  void embeddedIpv4Ipv6LoopbackRejectedBeforeBeans() {
+    for (String host : List.of("[::0.0.0.1]", "[0:0:0:0:0:0:0.0.0.1]")) {
+      Map<String, Object> overrides = new HashMap<>();
+      overrides.put("KAFKA_BOOTSTRAP_SERVERS", host + ":9092");
+      overrides.put("FOOTBALL_ERROR_TYPE_BASE_URI", "https://" + host + "/errors");
+      assertThatThrownBy(() -> start(overrides))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageStartingWith("uat profile rejected (fail closed)")
+          .hasMessageContaining("spring.kafka.bootstrap-servers")
+          .hasMessageContaining("football.errors.problem-type-base-uri")
+          .hasMessageNotContaining(host);
+    }
+  }
+
+  @Test
   @DisplayName("high-precedence bracket and quoted Kafka overrides abort before beans")
   void highPrecedenceKafkaBypassesRejectedBeforeBeans() {
     Map<String, String> attacks =
