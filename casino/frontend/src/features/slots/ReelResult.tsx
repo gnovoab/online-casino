@@ -3,7 +3,15 @@ import { formatPlay } from "./formatPlay";
 import { lineNumber, symbolLabel, winLines } from "./winLines";
 
 /** Draws the server's grid; with no round it draws a fixed preview, never a random one. */
-export function ReelResult({ config, round }: { config: SlotGameConfig; round: SlotRound | null }) {
+export function ReelResult({
+  config,
+  round,
+  ready,
+}: {
+  config: SlotGameConfig;
+  round: SlotRound | null;
+  ready: boolean;
+}) {
   const { reelHeights } = config.gridDimensions;
   const grid =
     round?.grid ?? reelHeights.map((rows) => Array<string>(rows).fill(config.symbols[0]!.id));
@@ -47,7 +55,7 @@ export function ReelResult({ config, round }: { config: SlotGameConfig; round: S
         </tbody>
       </table>
       <h2>Spin result</h2>
-      {!round && <p>Ready to spin.</p>}
+      {!round && ready && <p>Ready to spin.</p>}
       {round && round.totalWin === 0 && <p>No win this spin.</p>}
       {round && Boolean(round.totalWin) && (
         <>

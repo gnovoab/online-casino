@@ -203,12 +203,14 @@ describe("slot game route", () => {
   ])("keeps the game page and offers Retry when the balance fails with %s", async (_n, bad) => {
     // The shell header and the page each read the wallet on mount, then again after the
     // previous-spin check, so four reads fail before the player's Retry.
-    serve({ [WALLET]: [bad, bad, bad, bad, wallet] });
+    const fetchFn = serve({ [WALLET]: [bad, bad, bad, bad, wallet] });
     renderRouter(ROUTE);
 
     await heading("Classic 3-Reel");
     expect(await screen.findByText("Balance couldn’t be loaded right now.")).toBeInTheDocument();
-    expect(screen.getByText("— PLAY")).toBeInTheDocument();
+    await waitFor(() => expect(paths(fetchFn).filter((url) => url === WALLET)).toHaveLength(4));
+    expect(await screen.findByText("— PLAY")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("100.00 PLAY", { selector: "dd" })).toBeInTheDocument();
     await expectFocus(screen.getByRole("heading", { level: 1, name: "Classic 3-Reel" }));

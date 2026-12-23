@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import type { SlotGameConfig } from "../../api/slots";
+import type { SlotGameConfig, SlotRound } from "../../api/slots";
 import { Button } from "../../components/Button";
 import { formatPlay } from "./formatPlay";
 import { ReelResult } from "./ReelResult";
@@ -47,19 +47,33 @@ export function SlotCabinet({
 
   const pending = phase === "unresolved";
   const settling = pending && round?.status === "PAYOUT_PENDING";
+  // Each round is worded once, so a later balance change does not announce it again.
+  const [spoken, setSpoken] = useState<{ round: SlotRound; text: string } | null>(null);
+  if (round && !loading && (settling || phase === "ready") && spoken?.round !== round) {
+    const total = `Total win ${formatPlay(round.totalWin ?? 0)}.`;
+    const summary = round.totalWin
+      ? `${winLines(config, round).join(". ")}. ${total}`
+      : "No win this spin.";
+    let text = round.totalWin ? `Win! ${summary}` : summary;
+    if (game.source === "recovered") text = `Previous spin complete. ${summary}`;
+    if (game.source === "payout") text = `Payout settled. ${total}`;
+    if (settling) text = `${total} Payout settling.`;
+    setSpoken({ round, text: balance === null ? text : `${text} Balance ${balance}.` });
+  }
+  const [betChanged, setBetChanged] = useState(false);
   let announcement = "";
-  if (phase === "spinning") announcement = `Spin started. Total bet ${totalBet}.`;
-  else if (settling)
-    announcement = `Total win ${formatPlay(round.totalWin!)}. Payout settling. Balance ${balance}.`;
+  if (betChanged) announcement = `Total bet ${totalBet}.`;
+  else if (phase === "spinning") announcement = `Spin started. Total bet ${totalBet}.`;
+  else if (notice?.tone === "info") announcement = notice.text;
+  else if (round) announcement = spoken?.round === round ? spoken.text : "";
   else if (pending) announcement = "Completing previous spin. Spin is disabled until it finishes.";
-  else if (phase === "ready" && round && !loading)
-    announcement = `${
-      round.totalWin
-        ? `Win! ${winLines(config, round).join(". ")}. Total win ${formatPlay(round.totalWin)}.`
-        : "No win this spin."
-    } Balance ${balance}.`;
+  else if (phase === "ready" && !notice) announcement = "Ready to spin.";
 
-  const step = (delta: number) => setChosen(tiers[tiers.indexOf(coin) + delta]!);
+  const step = (delta: number) => {
+    setChosen(tiers[tiers.indexOf(coin) + delta]!);
+    setBetChanged(true);
+    game.changeBet();
+  };
   const betLocked = phase !== "ready";
 
   return (
@@ -101,7 +115,10 @@ export function SlotCabinet({
           loading={phase === "spinning"}
           disabled={phase !== "ready"}
           aria-label={phase === "spinning" ? undefined : `Spin, total bet ${totalBet}`}
-          onClick={() => game.spin(coin)}
+          onClick={() => {
+            setBetChanged(false);
+            game.spin(coin);
+          }}
         >
           {phase === "spinning" ? "Spinning…" : "Spin"}
         </Button>
@@ -140,7 +157,7 @@ export function SlotCabinet({
           Refresh Status
         </Button>
       )}
-      <ReelResult config={config} round={round} />
+      <ReelResult config={config} round={round} ready={phase === "ready"} />
     </>
   );
 }

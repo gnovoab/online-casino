@@ -67,15 +67,15 @@ function useFocusOnMount() {
 
 /** Retries, then moves focus to the game heading once the retry succeeds. */
 function useRetryThenFocus(
-  { data, retry }: { data: unknown; retry: () => void },
+  { data, loading, retry }: { data: unknown; loading: boolean; retry: () => void },
   target: RefObject<HTMLHeadingElement | null>,
 ) {
   const pending = useRef(false);
   useEffect(() => {
-    if (!pending.current || data === null) return;
-    pending.current = false;
-    target.current?.focus();
-  }, [data, target]);
+    if (!pending.current || loading) return;
+    pending.current = false; // also when the retry failed
+    if (data !== null) target.current?.focus();
+  }, [data, loading, target]);
   return useCallback(() => {
     pending.current = true;
     retry();
@@ -125,6 +125,7 @@ function LoadError({ loading, cooldown, retry }: RetryProps) {
 function SlotGame({ gameId }: { gameId: string }) {
   const config = useSlotRequest(
     useCallback((signal: AbortSignal) => getSlotConfig(gameId, signal), [gameId]),
+    true,
   );
   const balance = useSlotRequest(getBalance);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -135,7 +136,7 @@ function SlotGame({ gameId }: { gameId: string }) {
 
   if (missing || (config.error instanceof ApiError && config.error.errorCode === "GAME_NOT_FOUND"))
     return <GameNotFound />;
-  if (config.error) return <LoadError {...config} retry={retryConfig} />;
+  if (config.error && !config.data) return <LoadError {...config} retry={retryConfig} />;
   if (!config.data)
     return (
       <>

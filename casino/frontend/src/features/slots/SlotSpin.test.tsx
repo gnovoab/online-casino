@@ -1,7 +1,13 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { replaceStoredSession, wipeSession } from "../../auth/sessionStore";
+import {
+  getExcluded,
+  getStoredSession,
+  replaceStoredSession,
+  setStoredSession,
+  wipeSession,
+} from "../../auth/sessionStore";
 import { renderRouter } from "../../test/renderRouter";
 import { slotConfig } from "../../test/slotTestData";
 
@@ -82,6 +88,9 @@ const button = (name: RegExp | string) => screen.findByRole("button", { name });
 const spinButton = () => button(/^Spin, total bet/);
 const balance = () => screen.getByText("Balance").nextElementSibling!;
 const text = (value: RegExp | string) => screen.findAllByText(value);
+const live = (politeness: "polite" | "assertive") =>
+  document.querySelector(`p.sr-only[aria-live="${politeness}"]`)!;
+const announced = (value: string) => waitFor(() => expect(live("polite").textContent).toBe(value));
 
 async function open(routes: Record<string, Reply[]> = {}) {
   const fetchFn = serve(routes);
@@ -198,7 +207,6 @@ describe("slot spin", () => {
   it.each([
     [problem(404, "GAME_NOT_FOUND"), "Game Not Found"],
     [problem(403, "GAME_ACCESS_DENIED"), "You can’t play this game right now."],
-    [problem(403, "SELF_EXCLUDED"), /self-exclusion|Responsible/i],
   ])("stops play when the server refuses it (%#)", async (failure, message) => {
     await spin({ [`POST ${ROUNDS}`]: [failure] });
     expect(await text(message)).not.toHaveLength(0);
@@ -334,5 +342,173 @@ describe("slot spin", () => {
 
     await waitFor(() => expect(balance()).toHaveTextContent("— PLAY"));
     expect(balance()).toHaveAttribute("aria-busy", "true");
+  });
+
+  const down = problem(503, "SERVICE_UNAVAILABLE");
+  const winText = "Line 1: Cherry ×3 — 5.00 PLAY. Total win 5.00 PLAY.";
+  const sentTo = (fn: ReturnType<typeof serve>) =>
+    fn.mock.calls
+      .filter(([url, init]) => url === ROUNDS && init?.method === "POST")
+      .map(([, init]) => (init!.headers as Record<string, string>).Authorization);
+
+  it("leaves for responsible gambling and sends no slot request after 403 SELF_EXCLUDED", async () => {
+    const fetchFn = serve({ [`POST ${ROUNDS}`]: [problem(403, "SELF_EXCLUDED")] });
+    const { router } = renderRouter("/games/slots/classic-3reel", true);
+    const target = await spinButton();
+    await waitFor(() => expect(target).toBeEnabled());
+    await userEvent.click(target);
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
+    await act(async () => {});
+    expect(getStoredSession()).toBeNull();
+    expect(getExcluded()).toBe(true);
+    const calls = fetchFn.mock.calls;
+    const spinAt = calls.findIndex(([url, init]) => url === ROUNDS && init?.method === "POST");
+    expect(calls.slice(spinAt + 1).filter(([url]) => url.startsWith(BASE))).toEqual([]);
+  });
+
+  it.each<[string, object, string]>([
+    ["a recovered settled round", round("SETTLED"), `Previous spin complete. ${winText}`],
+    [
+      "a pending round with no post-wager balance",
+      round("PAYOUT_PENDING", { balanceAfterWager: null }),
+      "Total win 5.00 PLAY. Payout settling.",
+    ],
+  ])("announces no balance for %s when the wallet fails", async (_name, latest, message) => {
+    await open({ [`GET ${LATEST}`]: [ok(latest)], "GET /v1/wallets/me": [down] });
+    await announced(message);
+    expect(balance()).toHaveTextContent("— PLAY");
+  });
+
+  it("words a recovered round once, not again when the balance is retried", async () => {
+    const { user } = await open({
+      [`GET ${LATEST}`]: [ok(round("SETTLED"))],
+      "GET /v1/wallets/me": [down, down, down, down, ok({ balance: 100, currency: "PLAY" })],
+    });
+    await announced(`Previous spin complete. ${winText}`);
+    await user.click(await button("Retry"));
+    await waitFor(() => expect(balance()).toHaveTextContent("100.00 PLAY"));
+    expect(live("polite").textContent).toBe(`Previous spin complete. ${winText}`);
+  });
+
+  it("announces spin, settling, still settling and then the payout", async () => {
+    const { user } = await spin({
+      [`POST ${ROUNDS}`]: [ok(round("PAYOUT_PENDING"))],
+      [`GET ${BY_ID}`]: [ok(round("PAYOUT_PENDING")), ok(round("SETTLED"))],
+    });
+    await announced("Total win 5.00 PLAY. Payout settling. Balance 99.00 PLAY.");
+    await user.click(screen.getByRole("button", { name: "Refresh Status" }));
+    await announced("Still settling. Your win is saved. You can refresh status again shortly.");
+    await user.click(screen.getByRole("button", { name: "Refresh Status" }));
+    await announced("Payout settled. Total win 5.00 PLAY. Balance 104.00 PLAY.");
+  });
+
+  it("announces a new win as a win", async () => {
+    await spin({ [`POST ${ROUNDS}`]: [ok(round("SETTLED"))] });
+    await announced(`Win! ${winText} Balance 104.00 PLAY.`);
+  });
+
+  it("announces the manual review notice politely", async () => {
+    await open({ [`GET ${LATEST}`]: [ok(round("RECONCILIATION_REQUIRED"))] });
+    await announced("Your previous spin needs a manual review. You can play a new spin.");
+    expect(live("assertive")).toBeEmptyDOMElement();
+  });
+
+  it.each([
+    [problem(422, "INSUFFICIENT_FUNDS"), /Not enough PLAY credits/],
+    [problem(400, "VALIDATION_ERROR"), /bet isn’t available/],
+  ])("announces a bet change and clears the bet banner (%#)", async (failure, message) => {
+    const { user } = await spin({ [`POST ${ROUNDS}`]: [failure] });
+    await text(message);
+    expect(live("assertive").textContent).toMatch(message);
+    await user.click(await button("Increase bet"));
+
+    expect(live("polite").textContent).toBe("Total bet 2.50 PLAY.");
+    expect(live("assertive")).toBeEmptyDOMElement();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it.each<[string, Record<string, Reply[]>]>([
+    ["the spin outcome is unknown", { [`POST ${ROUNDS}`]: ["offline"] }],
+    ["the game is blocked", { [`POST ${ROUNDS}`]: [problem(403, "GAME_ACCESS_DENIED")] }],
+    ["the spin is unresolved", { [`POST ${ROUNDS}`]: [ok(unresolved, 202)] }],
+    ["the previous-spin check failed", { [`GET ${LATEST}`]: [down] }],
+  ])("neither shows nor announces ready while %s", async (_name, routes) => {
+    if (routes[`POST ${ROUNDS}`]) await spin(routes);
+    else await open(routes);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Spin, total/ })).toBeDisabled(),
+    );
+    await waitFor(() => expect(screen.queryByText("Ready to spin.")).not.toBeInTheDocument());
+  });
+
+  it("keeps the cabinet and the live key when a config refetch fails", async () => {
+    const fetchFn = serve({
+      [`POST ${ROUNDS}`]: [problem(400, "VALIDATION_ERROR"), "offline", ok(round("SETTLED"))],
+    });
+    let reads = 0;
+    let failRefetch = () => {};
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url === `${BASE}/config` && ++reads === 2
+        ? new Promise<Response>((resolve) => {
+            failRefetch = () => resolve(new Response("{}", { status: 503 }));
+          })
+        : fetchFn(url, init),
+    );
+    renderRouter("/games/slots/classic-3reel");
+    const user = userEvent.setup();
+    const target = await spinButton();
+    await waitFor(() => expect(target).toBeEnabled());
+    await user.click(target);
+    await text(/bet isn’t available/);
+    await user.click(await spinButton());
+    await text(/Retry is safe/);
+    await act(async () => failRefetch());
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await text("Total win: 5.00 PLAY");
+    expect(spins(fetchFn)[2]).toEqual(spins(fetchFn)[1]);
+  });
+
+  it("retries the same key and body after a same-player token refresh", async () => {
+    const { fetchFn, user } = await spin({ [`POST ${ROUNDS}`]: ["offline", ok(round("SETTLED"))] });
+    await text(/Retry is safe/);
+    act(() =>
+      setStoredSession({ accessToken: "a2", expiresAt: Date.now() + 60_000, lastLoginAt: null }),
+    );
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await text("Total win: 5.00 PLAY");
+    expect(spins(fetchFn)[1]).toEqual(spins(fetchFn)[0]);
+    expect(sentTo(fetchFn)).toEqual(["Bearer a", "Bearer a2"]);
+  });
+
+  it("replays the same key and body after 401 and a successful refresh", async () => {
+    const token = (accessToken: string) => ok({ accessToken, expiresInSeconds: 900 });
+    const { fetchFn } = await spin({
+      "POST /v1/auth/refresh": [token("a"), token("a2")],
+      [`POST ${ROUNDS}`]: [problem(401, "UNAUTHORIZED"), ok(round("SETTLED"))],
+    });
+
+    await text("Total win: 5.00 PLAY");
+    expect(spins(fetchFn)[1]).toEqual(spins(fetchFn)[0]);
+    expect(sentTo(fetchFn)).toEqual(["Bearer a", "Bearer a2"]);
+  });
+
+  it("does not move focus after a balance retry that failed", async () => {
+    const { fetchFn, user } = await open({
+      "GET /v1/wallets/me": [down, down, down, down, down, ok({ balance: 100, currency: "PLAY" })],
+      [`POST ${ROUNDS}`]: [problem(422, "INSUFFICIENT_FUNDS")],
+    });
+    const reads = () => fetchFn.mock.calls.filter(([url]) => url === "/v1/wallets/me").length;
+    await waitFor(() => expect(reads()).toBe(4));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(reads()).toBe(5));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+    await user.click(await spinButton());
+
+    await waitFor(() => expect(balance()).toHaveTextContent("100.00 PLAY"));
+    expect(screen.getByRole("heading", { level: 1 })).not.toHaveFocus();
   });
 });
