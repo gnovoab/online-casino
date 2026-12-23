@@ -61,7 +61,7 @@ frontend_build_info() {
 # image (2-image baseline, or 4 with the football pair), then cross-checks the release manifest (an index, not a trust
 # root: compared against, never read from). Accepts schema 1.0 or 2.0 manifests, so existing 2-image artifacts verify.
 verify_release() {
-  local rid="" s run rev r brev info mdir
+  local rid="" s run rev r brev="" info mdir
   validate_inputs; mkdir -p "$OUT_DIR"
   for s in $(selected_services); do
     run="$(attest_verify "$s" "$(svc_env "$s" DIGEST)")" || exit 1
