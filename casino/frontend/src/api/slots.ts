@@ -49,10 +49,11 @@ const base = (gameId: string) => `/v1/slots/${encodeURIComponent(gameId)}`;
 const isMoney = (value: unknown) => value === null || Number.isFinite(value);
 
 export async function getSlotConfig(gameId: string, signal?: AbortSignal): Promise<SlotGameConfig> {
-  const config = await apiRequest<SlotGameConfig>("GET", `${base(gameId)}/config`, {
-    headers,
-    signal,
-  });
+  const config = await apiRequest<SlotGameConfig>(
+    "GET",
+    `/v1/slots/${encodeURIComponent(gameId)}/config`,
+    { headers: { "X-Casino-Client": "web" }, signal },
+  );
   if (
     !config?.displayName ||
     !Number.isInteger(config.costInCredits) ||
