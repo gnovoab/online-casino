@@ -5,8 +5,14 @@ import { getAuthGeneration, subscribeSession } from "../../auth/sessionStore";
 const POLL_DELAYS_MS = [1000, 2000, 4000, 5000];
 const POLL_BUDGET_MS = 60_000;
 
-/** One status read. Resolves to its `Retry-After` seconds (`0` if none), or `null` to stop. */
-type Poll = (roundId: string, signal: AbortSignal) => Promise<number | null>;
+/**
+ * One status read. Resolves to its `Retry-After` seconds (`0` if none) and whether it was a `429`,
+ * or `null` to stop.
+ */
+type Poll = (
+  roundId: string,
+  signal: AbortSignal,
+) => Promise<{ retryAfter: number; limited?: boolean } | null>;
 
 /**
  * Bounded status polling (UI spec §4.4): one loop per round, one read at a time, no automatic
@@ -16,7 +22,8 @@ export function useRoundPolling(
   roundId: string | null,
   firstRetryAfter: RefObject<number>,
   poll: Poll,
-  onExhausted: () => void,
+  /** `cooldownSeconds` is the `Retry-After` of a `429` that spent the budget, else `0`. */
+  onExhausted: (cooldownSeconds: number) => void,
 ) {
   const latest = useRef({ poll, onExhausted });
   useEffect(() => {
@@ -38,14 +45,14 @@ export function useRoundPolling(
       clearTimeout(deadline);
       controller.abort();
     }
-    function exhaust() {
+    function exhaust(cooldownSeconds = 0) {
       stop();
-      latest.current.onExhausted();
+      latest.current.onExhausted(cooldownSeconds);
     }
-    function schedule(retryAfterSeconds: number) {
+    function schedule(retryAfterSeconds: number, limited = false) {
       const backoff = POLL_DELAYS_MS[Math.min(attempt, POLL_DELAYS_MS.length - 1)]!;
       const delay = Math.max(backoff, retryAfterSeconds * 1000);
-      if (Date.now() - startedAt + delay > POLL_BUDGET_MS) exhaust();
+      if (Date.now() - startedAt + delay > POLL_BUDGET_MS) exhaust(limited ? retryAfterSeconds : 0);
       else timer = setTimeout(() => void run(), delay);
     }
     async function run() {
@@ -55,7 +62,7 @@ export function useRoundPolling(
       const next = await latest.current.poll(roundId!, controller.signal);
       if (controller.signal.aborted) return;
       if (next === null) stop();
-      else schedule(next);
+      else schedule(next.retryAfter, next.limited);
     }
 
     const unsubscribe = subscribeSession(() => {

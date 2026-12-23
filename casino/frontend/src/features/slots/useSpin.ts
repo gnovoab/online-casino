@@ -224,6 +224,7 @@ export function useSpin(
     else if (error.errorCode === "GAME_NOT_FOUND") setState({ ...IDLE, phase: "not-found" });
     else if (error.status === 403) setState({ ...IDLE, phase: "blocked", notice: danger(BLOCKED) });
     else return false;
+    readWallet(); // the pre-wager balance must not come back
     return true;
   }
 
@@ -236,16 +237,29 @@ export function useSpin(
       const unchanged =
         isActive(round.status) && (round.status !== "PAYOUT_PENDING" || settlingRound.current);
       if (!unchanged) apply(round, false, null, round.status === "SETTLED");
-      return isActive(round.status) ? (round.retryAfterSeconds ?? 0) : null;
+      return isActive(round.status) ? { retryAfter: round.retryAfterSeconds ?? 0 } : null;
     } catch (error) {
       if (signal.aborted || endedBy(error)) return null;
-      return error instanceof ApiError ? (error.retryAfterSeconds ?? 0) : 0;
+      if (!(error instanceof ApiError)) return { retryAfter: 0 };
+      // A `401` the client's token refresh did not clear: only the player can try again.
+      if (error.status === 401) {
+        exhaust();
+        return null;
+      }
+      return { retryAfter: error.retryAfterSeconds ?? 0, limited: error.status === 429 };
     }
   }
 
-  useRoundPolling(state.phase === "unresolved" ? state.roundId : null, retryAfter, poll, () =>
-    setState((s) => ({ ...s, exhausted: true })),
-  );
+  /** Ends automatic polling; a `429` wait still holds **Refresh Status**. */
+  function exhaust(cooldownSeconds = 0) {
+    if (cooldownSeconds) setCooldown(cooldownSeconds);
+    const notice: Notice | null = cooldownSeconds
+      ? { ...warning(rateLimitText("requests", cooldownSeconds)), wait: true }
+      : null;
+    setState((s) => ({ ...s, exhausted: true, notice: notice ?? s.notice }));
+  }
+
+  useRoundPolling(state.phase === "unresolved" ? state.roundId : null, retryAfter, poll, exhaust);
 
   async function onSpinError(error: unknown) {
     const code = error instanceof ApiError ? error.errorCode : "";

@@ -1,4 +1,4 @@
-import { act, renderHook, screen } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { replaceStoredSession, wipeSession } from "../../auth/sessionStore";
 import { renderRouter } from "../../test/renderRouter";
@@ -192,10 +192,42 @@ describe("settlement polling", () => {
     ["not-found", problem(404, "GAME_NOT_FOUND")],
     ["blocked", problem(403, "GAME_ACCESS_DENIED")],
   ])("stops in %s on a final answer (%#)", async (phase, reply) => {
-    const { result } = await spin(pending, [reply]);
+    const { result, refetchBalance } = await spin(pending, [reply]);
+    changed.mockClear();
     await pass(60);
     expect(result.current.phase).toBe(phase);
     expect(readAt).toEqual([1]);
+    expect(refetchBalance).toHaveBeenCalledOnce();
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it.each([503, 429])("stops on a 401 when the token refresh fails with %s", async (status) => {
+    const { result, fetchFn } = await open({
+      "POST /v1/auth/refresh": [problem(status, "UNAVAILABLE", {}, 90)],
+      [`POST ${ROUNDS}`]: [pending],
+      [`GET ${BY_ID}`]: [problem(401, "UNAUTHORIZED")],
+    });
+    await act(async () => result.current.spin(20));
+    await pass(1);
+    expect(result.current).toMatchObject({ phase: "unresolved", exhausted: true, cooldown: 0 });
+    await pass(120);
+
+    expect(readAt).toEqual([1]);
+    expect(posts(fetchFn).filter(([url]) => url === "/v1/auth/refresh")).toHaveLength(1);
+  });
+
+  it("holds Refresh Status for the Retry-After of a 429 that spends the budget", async () => {
+    const { result } = await spin(pending, [problem(429, "RATE_LIMIT_EXCEEDED", {}, 90), settled]);
+    await pass(1);
+    expect(result.current).toMatchObject({ exhausted: true, cooldown: 90 });
+    expect(result.current.notice).toMatchObject({ wait: true });
+    await act(async () => result.current.refresh());
+    expect(readAt).toEqual([1]);
+
+    // One countdown tick per render.
+    for (let second = 0; second < 90; second++) await pass(1);
+    await act(async () => result.current.refresh());
+    expect(result.current.phase).toBe("ready");
   });
 
   it("gives up on a read that never answers when the budget ends", async () => {
@@ -303,5 +335,52 @@ describe("settlement polling", () => {
     expect(banner).toHaveTextContent(last);
     expect(banner).not.toHaveAttribute("aria-live");
     expect(screen.getByRole("button", { name: "Refresh Status" })).toBeEnabled();
+  });
+
+  it("announces a Refresh Status that leaves an unresolved round unchanged", async () => {
+    serve({ [`GET ${LATEST}`]: [initiated], [`GET ${BY_ID}`]: [initiated] });
+    renderPage();
+    await vi.waitFor(() => expect(polite()?.textContent).toMatch(/Completing previous spin/));
+    await pass(60);
+    const last = polite().textContent;
+
+    const spoken: string[] = [];
+    const observer = new MutationObserver(() => spoken.push(polite().textContent!));
+    observer.observe(polite(), { childList: true, characterData: true, subtree: true });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Refresh Status" }));
+    });
+    await pass(0);
+    observer.disconnect();
+
+    expect(spoken.at(-1)).toBe(last);
+    expect(spoken).toContain("");
+  });
+
+  it("never shows the pre-wager balance again after a final status answer", async () => {
+    const replies: Record<string, Reply[]> = {
+      "GET /v1/wallets/me": [ok({ balance: 100, currency: "PLAY" })],
+      [`POST ${ROUNDS}`]: [pending],
+      [`GET ${BY_ID}`]: [problem(404, "ROUND_NOT_FOUND")],
+    };
+    serve(replies);
+    renderPage();
+    const balance = () => screen.getByText("Balance", { selector: "dt" }).nextElementSibling!;
+    await vi.waitFor(() => expect(balance()).toHaveTextContent("100.00 PLAY"));
+    // The wager leaves 99 in the wallet. `serve` reads this entry on each request.
+    replies["GET /v1/wallets/me"]![0] = ok({ balance: 99, currency: "PLAY" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Spin, total bet/ }));
+    });
+    await vi.waitFor(() => expect(balance()).toHaveTextContent("99.00 PLAY"));
+
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => shown.push(balance().textContent!));
+    observer.observe(balance(), { childList: true, characterData: true, subtree: true });
+    await pass(2);
+    observer.disconnect();
+
+    expect(balance()).toHaveTextContent("99.00 PLAY");
+    expect(shown).not.toContain("100.00 PLAY");
   });
 });

@@ -68,8 +68,8 @@ export function SlotCabinet({
   let announcement = "";
   if (betChanged) announcement = `Total bet ${totalBet}.`;
   else if (phase === "spinning") announcement = `Spin started. Total bet ${totalBet}.`;
-  // Emptied while a settling round is re-read, so the same answer is announced again.
-  else if (settling && game.refreshing) announcement = "";
+  // Emptied while an unresolved round is re-read, so the same answer is announced again.
+  else if (pending && game.refreshing) announcement = "";
   else if (notice?.tone === "info") announcement = notice.text;
   else if (exhausted) announcement = exhaustedText;
   else if (round) announcement = spoken?.round === round ? spoken.text : "";
