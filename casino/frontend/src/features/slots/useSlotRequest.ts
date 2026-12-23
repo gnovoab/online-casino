@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
+import { getAuthGeneration, subscribeSession } from "../../auth/sessionStore";
 
 type State<T> = { data: T | null; error: unknown; loading: boolean };
 
 /**
  * One GET with manual retry. A failed attempt stays visible while its retry is
  * in flight; a `429` holds the retry until `Retry-After` has elapsed.
- * `load` must be referentially stable; its signal aborts on teardown.
+ * `load` must be referentially stable; its signal aborts on teardown or a session change.
  * `keepData` keeps the last good data when a later attempt fails.
  */
 export function useSlotRequest<T>(load: (signal: AbortSignal) => Promise<T>, keepData = false) {
@@ -17,6 +18,14 @@ export function useSlotRequest<T>(load: (signal: AbortSignal) => Promise<T>, kee
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    const session = getAuthGeneration();
+    const stop = () => {
+      cancelled = true;
+      controller.abort();
+    };
+    const unsubscribe = subscribeSession(() => {
+      if (getAuthGeneration() !== session) stop();
+    });
     load(controller.signal)
       .then((data) => {
         if (!cancelled) setState({ data, error: null, loading: false });
@@ -29,8 +38,8 @@ export function useSlotRequest<T>(load: (signal: AbortSignal) => Promise<T>, kee
         );
       });
     return () => {
-      cancelled = true;
-      controller.abort();
+      unsubscribe();
+      stop();
     };
   }, [load, keepData, attempt]);
 
