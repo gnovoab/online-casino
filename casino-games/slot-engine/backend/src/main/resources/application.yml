@@ -19,6 +19,8 @@ spring:
       connection-init-sql: "SET lock_timeout = '${SLOT_LOCK_TIMEOUT_MS:5000}ms'"
 
 server:
+  # Render provides PORT; 8080 otherwise (matches the Dockerfile EXPOSE).
+  port: ${PORT:8080}
   shutdown: graceful
   forward-headers-strategy: native
   tomcat:
