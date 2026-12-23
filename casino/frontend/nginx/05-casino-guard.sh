@@ -50,13 +50,12 @@ printf '%s\n' "$origin" | grep -Eq '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' ||
 env="${CASINO_ENVIRONMENT:-}"
 case "$env" in "" | uat) ;; *) die "CASINO_ENVIRONMENT must be uat or empty" ;; esac
 
-# 4b. FOOTBALL_BACKEND_HOST: required in uat; optional (empty) outside uat so the shared image still
-# starts; when set it must have the same one-label onrender.com shape as BACKEND_HOST (#439/#435).
+# 4b. FOOTBALL_BACKEND_HOST: optional in every environment (empty is allowed and the Football routes
+# return 502 per route). When non-empty it must equal the exact pinned Football Sportsbook host;
+# fail closed otherwise without logging the value (#439/#435/#451).
 fb="${FOOTBALL_BACKEND_HOST:-}"
-if [ "$env" = uat ] && [ -z "$fb" ]; then die "FOOTBALL_BACKEND_HOST is required when CASINO_ENVIRONMENT is uat"; fi
-if [ -n "$fb" ]; then
-  case "$fb" in *[!a-z0-9.-]*) die "FOOTBALL_BACKEND_HOST has forbidden characters" ;; esac
-  printf '%s\n' "$fb" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.onrender\.com$' || die "FOOTBALL_BACKEND_HOST is not an allowed onrender.com host"
+if [ -n "$fb" ] && [ "$fb" != 'football-uat-sportsbook.onrender.com' ]; then
+  die "FOOTBALL_BACKEND_HOST is not the pinned Football Sportsbook host"
 fi
 
 # 5. Exactly one marker element, and exactly one empty marker, in the built index.html.
