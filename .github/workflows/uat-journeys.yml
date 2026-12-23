@@ -52,7 +52,7 @@ jobs:
   journeys:
     if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
-    # Worst case: wake budgets 120 s + 300 s, about 40 requests of at most 30 s, three 65 s pauses between rate-limit windows, optional 240 s settle: about 28 minutes.
+    # Worst case: wake budgets 120 s + 300 s, about 40 requests of at most 20 s (REQ_S from uat-smoke.sh), three 65 s pauses between rate-limit windows, optional 240 s settle: about 28 minutes; the timeout below is 35.
     timeout-minutes: 35
     permissions:
       contents: read
@@ -82,12 +82,22 @@ jobs:
           else
             [ -n "${UAT_FRONTEND_HOST:-}" ] || die "UAT_FRONTEND_HOST (repository variable) is required for post-deploy runs"
             BASE_URL="https://$UAT_FRONTEND_HOST"; MODE=journeys
-            rm -rf rec; found=""
-            if gh run download "$DEPLOY_RUN_ID" --repo "$REPO" --name uat-deploy-record --dir rec > /dev/null 2>&1 && bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env 2> /dev/null; then found="$DEPLOY_RUN_ID"; fi
-            if [ -z "$found" ]; then echo "No real UAT Deploy record in the triggering run (dry runs and failed deploys have none): nothing to test, journeys skipped" | tee -a "$GITHUB_STEP_SUMMARY"; echo "mode=skip" >> "$GITHUB_OUTPUT"; exit 0; fi
+            [[ "${DEPLOY_RUN_ID:-}" =~ ^[0-9]{1,15}$ ]] || die "triggering run id missing or not numeric"
+            # F1: an API error or an unreadable listed artifact FAILS the job; only "no uat-deploy-record listed" or a readable dry-run or partial record is a skip.
+            n="$(gh api "repos/$REPO/actions/runs/$DEPLOY_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "uat-deploy-record" and (.expired | not))] | length')" || die "artifact list API error: not treating it as no record"
+            [[ "$n" =~ ^[0-9]+$ ]] || die "artifact list answer is not a number"
+            skip=1
+            if [ "$n" != 0 ]; then
+              rm -rf rec; gh run download "$DEPLOY_RUN_ID" --repo "$REPO" --name uat-deploy-record --dir rec > /dev/null || die "uat-deploy-record is listed but could not be downloaded"
+              bash casino/scripts/uat/uat-journeys.sh rec_check rec
+              if jq -e '.kind == "uat-deploy-record" and .status == "triggered" and .dry_run == false' rec/record.json > /dev/null; then bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env; skip=0; found="$DEPLOY_RUN_ID"; fi
+            fi
+            if [ "$skip" = 1 ]; then echo "No real UAT Deploy record in the triggering run (dry runs and failed deploys have none): nothing to test, journeys skipped" | tee -a "$GITHUB_STEP_SUMMARY"; echo "mode=skip" >> "$GITHUB_OUTPUT"; exit 0; fi
             BACKEND_DIGEST="$(sed -n 's/^backend_digest=//p' digests.env)"; FRONTEND_DIGEST="$(sed -n 's/^frontend_digest=//p' digests.env)"; PROV="uat-deploy-record artifact of UAT Deploy run $found (digests triggered, not observed)"
           fi
           bash casino/scripts/uat/uat-smoke.sh validate_base_url "$BASE_URL" > /dev/null
+          validate_digest "$BACKEND_DIGEST"; validate_digest "$FRONTEND_DIGEST" # S1: nothing multi-line reaches GITHUB_OUTPUT
+          [[ "$PROV" != *$'\n'* && "$PROV" != *$'\r'* && -n "$PROV" ]] || die "digest provenance must be one non-empty line"
           bash casino/scripts/uat/uat-journeys.test.sh
           { echo "mode=$MODE"; echo "base_url=$BASE_URL"; echo "backend_digest=$BACKEND_DIGEST"; echo "frontend_digest=$FRONTEND_DIGEST"; echo "provenance=$PROV"; } >> "$GITHUB_OUTPUT"
       - name: Journeys (guard again, then the plan or the journeys)

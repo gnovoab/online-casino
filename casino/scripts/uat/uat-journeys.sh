@@ -11,7 +11,7 @@ export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=uat-smoke.sh
 . "$HERE/uat-smoke.sh" # validate_base_url (the frontend allow-list), hval, san; sources uat-release.sh (die, guard, validate_digest, validate_sha)
-WINDOW_MAX="${WINDOW_MAX:-3}" PACE_S="${PACE_S:-65}" REG_MAX="${REG_MAX:-10}" WAKE_FRONTEND_S="${WAKE_FRONTEND_S:-120}" WAKE_BACKEND_S="${WAKE_BACKEND_S:-300}" RETRY_S="${RETRY_S:-10}" REQ_S="${REQ_S:-30}"
+WINDOW_MAX="${WINDOW_MAX:-3}" PACE_S="${PACE_S:-65}" REG_MAX="${REG_MAX:-10}" WAKE_FRONTEND_S="${WAKE_FRONTEND_S:-120}" WAKE_BACKEND_S="${WAKE_BACKEND_S:-300}" RETRY_S="${RETRY_S:-10}" # REQ_S (20 s per request) comes from uat-smoke.sh
 PLAN="J1 lobby | J2 register (valid, under 18, duplicate email, duplicate username, bad field, gamstop prefix) | J3 login, wrong password, refresh, logout | J4 wallet | J5 deposits and idempotency | J6 withdrawals | J7 self-exclusion on a throwaway account | J10 hardening paths. Registrations: 7 requests, 2 accounts kept"
 NOT_COVERED="J8 and J9 (games and virtual sports are not in this run); deployed digests are recorded inputs, not observed (Proxy: the running service digest needs the Render dashboard); UI rendering (API journeys only); email verification and real GAMSTOP (simulated adapter)"
 HDRS="journey step call status expect result ratelimit-remaining utc"
@@ -22,29 +22,28 @@ inputs() {
   validate_sha "${GITHUB_SHA:-}"; validate_digest "${BACKEND_DIGEST:-}"; validate_digest "${FRONTEND_DIGEST:-}"
   [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,15}$ && "${GITHUB_RUN_ATTEMPT:-1}" =~ ^[0-9]{1,3}$ ]] || die "GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT missing or not numeric"
   PROV="$(san "${DIGEST_PROVENANCE:-}")"; [ -n "$PROV" ] || die "DIGEST_PROVENANCE is required: say where the two digests came from"
-  RID="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT:-1}"
+  RID="${GITHUB_RUN_ID}x${GITHUB_RUN_ATTEMPT:-1}" # the x keeps run 12 attempt 34 apart from run 123 attempt 4
 }
 # ---- evidence -------------------------------------------------------------------------------------------------------------------------------------------
 # row <journey> <step> <call> <status> <expect> <PASS|FAIL|SKIP> <remaining>: one TSV line, only these fields, never a body, token or cookie value.
 row() {
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$(san "$3")" "$4" "$(san "$5")" "$6" "$(san "${7:--}")" "$(date -u +%FT%TZ)" >> "$WORK/rows.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$(san "$3")" "$4" "$(san "$5")" "$6" "$(san "${7:--}")" "$(date -u +%FT%TZ)" >> "$ROWS"
   printf '[%s] %s %s: %s %s\n' "$6" "$1" "$2" "$(san "$3")" "$4"
   [ "$6" = FAIL ] && FAILS=$((FAILS + 1)); return 0
 }
-# evidence: markdown and JSON from rows.tsv; also called from the EXIT trap so a timeout or 429 abort still leaves the partial artifact.
+# evidence: markdown and JSON from the rows file. Rows are appended straight into the evidence directory, so even a timeout kill (no trap) keeps them in the artifact.
 evidence() {
-  [ -n "${WORK:-}" ] && [ -f "$WORK/rows.tsv" ] || return 0
-  mkdir -p "$EVIDENCE_DIR"
+  [ -n "${ROWS:-}" ] && [ -f "$ROWS" ] || return 0
   local md="$EVIDENCE_DIR/uat-journeys-$RID.md" js="$EVIDENCE_DIR/uat-journeys-$RID.json"
   {
     printf '# UAT journey evidence\n\n- run id: %s\n- main sha: %s\n- frontend url: %s\n- backend image digest: %s\n- frontend image digest: %s\n- digest provenance: %s\n' "$RID" "$GITHUB_SHA" "$BASE" "$BACKEND_DIGEST" "$FRONTEND_DIGEST" "$PROV"
     printf -- '- digest binding: Proxy (recorded inputs; the digest of the running service is not observable without a vendor key)\n- started UTC: %s\n- status: %s\n- synthetic accounts: example.invalid, casino-uat only, left in place (owner directive 2026-12-23)\n\n' "$STARTED" "${STATUS:-incomplete}"
     printf '| journey | step | call | status | expected | result | RateLimit-Remaining | UTC |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n'
-    awk -F'\t' '{ printf "| %s | %s | %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5, $6, $7, $8 }' "$WORK/rows.tsv"
+    awk -F'\t' '{ printf "| %s | %s | %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5, $6, $7, $8 }' "$ROWS"
   } > "$md"
   jq -R -s --arg id "$RID" --arg sha "$GITHUB_SHA" --arg url "$BASE" --arg bd "$BACKEND_DIGEST" --arg fd "$FRONTEND_DIGEST" --arg pv "$PROV" --arg st "$STARTED" --arg status "${STATUS:-incomplete}" '
     { run_id: $id, main_sha: $sha, frontend_url: $url, backend_image_digest: $bd, frontend_image_digest: $fd, digest_provenance: $pv, digest_binding: "Proxy", started_utc: $st, status: $status,
-      steps: [ split("\n")[] | select(length > 0) | split("\t") | {journey: .[0], step: .[1], call: .[2], status: .[3], expected: .[4], result: .[5], ratelimit_remaining: .[6], utc: .[7]} ] }' "$WORK/rows.tsv" > "$js"
+      steps: [ split("\n")[] | select(length > 0) | split("\t") | {journey: .[0], step: .[1], call: .[2], status: .[3], expected: .[4], result: .[5], ratelimit_remaining: .[6], utc: .[7]} ] }' "$ROWS" > "$js"
 }
 # ---- requests -------------------------------------------------------------------------------------------------------------------------------------------
 # do_curl <method> <path>: one request. Headers (including any bearer) go to curl on stdin; the body is a private file. Sets CODE, HDR, BODY, CURL_RC.
@@ -81,6 +80,8 @@ call() {
 }
 # need <journey> <step> <variable name>: SKIP row (counted as a failure) when a prerequisite from an earlier step is missing.
 need() { [ -n "${!3:-}" ] && return 0; row "$1" "$2" "(prerequisite $3 missing)" - - SKIP -; FAILS=$((FAILS + 1)); return 1; }
+# tok_ok <token>: S3, a bearer token goes into the curl config only if it is [A-Za-z0-9._-]+ (no newline or quote can add a header); then it is masked in the runner log (stderr).
+tok_ok() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$1" != null ] || return 1; [ "${GITHUB_ACTIONS:-}" != true ] || echo "::add-mask::$1" >&2; return 0; }
 jget() { jq -r "$1" "$BODY" 2> /dev/null || true; }
 # cents <decimal string>: integer cents, exact (no float).
 cents() { printf '%s' "$1" | awk -F. 'NF == 2 { printf "%d", $1 * 100 + substr($2 "00", 1, 2); next } { printf "%d", $1 * 100 }'; }
@@ -90,7 +91,7 @@ wake() { # wake <path> <budget>: GET until 200 inside the wall-clock budget (fre
 }
 newpw() { LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24 || true; }
 # reg_body <file> <email> <username> <password> <dob> <postcode>: private JSON body for register.
-reg_body() { jq -n --arg e "$2" --arg u "$3" --arg p "$4" --arg d "$5" --arg z "$6" '{firstName:"Synthetic", lastName:"Tester", dateOfBirth:$d, addressLine1:"1 Test Street", city:"Testville", postcode:$z, country:"GB", email:$e, username:$u, password:$p}' > "$1"; }
+reg_body() { PWV="$4" jq -n --arg e "$2" --arg u "$3" --arg d "$5" --arg z "$6" '{firstName:"Synthetic", lastName:"Tester", dateOfBirth:$d, addressLine1:"1 Test Street", city:"Testville", postcode:$z, country:"GB", email:$e, username:$u, password:$ENV.PWV}' > "$1"; }
 # ---- journeys -------------------------------------------------------------------------------------------------------------------------------------------
 j1() {
   if wake /healthz "$WAKE_FRONTEND_S" && wake /v1/lobby/games "$WAKE_BACKEND_S"; then :; fi
@@ -112,12 +113,12 @@ j2() {
 cookie_flags() { awk 'tolower($0) ~ /^set-cookie: __secure-casino_rt=/ { f = "__Secure-prefix"; if (tolower($0) ~ /; *secure/) f = f " Secure"; if (tolower($0) ~ /; *httponly/) f = f " HttpOnly"; print f }' "$HDR" | tail -n1; }
 j3_login() {
   local f="$WORK/login.json" fl
-  jq -n --arg i "$EMAIL_A" --arg p "$PW_A" '{identifier:$i, password:$p}' > "$f"; C_BODY="$f"; C_JAR=1
+  PWV="$PW_A" jq -n --arg i "$EMAIL_A" '{identifier:$i, password:$ENV.PWV}' > "$f"; C_BODY="$f"; C_JAR=1
   if call J3 login 200 POST /v1/auth/login; then TOK_A="$(jget .accessToken)"; fl="$(cookie_flags)"
     [ "$fl" = "__Secure-prefix Secure HttpOnly" ] && row J3 cookie-flags "Set-Cookie refresh" "$fl" "Secure HttpOnly" PASS - || row J3 cookie-flags "Set-Cookie refresh" "${fl:-absent}" "Secure HttpOnly" FAIL -
-    [ -n "$TOK_A" ] && [ "$TOK_A" != null ] || { TOK_A=""; row J3 access-token "login body" absent present FAIL -; }
+    tok_ok "$TOK_A" || { TOK_A=""; row J3 access-token "login body" "absent or unsafe" present FAIL -; }
   fi
-  jq -n --arg i "$EMAIL_A" --arg p "$(newpw)" '{identifier:$i, password:$p}' > "$f"; C_BODY="$f"; call J3 login-wrong-password 401 POST /v1/auth/login || true
+  PWV="$(newpw)" jq -n --arg i "$EMAIL_A" '{identifier:$i, password:$ENV.PWV}' > "$f"; C_BODY="$f"; call J3 login-wrong-password 401 POST /v1/auth/login || true
 }
 j4() { need J4 wallet-view TOK_A || return 0; C_TOK="$TOK_A"; if call J4 wallet-view 200 GET /v1/wallets/me; then
     [ "$(cents "$(jget .balance)")" = 0 ] && row J4 opening-balance "GET /v1/wallets/me" 200 0.00 PASS - || row J4 opening-balance "GET /v1/wallets/me" 200 0.00 FAIL -; fi; }
@@ -155,10 +156,11 @@ j7() {
   local f="$WORK/login.json" tok
   # L1: self-exclusion is irreversible, so only on the account THIS run created (register-throwaway returned 201 in this run, a run-scoped name), never on any other account.
   need J7 login-throwaway THROWAWAY_OK || return 0
-  jq -n --arg i "$USER_B" --arg p "$PW_B" '{identifier:$i, password:$p}' > "$f"; C_BODY="$f"; C_JAR=0
+  PWV="$PW_B" jq -n --arg i "$USER_B" '{identifier:$i, password:$ENV.PWV}' > "$f"; C_BODY="$f"; C_JAR=0
   call J7 login-throwaway 200 POST /v1/auth/login || { need J7 self-exclude NOPE || return 0; }; tok="$(jget .accessToken)"
-  jq -n --arg p "$PW_B" '{duration:"SIX_MONTHS", currentPassword:$p}' > "$WORK/se.json"; C_BODY="$WORK/se.json"; C_TOK="$tok"; call J7 self-exclude 201 POST /v1/players/me/self-exclusions || true
-  jq -n --arg i "$USER_B" --arg p "$PW_B" '{identifier:$i, password:$p}' > "$f"; C_BODY="$f"; call J7 login-refused 403 POST /v1/auth/login || true
+  tok_ok "$tok" || { row J7 access-token "login body" "absent or unsafe" present FAIL -; return 0; }
+  PWV="$PW_B" jq -n '{duration:"SIX_MONTHS", currentPassword:$ENV.PWV}' > "$WORK/se.json"; C_BODY="$WORK/se.json"; C_TOK="$tok"; call J7 self-exclude 201 POST /v1/players/me/self-exclusions || true
+  PWV="$PW_B" jq -n --arg i "$USER_B" '{identifier:$i, password:$ENV.PWV}' > "$f"; C_BODY="$f"; call J7 login-refused 403 POST /v1/auth/login || true
   C_TOK="$tok"; call J7 wallet-refused "401|403" GET /v1/wallets/me || true
 }
 j10() {
@@ -178,6 +180,12 @@ record_digests() {
   b="$(jq -r '.release.images.backend // empty | split("@")[1] // empty' "$1")"; f="$(jq -r '.release.images.frontend // empty | split("@")[1] // empty' "$1")"
   validate_digest "$b"; validate_digest "$f"; printf 'backend_digest=%s\nfrontend_digest=%s\n' "$b" "$f"
 }
+# rec_check <dir>: S4, the downloaded artifact is exactly one regular, non-symlink record.json of at most 64 KB that parses as JSON; anything else dies (never silently "no record").
+rec_check() {
+  [ -d "${1:-}" ] && [ "$(find "$1" -mindepth 1 | wc -l | tr -d ' ')" = 1 ] && [ -f "$1/record.json" ] && [ ! -L "$1/record.json" ] || die "artifact is not exactly one regular record.json"
+  [ "$(wc -c < "$1/record.json" | tr -d ' ')" -le 65536 ] || die "record.json is larger than 64 KB"
+  jq -e . "$1/record.json" > /dev/null 2>&1 || die "record.json is not valid JSON"
+}
 # ---- entry ----------------------------------------------------------------------------------------------------------------------------------------------
 # journey_run <plan|journeys>: guard first (main, kill switch, expiry), then inputs; plan sends nothing at all.
 journey_run() {
@@ -186,12 +194,12 @@ journey_run() {
   inputs
   printf 'Target: %s | run %s | sha %s\nPlan: %s\nPacing: at most %s calls per bucket per window, %ss between windows, abort on any 429\n' "$BASE" "$RID" "$GITHUB_SHA" "$PLAN" "$WINDOW_MAX" "$PACE_S"
   if [ "$1" = plan ]; then echo "DONE: plan only (dry run), no request was sent, no account was created"; return 0; fi
-  umask 077; WORK="$(mktemp -d "${TMPDIR:-/tmp}/uat-journeys.XXXXXX")"; : > "$WORK/rows.tsv"; : > "$WORK/jar"
-  EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/uat-journey-evidence}"; STARTED="$(date -u +%FT%TZ)"; STATUS=""; N=0; FAILS=0; REGS=0; THROWAWAY_OK=""; CNT_register=0; CNT_login=0; TOK_A=""
+  umask 077; WORK="$(mktemp -d "${TMPDIR:-/tmp}/uat-journeys.XXXXXX")"; : > "$WORK/jar"
+  EVIDENCE_DIR="${EVIDENCE_DIR:-$PWD/uat-journey-evidence}"; mkdir -p "$EVIDENCE_DIR"; ROWS="$EVIDENCE_DIR/uat-journeys-$RID.rows.tsv"; : > "$ROWS"; STARTED="$(date -u +%FT%TZ)"; STATUS=""; N=0; FAILS=0; REGS=0; THROWAWAY_OK=""; CNT_register=0; CNT_login=0; TOK_A=""
   trap 'evidence; rm -rf "$WORK"' EXIT
   [[ "${SETTLE_S:-0}" =~ ^[0-9]{1,4}$ ]] && [ "${SETTLE_S:-0}" != 0 ] && { echo "settle: waiting ${SETTLE_S}s after a deploy"; sleep "$SETTLE_S"; }
   PW_A="$(newpw)"; PW_B="$(newpw)"
-  [ "${GITHUB_ACTIONS:-}" != true ] || { echo "::add-mask::$PW_A"; echo "::add-mask::$PW_B"; }
+  [ "${GITHUB_ACTIONS:-}" != true ] || { echo "::add-mask::$PW_A" >&2; echo "::add-mask::$PW_B" >&2; } # stderr: never through the tee into GITHUB_STEP_SUMMARY
   USER_A="pqa${RID}a"; EMAIL_A="pqa${RID}a@example.invalid"; USER_B="pqa${RID}b"; EMAIL_B="pqa${RID}b@example.invalid"
   j1; j2; j3_login; j4; j5; j6; j3_session; j7; j10
   if [ "$FAILS" = 0 ]; then STATUS="PASS"; echo "DONE: all journeys passed (see Not covered)"; echo "Nothing needed from you."
@@ -202,7 +210,8 @@ journey_run() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
     run) shift; journey_run "${1:-}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"; exit "${PIPESTATUS[0]}" ;;
+    rec_check) rec_check "${2:-}" ;;
     record_digests) record_digests "${2:-/nonexistent}" ;;
-    *) die "usage: uat-journeys.sh run <plan|journeys> | record_digests <record.json>" ;;
+    *) die "usage: uat-journeys.sh run <plan|journeys> | rec_check <dir> | record_digests <record.json>" ;;
   esac
 fi

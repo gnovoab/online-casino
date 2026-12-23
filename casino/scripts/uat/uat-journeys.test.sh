@@ -47,12 +47,12 @@ good() {
   fx GET_v3_api-docs 200 "$HTML" '<html>spa</html>'; fx GET_swagger-ui_index.html 200 "$HTML" '<html>spa</html>'; fx GET_actuator_health 200 "$HTML" '<html>spa</html>'
   : > "$FIX/calls.log"; rm -rf "${tmp:?}/ev"; : > "$tmp/sum"
 }
-# t <name> <exit> <mode> <fragment>...: run `run <mode>` in a fixed environment; stdout and stderr in $tmp/o.
+# t <name> <exit> <mode> <fragment>...: run `run <mode>` in a fixed environment (GITHUB_ACTIONS cleared unless GHA is set, so a runner cannot change the result); stdout in $tmp/sum via the tee, stdout then stderr in $tmp/o, stderr alone in $tmp/e.
 t() {
   local n="$1" want="$2" mode="$3" rc=0 f; shift 3
-  env PATH="$tmp/bin:$PATH" FIX="$FIX" GITHUB_REF="${REF-refs/heads/main}" UAT_ENABLED="${EN-true}" UAT_EXPIRES_ON="${EX-2099-01-01}" BASE_URL="${BU-$BASEU}" UAT_FRONTEND_HOST="" \
+  env PATH="$tmp/bin:$PATH" FIX="$FIX" GITHUB_ACTIONS="${GHA-}" GITHUB_REF="${REF-refs/heads/main}" UAT_ENABLED="${EN-true}" UAT_EXPIRES_ON="${EX-2099-01-01}" BASE_URL="${BU-$BASEU}" UAT_FRONTEND_HOST="" \
     GITHUB_SHA="${SHAV-$SHA}" GITHUB_RUN_ID="${RUNID-4242}" GITHUB_RUN_ATTEMPT="${ATT-1}" BACKEND_DIGEST="${BDV-$BD}" FRONTEND_DIGEST="${FDV-$FD}" DIGEST_PROVENANCE="${PROVV-uat-deploy-record of run 99}" \
-    EVIDENCE_DIR="$tmp/ev" GITHUB_STEP_SUMMARY="$tmp/sum" RETRY_S=10 WAKE_FRONTEND_S=20 WAKE_BACKEND_S=30 REG_MAX="${REGMAX-10}" bash "$JOUR" run "$mode" > "$tmp/o" 2>&1 || rc=$?
+    EVIDENCE_DIR="$tmp/ev" GITHUB_STEP_SUMMARY="$tmp/sum" RETRY_S=10 WAKE_FRONTEND_S=20 WAKE_BACKEND_S=30 REG_MAX="${REGMAX-10}" bash "$JOUR" run "$mode" > "$tmp/o" 2> "$tmp/e" || rc=$?; cat "$tmp/e" >> "$tmp/o"
   [ "$rc" = "$want" ] || { cat "$tmp/o" >&2; fail "$n exit $rc, wanted $want"; }
   for f in "$@"; do grep -qF -- "$f" "$tmp/o" || { cat "$tmp/o" >&2; fail "$n lacks: $f"; }; done
   echo "PASS: $n"
@@ -84,8 +84,8 @@ nocalls "dry run"; [ ! -e "$tmp/ev" ] || fail "dry run wrote evidence"
 # green run.
 good; t "all journeys green" 0 journeys "DONE: all journeys passed" "Nothing needed from you." "Not covered:" "| J2 | register-valid |" "| J5 | balance-10001.00 |" "| J6 | history-sum-equals-balance |" "| J10 | hardening /v1/v3/api-docs |"
 ! grep -q "| FAIL |" "$tmp/o" || fail "green run has a FAIL row"
-MD="$tmp/ev/uat-journeys-42421.md"; JS="$tmp/ev/uat-journeys-42421.json"; [ -s "$MD" ] && [ -s "$JS" ] || fail "evidence files missing"
-for f in "- run id: 42421" "- main sha: $SHA" "- frontend url: $BASEU" "- backend image digest: $BD" "- frontend image digest: $FD" "- digest provenance: uat-deploy-record of run 99" "- digest binding: Proxy" "- started UTC: 20"; do grep -qF -- "$f" "$MD" || fail "evidence header lacks: $f"; done
+MD="$tmp/ev/uat-journeys-4242x1.md"; JS="$tmp/ev/uat-journeys-4242x1.json"; [ -s "$MD" ] && [ -s "$JS" ] || fail "evidence files missing"
+for f in "- run id: 4242x1" "- main sha: $SHA" "- frontend url: $BASEU" "- backend image digest: $BD" "- frontend image digest: $FD" "- digest provenance: uat-deploy-record of run 99" "- digest binding: Proxy" "- started UTC: 20"; do grep -qF -- "$f" "$MD" || fail "evidence header lacks: $f"; done
 jq -e --arg bd "$BD" --arg fd "$FD" --arg sha "$SHA" '.backend_image_digest == $bd and .frontend_image_digest == $fd and .main_sha == $sha and .digest_binding == "Proxy" and .status == "PASS" and (.steps | length > 30) and all(.steps[]; has("journey") and has("call") and has("status") and has("ratelimit_remaining") and has("utc"))' "$JS" > /dev/null || fail "json evidence shape"
 grep -qE '\| 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z \|$' "$MD" || fail "rows carry no UTC time"; grep -q "| 3 |" "$MD" || fail "RateLimit-Remaining not recorded"
 for j in J1 J2 J3 J4 J5 J6 J7 J10; do grep -q "^| $j |" "$MD" || fail "journey $j has no row"; done
@@ -104,12 +104,12 @@ for tok in $(cat "$FIX/calls.log"); do case "$tok" in -sS | --proto | --tlsv1.2 
 ! grep -qE -- "--data| -d | -u |-H " "$FIX/calls.log" || fail "a body or header travelled in argv"; grep -q -- "-K -" "$FIX/calls.log" || fail "headers not read from stdin"
 grep -q -- "--proto =https" "$FIX/calls.log" && ! grep -q -- " -L\| --location" "$FIX/calls.log" || fail "not https-only or follows redirects"
 grep -q "^header = \"Origin: $BASEU\"" "$FIX/conf.log" && grep -q '^header = "X-Casino-Client: web"' "$FIX/conf.log" && grep -q '^header = "Content-Type: application/json"' "$FIX/conf.log" || fail "required headers missing"
-grep -q '^header = "Idempotency-Key: pqa-42421-d1"' "$FIX/conf.log" || fail "Idempotency-Key not sent on deposits"; [ "$(grep -c '^header = "Idempotency-Key' "$FIX/conf.log")" = 9 ] || fail "idempotency key count"
+grep -q '^header = "Idempotency-Key: pqa-4242x1-d1"' "$FIX/conf.log" || fail "Idempotency-Key not sent on deposits"; [ "$(grep -c '^header = "Idempotency-Key' "$FIX/conf.log")" = 9 ] || fail "idempotency key count"
 # unique, synthetic accounts: example.invalid only, distinct per run, a gamstop-excluded prefix only on the refused one.
 EM="$(jq -r '.email // empty' "$FIX/bodies.log")"; [ "$(printf '%s\n' "$EM" | wc -l | tr -d ' ')" = 7 ] || fail "expected 7 register bodies"
 ! printf '%s\n' "$EM" | grep -qv '@example\.invalid$' || fail "a non-example.invalid email was registered"
 [ "$(printf '%s\n' "$EM" | grep -c '^gamstop-excluded')" = 1 ] || fail "gamstop prefix count"
-[ "$(printf '%s\n' "$EM" | grep -v '^gamstop-excluded' | grep -vc '^pqa42421')" = 0 ] || fail "emails are not run-scoped"
+[ "$(printf '%s\n' "$EM" | grep -v '^gamstop-excluded' | grep -vc '^pqa4242x1')" = 0 ] || fail "emails are not run-scoped"
 U1="$(jq -r '.username // empty' "$FIX/bodies.log" | sort)"; [ "$(printf '%s\n' "$U1" | sort -u | wc -l | tr -d ' ')" = 6 ] || fail "expected 6 distinct usernames (only the duplicate-username case repeats one)"
 ! printf '%s\n' "$U1" | grep -vE '^[A-Za-z0-9_]{3,32}$' | grep -q . || fail "username outside [A-Za-z0-9_]{3,32}"
 good; ATT=2 t "second attempt" 0 journeys "DONE"; U2="$(jq -r '.username // empty' "$FIX/bodies.log" | sort)"; [ -z "$(comm -12 <(printf '%s\n' "$U1") <(printf '%s\n' "$U2"))" ] || fail "usernames repeat across attempts"; echo "PASS: unique accounts per run"
@@ -137,6 +137,27 @@ sed -n '/^j7()/,/^}/p' "$JOUR" | grep -q 'THROWAWAY_OK' || fail "j7 does not req
 ! grep -nE '(^|[ ;])set +-[a-zA-Z]*x|xtrace|--verbose|--trace|--dump-header +-|curl[^|]* -v( |$)' "$JOUR" "$WF" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || fail "tracing or verbose curl present"
 grep -q 'add-mask::\$PW_A' "$JOUR" && grep -q 'add-mask::\$PW_B' "$JOUR" || fail "generated passwords are not masked"
 ! grep -qE 'ACTIONS_STEP_DEBUG|ACTIONS_RUNNER_DEBUG' "$WF" || fail "debug logging enabled"
+# B1: on a GitHub runner (GITHUB_ACTIONS=true) the two masks are emitted on STDERR only; they never reach stdout, so never the tee into GITHUB_STEP_SUMMARY, and no password is in the summary.
+good; GHA=true t "runner mode: masks emitted" 0 journeys "::add-mask::" "DONE: all journeys passed"
+PWS="$(jq -r '.password // .currentPassword // empty' "$FIX/bodies.log" | sort -u)"; [ "$(printf '%s\n' "$PWS" | wc -l | tr -d ' ')" -ge 3 ] || fail "runner mode: no generated passwords found"
+[ "$(for s in $PWS; do grep -cxF "::add-mask::$s" "$tmp/e"; done | paste -sd+ - | bc)" -ge 2 ] || fail "runner mode: the two account passwords are not masked on stderr"
+for s in $PWS; do ! grep -qF -- "$s" "$tmp/sum" || fail "runner mode: password in the step summary"; done
+for s in $TOKA $TOKB; do grep -qxF "::add-mask::$s" "$tmp/e" || fail "runner mode: an access token is not masked on stderr"; ! grep -qF -- "$s" "$tmp/sum" || fail "runner mode: token in the step summary"; done
+! grep -q 'add-mask' "$tmp/sum" || fail "runner mode: a mask command reached the step summary"; echo "PASS: runner mode masks on stderr, none in the summary"
+good; t "plain mode emits no mask" 0 journeys "DONE"; ! grep -q 'add-mask' "$tmp/o" || fail "mask emitted outside a runner"
+# S3: an access token with a space, newline or quote is never placed in the curl config (no header injection); the run fails visibly.
+good; fk POST_v1_auth_login 1 200 "$CK$RL" '{"accessToken":"bad token\nX-Evil: 1"}'; t "unsafe access token refused" 1 journeys "| J3 | access-token |"; ! grep -q 'Bearer bad' "$FIX/conf.log" || fail "an unsafe token reached the curl config"; ! grep -q 'X-Evil' "$FIX/conf.log" || fail "header injection reached the curl config"
+# F2: rows are appended straight into the evidence directory, so a run killed by a timeout (no EXIT trap) keeps them.
+good; t "rows file in evidence dir" 0 journeys "DONE"; [ -s "$tmp/ev/uat-journeys-4242x1.rows.tsv" ] || fail "rows are not kept in the evidence directory"; ! grep -q 'rows.tsv' <(sed -n '/^journey_run()/,/^}/p' "$JOUR" | grep 'WORK/rows') || fail "rows still go to the temp dir"
+# S4: the downloaded artifact must be exactly one regular, non-symlink record.json of at most 64 KB that parses.
+RD="$tmp/rd"; rm -rf "$RD"; mkdir -p "$RD"; mkrec triggered false; cp "$REC" "$RD/record.json"; bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "a good record dir was refused"
+echo extra > "$RD/other"; ! bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "two files accepted"; rm "$RD/other"
+rm "$RD/record.json"; ln -s "$REC" "$RD/record.json"; ! bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "a symlink was accepted"; rm "$RD/record.json"
+head -c 70000 /dev/zero | tr '\0' ' ' > "$RD/record.json"; ! bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "an oversize record was accepted"
+echo 'not json' > "$RD/record.json"; ! bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "non-JSON accepted"; rm "$RD/record.json"; ! bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "an empty dir was accepted"
+mkdir "$RD/sub"; ! bash "$JOUR" rec_check "$RD" > /dev/null 2>&1 || fail "a directory was accepted"; echo "PASS: artifact hardening (S4)"
+# F5: no password is ever handed to jq with --arg (argv); it travels through the environment.
+! grep -nE -- '--arg [a-z]+ "\$(PW_[AB]|4|\(newpw\))"' "$JOUR" || fail "a password is passed to jq with --arg"
 # static checks on the workflow (ADR-008 s7.1, s10; same rules as uat-smoke).
 for ev in workflow_dispatch workflow_run; do grep -qE "^  $ev:" "$WF" || fail "trigger $ev missing"; done
 ! grep -qE '^ +schedule:|^ *- cron:' "$WF" || fail "a schedule trigger is present (ADR-008 s7.2: no scheduled workflow; weekly is an open owner decision)"
@@ -159,4 +180,8 @@ grep -q "head_repository.full_name == github.repository" "$WF" || fail "workflow
 [ "$(grep -cE '^ +actions: read$' "$WF")" = 1 ] || fail "actions: read must appear exactly once (the artifact download)"
 ! grep -E '^ +[a-z-]+: (read|write)$' "$WF" | grep -vE 'contents: read|actions: read' | grep -q . || fail "a permission beyond contents and actions read"
 grep -q 'timeout-minutes:' "$WF" || fail "no timeout"
+# F1, S1, S4 in the workflow: the run id is numeric before gh; an API error or an unreadable listed artifact fails; the digests and provenance are validated before GITHUB_OUTPUT.
+grep -q 'DEPLOY_RUN_ID:-}" =~ \^\[0-9\]{1,15}\$' "$WF" && grep -q 'artifact list API error' "$WF" && grep -q 'listed but could not be downloaded' "$WF" && grep -q 'uat-journeys.sh rec_check rec' "$WF" || fail "workflow lacks the run id check, the API-error failure or the artifact hardening"
+awk '/validate_digest "\$BACKEND_DIGEST"/ { v = NR } /echo "mode=\$MODE"/ { o = NR } END { exit !(v && o && v < o) }' "$WF" || fail "digests are not validated before GITHUB_OUTPUT"
+grep -q 'digest provenance must be one non-empty line' "$WF" || fail "provenance newline check missing"
 echo "PASS: workflow static checks"
