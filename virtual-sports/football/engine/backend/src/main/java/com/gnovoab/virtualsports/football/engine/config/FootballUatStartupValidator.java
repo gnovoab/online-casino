@@ -14,12 +14,14 @@ import org.springframework.boot.context.properties.bind.BindException;
 import org.springframework.boot.context.properties.bind.BindResult;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.ApplicationListener;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 /** Fail-closed startup guard for hosted uat (board #441 / #435 item 8); names properties only. */
 public class FootballUatStartupValidator
@@ -28,23 +30,10 @@ public class FootballUatStartupValidator
       Pattern.compile(
           "ep-(?![a-z0-9-]*-pooler\\.)[a-z0-9-]+\\.(?:[a-z0-9-]+\\.){1,2}aws\\.neon\\.tech(?::[0-9]{1,5})?");
   private static final Pattern LOCK = Pattern.compile("SET lock_timeout = '[1-9][0-9]*ms'");
-  private static final Set<String> JDBC =
-      Set.of(
-          "sslmode,sslfactory,sslrootcert,connectTimeout,socketTimeout,tcpKeepAlive,ApplicationName,channelBinding"
-              .split(",", -1));
-  private static final Set<String> SSL =
-      Set.of(
-          "org.postgresql.ssl.DefaultJavaSSLFactory,org.postgresql.ssl.LibPQFactory"
-              .split(",", -1));
   private static final Set<String> SASL = Set.of("SCRAM-SHA-256,SCRAM-SHA-512".split(",", -1));
-  private static final String HIKARI =
-      "spring.datasource.hikari.jdbc-url,spring.flyway.url,spring.datasource.jndi-name,spring.datasource.hikari.username,spring.datasource.hikari.password,spring.datasource.hikari.driver-class-name,spring.datasource.hikari.data-source-class-name,spring.datasource.hikari.data-source-j-n-d-i";
-  private static final String FALSE_FLAGS =
-      "football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,football.preview.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,engine.snapshot.enabled";
-  private static final String TRUE_FLAGS =
-      "management.endpoint.health.probes.enabled,engine.scheduler.enabled,engine.relay.enabled";
-  private static final String SCHEDULER =
-      "engine.scheduler.lease-ttl-seconds,engine.scheduler.odds-refresh-seconds,engine.scheduler.odds-validity-seconds,engine.scheduler.claim-batch-size";
+  private static final String[] LISTS =
+      "spring.datasource.hikari.jdbc-url,spring.flyway.url,spring.datasource.jndi-name,spring.datasource.hikari.username,spring.datasource.hikari.password,spring.datasource.hikari.driver-class-name,spring.datasource.hikari.data-source-class-name,spring.datasource.hikari.data-source-j-n-d-i;football.security.allow-insecure-http,springdoc.api-docs.enabled,springdoc.swagger-ui.enabled,football.preview.enabled,spring.kafka.admin.auto-create,football.kafka.topics.auto-create,engine.snapshot.enabled;management.endpoint.health.probes.enabled,engine.scheduler.enabled,engine.relay.enabled;engine.scheduler.lease-ttl-seconds,engine.scheduler.odds-refresh-seconds,engine.scheduler.odds-validity-seconds,engine.scheduler.claim-batch-size"
+          .split(";");
 
   @Override
   public void onApplicationEvent(ApplicationEnvironmentPreparedEvent event) {
@@ -77,12 +66,14 @@ public class FootballUatStartupValidator
     String components = get(env, compKey);
     ok(v, compKey, components == null || "never".equalsIgnoreCase(trimmed(components)));
     for (Map.Entry<String, String> e : map(env, "management.endpoint.health.group", v).entrySet()) {
-      String name = e.getKey().replace("-", "").toLowerCase(Locale.ROOT);
+      String groupKey = e.getKey();
+      String name = groupKey.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
       ok(
           v,
-          "management.endpoint.health.group." + e.getKey(),
-          !name.matches("(?:.*\\.)?show(?:details|components)")
-              || "never".equalsIgnoreCase(trimmed(e.getValue())));
+          "management.endpoint.health.group." + groupKey,
+          !name.matches(".*show(?:details|components)")
+              || (groupKey.matches(".*show-(?:details|components)$")
+                  && "never".equalsIgnoreCase(trimmed(e.getValue()))));
     }
     String errorKey = "football.errors.problem-type-base-uri";
     ok(v, errorKey, https(get(env, errorKey)));
@@ -94,7 +85,7 @@ public class FootballUatStartupValidator
     }
     String dsProps = "spring.datasource.hikari.data-source-properties";
     ok(v, dsProps, map(env, dsProps, v).isEmpty());
-    List.of(HIKARI.split(",", -1)).forEach(key -> ok(v, key, trimmed(get(env, key)).isEmpty()));
+    List.of(LISTS[0].split(",", -1)).forEach(key -> ok(v, key, trimmed(get(env, key)).isEmpty()));
     String initKey = "spring.datasource.hikari.connection-init-sql";
     ok(v, initKey, LOCK.matcher(trimmed(get(env, initKey))).matches());
     String userKey = "spring.datasource.username";
@@ -103,8 +94,8 @@ public class FootballUatStartupValidator
     ok(v, flywayKey, "football_engine_flyway".equals(trimmed(get(env, flywayKey))));
     List.of("spring.datasource.password,spring.flyway.password".split(",", -1))
         .forEach(key -> ok(v, key, present(get(env, key))));
-    List.of(FALSE_FLAGS.split(",", -1)).forEach(key -> ok(v, key, !flag(env, key, v)));
-    List.of(TRUE_FLAGS.split(",", -1)).forEach(key -> ok(v, key, flag(env, key, v)));
+    List.of(LISTS[1].split(",", -1)).forEach(key -> ok(v, key, !flag(env, key, v)));
+    List.of(LISTS[2].split(",", -1)).forEach(key -> ok(v, key, flag(env, key, v)));
     kafka(env, v);
     long port = integer(env, "server.port", v);
     ok(v, "server.port", port >= 1 && port <= 65535);
@@ -114,7 +105,7 @@ public class FootballUatStartupValidator
     ok(v, "engine.scheduler.match-duration-minutes", duration >= 1 && duration <= 15);
     long lead = integer(env, "engine.scheduler.fixture-lead-minutes", v);
     ok(v, "engine.scheduler.fixture-lead-minutes", lead >= 1 && lead <= duration);
-    List.of(SCHEDULER.split(",", -1)).forEach(key -> ok(v, key, integer(env, key, v) >= 1));
+    List.of(LISTS[3].split(",", -1)).forEach(key -> ok(v, key, integer(env, key, v) >= 1));
     ok(
         v,
         "football.kafka.topics",
@@ -143,20 +134,26 @@ public class FootballUatStartupValidator
         valid &=
             kv.length == 2
                 && !kv[1].isEmpty()
-                && JDBC.contains(kv[0])
+                && kv[0].matches(
+                    "sslmode|sslfactory|sslrootcert|connectTimeout|socketTimeout|tcpKeepAlive|ApplicationName|channelBinding")
                 && seen.put(kv[0], kv[1]) == null;
       }
     }
     ok(v, urlKey, valid);
-    ok(v, urlKey, !seen.containsKey("sslfactory") || SSL.contains(seen.get("sslfactory")));
+    ok(
+        v,
+        urlKey,
+        !seen.containsKey("sslfactory")
+            || List.of(
+                    "org.postgresql.ssl.DefaultJavaSSLFactory", "org.postgresql.ssl.LibPQFactory")
+                .contains(seen.get("sslfactory")));
     ok(v, urlKey, "verify-full".equals(seen.get("sslmode")));
   }
 
   private static void kafka(Environment env, List<String> v) {
-    List<String> bootstraps =
+    var bootstraps =
         Binder.get(env)
-            .bind("spring.kafka.bootstrap-servers", Bindable.listOf(String.class))
-            .orElseGet(List::of);
+            .bindOrCreate("spring.kafka.bootstrap-servers", Bindable.listOf(String.class));
     ok(v, "spring.kafka.bootstrap-servers", servers(bootstraps));
     keys(env, "spring.kafka").stream()
         .filter(key -> kafkaBad(env, key))
@@ -185,7 +182,7 @@ public class FootballUatStartupValidator
       return false;
     }
     int parsed = Integer.parseInt(port);
-    return parsed >= 1 && parsed <= 65535 && host.contains(".") && !loopback(host);
+    return parsed >= 1 && parsed <= 65535 && host.matches(".*[.:].*") && !loopback(host);
   }
 
   private static boolean https(@Nullable String value) {
@@ -221,6 +218,9 @@ public class FootballUatStartupValidator
     try {
       for (int i = 0; i < p.length; i++) {
         String s = p[i];
+        if (s.matches("0[0-9].*")) {
+          return 127L << 24;
+        }
         int radix = s.startsWith("0x") ? 16 : s.length() > 1 && s.startsWith("0") ? 8 : 10;
         s = s.substring(radix == 16 ? 2 : radix == 8 ? 1 : 0);
         long value = Long.parseLong(s, radix);
@@ -331,20 +331,19 @@ public class FootballUatStartupValidator
 
   private static List<String> keys(Environment env, String root) {
     List<String> keys = new ArrayList<>();
-    String r = root.replace('-', '.').toLowerCase(Locale.ROOT);
-    String pattern = "\\.?" + r.replace(".", "\\.?") + "(\\..*)?";
+    var rootName = ConfigurationPropertyName.of(root);
+    String dotted = root.replace('-', '.');
     if (env instanceof ConfigurableEnvironment ce) {
       for (var source : ce.getPropertySources()) {
         if (source instanceof EnumerablePropertySource<?> enumerable) {
+          boolean envSource = source instanceof SystemEnvironmentPropertySource;
           for (String name : enumerable.getPropertyNames()) {
-            String normalized =
-                name.replaceAll("([a-z0-9])([A-Z])", "$1-$2")
-                    .toLowerCase(Locale.ROOT)
-                    .replace('-', '.')
-                    .replace('_', '.');
-            String plain = normalized.replaceAll("[^a-z0-9.]", ".").replaceAll("\\.+", ".");
-            if (plain.matches(pattern) && !normalized.equals(r)) {
-              keys.add(normalized);
+            var adapted = ConfigurationPropertyName.adapt(name, envSource ? '_' : '.');
+            String canon = adapted.toString();
+            if (rootName.isAncestorOf(adapted)
+                || (rootName.equals(adapted) && !envSource && !name.equals(root))
+                || canon.startsWith(dotted + ".")) {
+              keys.add(envSource ? canon : name.equals(canon) ? name.replace('-', '.') : name);
             }
           }
         }

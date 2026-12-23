@@ -163,9 +163,19 @@ class FootballUatStartupValidatorTest {
         "management.endpoint.health.group.liveness.show-details");
     rejected(
         "management.endpoint.health.group.readiness.show-components", "always", "show-components");
+    rejected("management.endpoint.health.group.liveness.show_details", "always", "liveness");
+    rejected("management.endpoint.health.group.liveness.show_components", "always", "liveness");
+    rejected("management.endpoint.health.group.liveness.sh_ow-details", "always", "liveness");
     rejected("management.endpoint.health.group", "not-a-map", "must be a property map");
     rejected("management.endpoint.health.probes.enabled", "false", "probes.enabled");
     rejected(e -> e.setProperty("management.endpoint.health.probes.enabled", ""), "probes.enabled");
+    MockEnvironment conflict = valid();
+    conflict.setProperty("management.endpoint.health.group.liveness.show-details", "never");
+    conflict.setProperty("management.endpoint.health.group.liveness.show_details", "always");
+    assertThatThrownBy(() -> FootballUatStartupValidator.validate(conflict))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("management.endpoint.health.group")
+        .hasMessageNotContaining("always");
     MockEnvironment env = valid();
     env.setProperty("management.endpoints.web.exposure.include", " HEALTH ");
     env.setProperty("management.endpoint.health.show-details", "NEVER");
@@ -384,9 +394,13 @@ class FootballUatStartupValidatorTest {
         "localhost.localdomain:9092",
         "0x7f.0.0.1:9092",
         "0177.0.0.1:9092",
+        "0127.0.0.1:9092",
+        "00127.0.0.1:9092",
+        "0127.1:9092",
         "127.1:9092",
         "127.0.0.1:9092",
         "[::ffff:127.0.0.1]:9092",
+        "[::ffff:0127.0.0.1]:9092",
         "[::ffff:0.0.0.0]:9092",
         "[::0.0.0.1]:9092",
         "[0:0:0:0:0:0:0.0.0.1]:9092",
@@ -413,6 +427,20 @@ class FootballUatStartupValidatorTest {
         "spring.kafka.bootstrap-servers",
         "seed-1.uat.redpanda.com:9092,seed-2.uat.redpanda.com:9093");
     assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("external IPv4 and IPv6 bootstrap and error URI are accepted")
+  void externalIpv4Ipv6Accepted() {
+    for (String host :
+        new String[] {
+          "198.51.100.10", "203.0.113.7", "[2001:db8::10]", "[2001:db8:0:0:0:0:0:10]"
+        }) {
+      MockEnvironment env = valid();
+      env.setProperty("spring.kafka.bootstrap-servers", host + ":9092");
+      env.setProperty("football.errors.problem-type-base-uri", "https://" + host + "/errors");
+      assertThatCode(() -> FootballUatStartupValidator.validate(env)).doesNotThrowAnyException();
+    }
   }
 
   @Test
@@ -688,7 +716,11 @@ class FootballUatStartupValidatorTest {
           "https://0x7f000001/errors",
           "https://0x7f.0.0.1/errors",
           "https://0177.0.0.1/errors",
+          "https://0127.0.0.1/errors",
+          "https://00127.0.0.1/errors",
+          "https://0127.1/errors",
           "https://127.1/errors",
+          "https://[::ffff:0127.0.0.1]/errors",
           "https://[0:0:0:0:0:ffff:127.0.0.1]/errors",
           "https://*.example.test/errors",
           "https://user:pw@uat.example.test/errors",
