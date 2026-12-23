@@ -53,7 +53,7 @@ curl exit status (a number only). Do not run the smoke during a deploy: it uses 
 
 The two rate-limit calls draw one request each from the shared per-IP bucket (60 per minute). If the bucket is exhausted the row says so (429); re-run after the window.
 
-Not covered (also printed in every report): register and login round trip (ADR-008 allows no synthetic smoke account, and per-IP login and
+Not covered (also printed in every report): register and login round trip (the smoke creates no account; synthetic accounts exist only in the separate journey workflow, ADR-008 section 7.5; and per-IP login and
 register limits are 5 and shared, so a round trip would lock testers out); `RateLimit-Limit` on login and register for the same reason;
 the active Spring profile `uat` (not observable from outside, the deploy asserts it); deployed digest and revision (the owner reads the Render dashboard);
 the backend direct URL (smoke needs the frontend URL only); probes P1 to P3; authenticated journeys (Product QA).
