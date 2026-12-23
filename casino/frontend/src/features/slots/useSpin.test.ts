@@ -1,12 +1,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getExcluded, replaceStoredSession, wipeSession } from "../../auth/sessionStore";
+import { exhaustPolling } from "../../test/exhaustPolling";
 import { slotConfig } from "../../test/slotTestData";
 import { useSpin } from "./useSpin";
 
 const ROUNDS = "/v1/slots/classic-3reel/rounds";
 const LATEST = `${ROUNDS}/latest`;
 const BY_ID = `${ROUNDS}/r-1`;
+const exhaust = () => exhaustPolling(BY_ID);
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | "offline";
 
@@ -76,8 +78,14 @@ async function open(routes: Record<string, Reply[]> = {}) {
 type Game = Awaited<ReturnType<typeof open>>["result"];
 const spin = (game: Game) => act(async () => game.current.spin(20));
 
-beforeEach(() => wipeSession(false));
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  wipeSession(false);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("useSpin", () => {
   it("sends the bet only and takes grid and balance from the server", async () => {
@@ -164,6 +172,7 @@ describe("useSpin", () => {
     await spin(result);
     expect(result.current).toMatchObject({ phase: "unresolved", balance: 99 });
 
+    await exhaust();
     await act(async () => result.current.refresh());
     expect(result.current.notice?.text).toMatch(/couldn’t refresh/);
     await act(async () => result.current.refresh());
@@ -183,6 +192,7 @@ describe("useSpin", () => {
     });
     await spin(result);
     expect(result.current).toMatchObject({ phase: "unresolved", roundId: "r-1" });
+    await exhaust();
     await act(async () => result.current.refresh());
     expect(result.current.phase).toBe("ready");
     expect(spins(fetchFn)).toHaveLength(1);
@@ -404,6 +414,7 @@ describe("useSpin", () => {
       [`GET ${BY_ID}`]: [problem(404, "ROUND_NOT_FOUND")],
     });
     await spin(result);
+    await exhaust();
     await act(async () => result.current.refresh());
     expect(result.current.phase).toBe("check-failed");
   });
@@ -510,6 +521,7 @@ describe("useSpin", () => {
     const refetchBalance = vi.fn();
     const { result, unmount } = renderHook(() => useSpin(slotConfig, refetchBalance, vi.fn()));
     await waitFor(() => expect(result.current.phase).toBe("unresolved"));
+    await exhaust();
     await act(async () => result.current.refresh());
     const sent = fetchFn.mock.calls.length;
     refetchBalance.mockClear();
@@ -550,6 +562,7 @@ describe("useSpin", () => {
     });
     const { result } = renderHook(() => useSpin(slotConfig, vi.fn(), vi.fn()));
     await waitFor(() => expect(result.current.phase).toBe("unresolved"));
+    await exhaust();
     await act(async () => result.current.refresh());
     newSignIn();
     await release();
@@ -570,6 +583,7 @@ describe("useSpin", () => {
       [`GET ${BY_ID}`]: [settled],
     });
     expect(result.current).toMatchObject({ phase: "unresolved", round: null });
+    await exhaust();
     await act(async () => result.current.refresh());
     expect(result.current).toMatchObject({ phase: "ready", source: "recovered" });
   });
@@ -581,6 +595,7 @@ describe("useSpin", () => {
       [`POST ${ROUNDS}`]: [settled],
     });
     expect(result.current.source).toBe("recovered");
+    await exhaust();
     await act(async () => result.current.refresh());
     expect(result.current.source).toBe("payout");
     await spin(result);
