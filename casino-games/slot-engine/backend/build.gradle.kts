@@ -39,9 +39,10 @@ repositories {
     mavenCentral()
 }
 
-// CVE-2026-118028 (tomcat-embed-core RewriteValve, CRITICAL): fixed in 11.0.29; Boot 4.2.0 manages 11.0.27.
-// Remove when the Spring Boot BOM manages >= 11.0.29 (Boot 4.2.1 manages 11.0.30).
-extra["tomcat.version"] = "11.0.29"
+// CVE-2026-118028 (tomcat-embed-core RewriteValve, CRITICAL) needs >= 11.0.29; 11.0.30 also fixes the
+// later Tomcat advisories affecting 11.0.29. Boot 4.2.0 manages 11.0.27.
+// Remove when the Spring Boot BOM manages >= 11.0.30 (Boot 4.2.1).
+extra["tomcat.version"] = "11.0.30"
 
 dependencyLocking {
     lockAllConfigurations()
@@ -73,6 +74,12 @@ dependencies {
 
     errorprone(libs.errorprone.core)
     errorprone(libs.nullaway)
+
+    // CVE-2026-102554 (Guava, HIGH): fixed in 33.7.2; error_prone_core pulls 32.1.3-jre. Compile-time only.
+    constraints {
+        annotationProcessor("com.google.guava:guava:33.7.2-jre")
+        testAnnotationProcessor("com.google.guava:guava:33.7.2-jre")
+    }
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
