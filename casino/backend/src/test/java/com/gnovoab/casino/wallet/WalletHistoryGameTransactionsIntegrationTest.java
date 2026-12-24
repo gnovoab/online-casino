@@ -306,6 +306,51 @@ class WalletHistoryGameTransactionsIntegrationTest {
         .isEqualByComparingTo("100.00");
   }
 
+  @Test
+  @DisplayName("History with equal timestamps pages by id descending with no repeats or gaps")
+  void equalTimestampsPageStablyById() throws Exception {
+    Player player = savePlayer();
+    Wallet wallet = walletRepository.findByPlayerId(player.getId()).orElseThrow();
+    String token = jwtService.issueAccessToken(player.getId(), player.getUsername());
+
+    // Inserted in ascending id order, the opposite of the expected response order.
+    List<String> ids = new ArrayList<>();
+    for (int index = 1; index <= 5; index++) {
+      UUID id = UUID.fromString("00000000-0000-0000-0000-00000000000" + index);
+      ledgerEntryRepository.saveAndFlush(
+          new LedgerEntry(
+              id,
+              wallet.getId(),
+              TransactionType.DEPOSIT,
+              new BigDecimal("1.00"),
+              new BigDecimal("100.00"),
+              "deposit-same-time-" + index,
+              null,
+              null,
+              InternalWalletTestSupport.BASE));
+      ids.add(id.toString());
+    }
+
+    List<String> paged = new ArrayList<>();
+    for (int page = 0; page < 3; page++) {
+      MvcResult result =
+          mockMvc
+              .perform(
+                  get("/v1/wallets/me/transactions")
+                      .param("page", Integer.toString(page))
+                      .param("pageSize", "2")
+                      .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+              .andExpect(status().isOk())
+              .andReturn();
+      JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+      for (JsonNode item : body.get("items")) {
+        paged.add(item.get("transactionId").asText());
+      }
+    }
+
+    assertThat(paged).containsExactlyElementsOf(ids.reversed());
+  }
+
   private List<String> historyTypes(String token, String query) throws Exception {
     MvcResult result =
         mockMvc
