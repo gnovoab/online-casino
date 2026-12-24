@@ -32,7 +32,7 @@ class CookieAuthCsrfFilterTest {
 
   @BeforeEach
   void setUp() {
-    filter = new CookieAuthCsrfFilter(new CorsProperties(List.of(ALLOWED_ORIGIN), true));
+    filter = new CookieAuthCsrfFilter(new CorsProperties(List.of(ALLOWED_ORIGIN), true, false));
   }
 
   @ParameterizedTest

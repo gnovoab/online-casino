@@ -156,6 +156,24 @@ class FeedEventParserTest {
   }
 
   @Test
+  void rejectsDeeplyNestedAndOversizedDocuments() {
+    assertThatThrownBy(() ->
+            parser.parse(
+                SERIES,
+                ("{\"a\":" + "{\"a\":".repeat(25) + "1" + "}".repeat(25) + "}")
+                    .getBytes(StandardCharsets.UTF_8)))
+        .isInstanceOf(FeedPoisonException.class)
+        .extracting(ex -> ((FeedPoisonException) ex).errorCode())
+        .isEqualTo(DlqErrorCode.INVALID_JSON);
+    byte[] oversized =
+        ("{\"pad\":\"" + "a".repeat(140000) + "\"}").getBytes(StandardCharsets.UTF_8);
+    assertThatThrownBy(() -> parser.parse(SERIES, oversized))
+        .isInstanceOf(FeedPoisonException.class)
+        .extracting(ex -> ((FeedPoisonException) ex).errorCode())
+        .isEqualTo(DlqErrorCode.INVALID_JSON);
+  }
+
+  @Test
   void validatesEnvelopeFields() {
     Map<String, Object> noSchema = fixtureMap();
     noSchema.remove("schemaVersion");

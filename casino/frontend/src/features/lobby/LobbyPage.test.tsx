@@ -6,6 +6,15 @@ import { setStoredSession } from "../../auth/sessionStore";
 import { LobbyPage } from "./LobbyPage";
 import type { GameCatalogItem } from "./useLobbyGames";
 
+const CLASSIC_3REEL: GameCatalogItem = {
+  gameId: "classic-3reel",
+  name: "Classic 3-Reel",
+  category: "CASINO_GAME",
+  status: "AVAILABLE",
+  description: "Classic 3-reel fruit slot with 5 fixed paylines. For-fun PLAY credits only.",
+  launchPath: "/games/slots/classic-3reel",
+};
+
 const CASINO_GAMES: GameCatalogItem[] = [
   {
     gameId: "hi-low",
@@ -14,13 +23,7 @@ const CASINO_GAMES: GameCatalogItem[] = [
     status: "COMING_SOON",
     description: "Guess whether the next card is higher or lower than the current card.",
   },
-  {
-    gameId: "slot-classic",
-    name: "Slot Classic",
-    category: "CASINO_GAME",
-    status: "COMING_SOON",
-    description: "Spin the reels and match symbols to win play-money credits.",
-  },
+  CLASSIC_3REEL,
   {
     gameId: "roulette",
     name: "Roulette",
@@ -114,6 +117,19 @@ function renderLobby(state?: unknown) {
   );
 }
 
+function renderLobbyWithSlotRoute() {
+  return render(
+    <MemoryRouter initialEntries={["/"]}>
+      <AuthProvider>
+        <Routes>
+          <Route path="/" element={<LobbyPage />} />
+          <Route path="/games/slots/classic-3reel" element={<h1>Classic 3-Reel destination</h1>} />
+        </Routes>
+      </AuthProvider>
+    </MemoryRouter>,
+  );
+}
+
 describe("LobbyPage", () => {
   afterEach(() => {
     cleanup();
@@ -121,7 +137,7 @@ describe("LobbyPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders the exact public catalog for a guest with Coming Soon cards and filter state", async () => {
+  it("renders the public catalog for a guest with Available and Coming Soon cards and filter state", async () => {
     const calls = stubLobbyFetch(() => jsonResponse(200, { games: ALL_GAMES }));
     renderLobby();
 
@@ -139,9 +155,11 @@ describe("LobbyPage", () => {
     expect(screen.getAllByText("Virtual Sport")).toHaveLength(4);
 
     const comingSoonButtons = screen.getAllByRole("button", { name: "Coming Soon" });
-    expect(comingSoonButtons).toHaveLength(8);
+    expect(comingSoonButtons).toHaveLength(7);
     for (const button of comingSoonButtons) expect(button).toBeDisabled();
-    expect(screen.getAllByText("This game is not available yet.")).toHaveLength(8);
+    expect(screen.getAllByText("This game is not available yet.")).toHaveLength(7);
+    expect(screen.getByRole("button", { name: "Play Classic 3-Reel" })).not.toBeDisabled();
+    expect(screen.getByText("Available")).toBeInTheDocument();
 
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Casino Games" })).toHaveAttribute(
@@ -179,8 +197,9 @@ describe("LobbyPage", () => {
     expect(headers.Authorization).toBeUndefined();
     // Authenticated COMING_SOON treatment is unchanged: disabled CTA.
     const comingSoonButtons = screen.getAllByRole("button", { name: "Coming Soon" });
-    expect(comingSoonButtons).toHaveLength(8);
+    expect(comingSoonButtons).toHaveLength(7);
     for (const button of comingSoonButtons) expect(button).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Play Classic 3-Reel" })).not.toBeDisabled();
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
   });
@@ -335,17 +354,16 @@ describe("LobbyPage", () => {
     });
     stubLobbyFetch(() =>
       jsonResponse(200, {
-        games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+        games: [CLASSIC_3REEL],
       }),
     );
     renderLobby();
 
     expect(await screen.findByText("Available")).toBeInTheDocument();
-    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    const play = screen.getByRole("button", { name: "Play Classic 3-Reel" });
     expect(play).not.toBeDisabled();
     expect(screen.getByText("1 game")).toBeInTheDocument();
-    // Phase 1 has no launch target (ui-spec §5.1 Phase 2+): an active
-    // player's Play click opens no dialog.
+    // ACTIVE Play never opens the guest auth modal.
     fireEvent.click(play);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -353,25 +371,25 @@ describe("LobbyPage", () => {
   it("guest Play on an AVAILABLE game opens the auth modal and Escape restores focus to Play", async () => {
     stubLobbyFetch(() =>
       jsonResponse(200, {
-        games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+        games: [CLASSIC_3REEL],
       }),
     );
     renderLobby();
 
     expect(await screen.findByText("Available")).toBeInTheDocument();
-    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    const play = screen.getByRole("button", { name: "Play Classic 3-Reel" });
     expect(play).not.toBeDisabled();
 
     play.focus();
     fireEvent.click(play);
 
     expect(
-      screen.getByRole("heading", { level: 2, name: "Sign in to play Hi-Lo Card Game" }),
+      screen.getByRole("heading", { level: 2, name: "Sign in to play Classic 3-Reel" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
     expect(screen.getByText(/ACTIVE 18\+/)).toBeInTheDocument();
     const login = screen.getByRole("link", { name: "Log In" });
-    expect(login).toHaveAttribute("href", "/login?returnTo=%2F");
+    expect(login).toHaveAttribute("href", "/login?returnTo=%2Fgames%2Fslots%2Fclassic-3reel");
     expect(screen.getByRole("link", { name: "Create Account" })).toHaveAttribute(
       "href",
       "/register",
@@ -388,12 +406,12 @@ describe("LobbyPage", () => {
   it("guest Continue Browsing closes the auth modal and restores focus to Play", async () => {
     stubLobbyFetch(() =>
       jsonResponse(200, {
-        games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+        games: [CLASSIC_3REEL],
       }),
     );
     renderLobby();
 
-    const play = await screen.findByRole("button", { name: "Play Hi-Lo Card Game" });
+    const play = await screen.findByRole("button", { name: "Play Classic 3-Reel" });
     play.focus();
     fireEvent.click(play);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -469,62 +487,20 @@ describe("LobbyPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("launches an available game's validated launchPath for an active player", async () => {
-    setStoredSession({
-      accessToken: "jwt-test-session",
-      expiresAt: Date.now() + 900_000,
-      lastLoginAt: null,
-    });
-    stubLobbyFetch(() =>
-      jsonResponse(200, {
-        games: [
-          {
-            ...VIRTUAL_SPORTS[0],
-            status: "AVAILABLE",
-            launchPath: "/football",
-          },
-        ],
-      }),
-    );
-    render(
-      <MemoryRouter initialEntries={["/"]}>
-        <AuthProvider>
-          <Routes>
-            <Route path="/" element={<LobbyPage />} />
-            <Route path="/football" element={<h1>Virtual Football destination</h1>} />
-          </Routes>
-        </AuthProvider>
-      </MemoryRouter>,
-    );
+  it("guest-vs-ACTIVE Play on classic-3reel: guest opens auth modal with returnTo, ACTIVE navigates to the slot route", async () => {
+    stubLobbyFetch(() => jsonResponse(200, { games: [CLASSIC_3REEL] }));
+    renderLobbyWithSlotRoute();
 
-    const play = await screen.findByRole("button", { name: "Play Virtual Football" });
-    fireEvent.click(play);
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Virtual Football destination" }),
-    ).toBeInTheDocument();
-  });
-
-  it("does not navigate for an unsafe launchPath and sends guests to login with returnTo", async () => {
-    const calls = stubLobbyFetch(() =>
-      jsonResponse(200, {
-        games: [
-          {
-            ...VIRTUAL_SPORTS[0],
-            status: "AVAILABLE",
-            launchPath: "/football",
-          },
-        ],
-      }),
-    );
-    renderLobby();
-
-    const play = await screen.findByRole("button", { name: "Play Virtual Football" });
-    fireEvent.click(play);
+    const guestPlay = await screen.findByRole("button", { name: "Play Classic 3-Reel" });
+    fireEvent.click(guestPlay);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Log In" })).toHaveAttribute(
       "href",
-      "/login?returnTo=%2Ffootball",
+      "/login?returnTo=%2Fgames%2Fslots%2Fclassic-3reel",
     );
-    expect(calls.some((call) => call.url === "/login?returnTo=%2Ffootball")).toBe(false);
+    expect(
+      screen.queryByRole("heading", { level: 1, name: "Classic 3-Reel destination" }),
+    ).not.toBeInTheDocument();
     cleanup();
 
     setStoredSession({
@@ -532,31 +508,60 @@ describe("LobbyPage", () => {
       expiresAt: Date.now() + 900_000,
       lastLoginAt: null,
     });
-    stubLobbyFetch(() =>
-      jsonResponse(200, {
-        games: [
-          {
-            ...VIRTUAL_SPORTS[0],
-            status: "AVAILABLE",
-            launchPath: "//evil.example/football",
-          },
-        ],
-      }),
-    );
-    render(
-      <MemoryRouter initialEntries={["/"]}>
-        <AuthProvider>
-          <Routes>
-            <Route path="/" element={<LobbyPage />} />
-            <Route path="/football" element={<h1>Virtual Football destination</h1>} />
-          </Routes>
-        </AuthProvider>
-      </MemoryRouter>,
-    );
-    const unsafePlay = await screen.findByRole("button", { name: "Play Virtual Football" });
-    fireEvent.click(unsafePlay);
+    stubLobbyFetch(() => jsonResponse(200, { games: [CLASSIC_3REEL] }));
+    renderLobbyWithSlotRoute();
+
+    const activePlay = await screen.findByRole("button", { name: "Play Classic 3-Reel" });
+    fireEvent.click(activePlay);
     expect(
-      screen.queryByRole("heading", { level: 1, name: "Virtual Football destination" }),
+      await screen.findByRole("heading", { level: 1, name: "Classic 3-Reel destination" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  const CLASSIC_3REEL_WITHOUT_LAUNCH_PATH: GameCatalogItem = {
+    gameId: "classic-3reel",
+    name: "Classic 3-Reel",
+    category: "CASINO_GAME",
+    status: "AVAILABLE",
+    description: CLASSIC_3REEL.description,
+  };
+
+  it.each<[string, GameCatalogItem]>([
+    ["missing", CLASSIC_3REEL_WITHOUT_LAUNCH_PATH],
+    ["null", { ...CLASSIC_3REEL, launchPath: null }],
+    ["non-slot /wallet", { ...CLASSIC_3REEL, launchPath: "/wallet" }],
+    ["non-slot /football", { ...CLASSIC_3REEL, launchPath: "/football" }],
+    ["protocol-relative //host", { ...CLASSIC_3REEL, launchPath: "//host" }],
+    [
+      "absolute URL",
+      { ...CLASSIC_3REEL, launchPath: "https://evil.example/games/slots/classic-3reel" },
+    ],
+    ["encoded separator", { ...CLASSIC_3REEL, launchPath: "/games/slots/%2fclassic-3reel" }],
+    ["control character", { ...CLASSIC_3REEL, launchPath: "/games/slots/classic\u0000-3reel" }],
+  ])("treats a %s launchPath as unavailable for guest and ACTIVE players", async (_label, game) => {
+    stubLobbyFetch(() => jsonResponse(200, { games: [game] }));
+    renderLobbyWithSlotRoute();
+
+    const comingSoon = await screen.findByRole("button", { name: "Coming Soon" });
+    expect(comingSoon).toBeDisabled();
+    expect(screen.getByText("This game is not available yet.")).toBeInTheDocument();
+    expect(screen.queryByText("Available")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Play Classic 3-Reel" })).not.toBeInTheDocument();
+    cleanup();
+
+    setStoredSession({
+      accessToken: "jwt-test-session",
+      expiresAt: Date.now() + 900_000,
+      lastLoginAt: null,
+    });
+    stubLobbyFetch(() => jsonResponse(200, { games: [game] }));
+    renderLobbyWithSlotRoute();
+
+    expect(await screen.findByRole("button", { name: "Coming Soon" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Play Classic 3-Reel" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { level: 1, name: "Classic 3-Reel destination" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Casino Lobby" })).toBeInTheDocument();
   });
@@ -569,14 +574,14 @@ describe("LobbyPage", () => {
     stubLobbyFetch(
       () =>
         jsonResponse(200, {
-          games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+          games: [CLASSIC_3REEL],
         }),
       () => refreshPending,
     );
     renderLobby();
 
     expect(await screen.findByText("Available")).toBeInTheDocument();
-    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    const play = screen.getByRole("button", { name: "Play Classic 3-Reel" });
     expect(play).toBeDisabled();
     fireEvent.click(play);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -591,9 +596,9 @@ describe("LobbyPage", () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Play Classic 3-Reel" })).toBeEnabled(),
     );
-    const activePlay = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    const activePlay = screen.getByRole("button", { name: "Play Classic 3-Reel" });
     expect(activePlay).toBeEnabled();
     fireEvent.click(activePlay);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -607,27 +612,27 @@ describe("LobbyPage", () => {
     stubLobbyFetch(
       () =>
         jsonResponse(200, {
-          games: [{ ...CASINO_GAMES[0], status: "AVAILABLE" }],
+          games: [CLASSIC_3REEL],
         }),
       () => refreshPending,
     );
     renderLobby();
 
     expect(await screen.findByText("Available")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Play Classic 3-Reel" })).toBeDisabled();
 
     resolveRefresh(jsonResponse(401, { errorCode: "INVALID_REFRESH_TOKEN" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Play Hi-Lo Card Game" })).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Play Classic 3-Reel" })).toBeEnabled(),
     );
-    const play = screen.getByRole("button", { name: "Play Hi-Lo Card Game" });
+    const play = screen.getByRole("button", { name: "Play Classic 3-Reel" });
 
     play.focus();
     fireEvent.click(play);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Log In" })).toHaveAttribute(
       "href",
-      "/login?returnTo=%2F",
+      "/login?returnTo=%2Fgames%2Fslots%2Fclassic-3reel",
     );
 
     fireEvent.keyDown(document, { key: "Escape" });

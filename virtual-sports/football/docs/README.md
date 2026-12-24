@@ -9,6 +9,8 @@ Contract specs:
 - Engine Snapshot API: [`../openapi-engine-snapshot.yaml`](../openapi-engine-snapshot.yaml)
 - Sportsbook Player API: [`../openapi-sportsbook-player.yaml`](../openapi-sportsbook-player.yaml)
 - Architecture: [`../architecture.md`](../architecture.md)
+- Configuration reference: [`../configuration.md`](../configuration.md)
+- Configuration binding matrix (property → default → invariant → test): [`config-matrix.md`](config-matrix.md)
 
 ## Slice 1 Endpoint Index
 

@@ -1,5 +1,6 @@
 package com.gnovoab.casino.shared.security;
 
+import com.gnovoab.casino.shared.web.RateLimitProperties;
 import com.gnovoab.casino.wallet.config.WalletProperties;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
@@ -180,6 +181,8 @@ public class SecurityConfig {
           new InternalServiceJwtAuthenticationFilter(
               internalSecurityProperties, walletProperties, clock);
       InternalRefundAuditFilter internalRefundAuditFilter = new InternalRefundAuditFilter();
+      InternalRouteAuthorizationFilter internalRouteAuthorizationFilter =
+          new InternalRouteAuthorizationFilter();
       InternalRateLimitFilter internalRateLimitFilter =
           new InternalRateLimitFilter(internalSecurityProperties, clock, maxPoolSize);
       InternalBodyCapFilter internalBodyCapFilter =
@@ -187,7 +190,8 @@ public class SecurityConfig {
       http.addFilterBefore(
               internalServiceJwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
           .addFilterAfter(internalRefundAuditFilter, InternalServiceJwtAuthenticationFilter.class)
-          .addFilterAfter(internalRateLimitFilter, InternalRefundAuditFilter.class)
+          .addFilterAfter(internalRouteAuthorizationFilter, InternalRefundAuditFilter.class)
+          .addFilterAfter(internalRateLimitFilter, InternalRouteAuthorizationFilter.class)
           .addFilterAfter(internalBodyCapFilter, InternalRateLimitFilter.class);
     }
     // Response header guard: ensure Cache-Control: no-store on every /v1/internal/** response
@@ -211,12 +215,18 @@ public class SecurityConfig {
       PlayerAccessStatusPort playerAccessStatusPort,
       RefreshCookieSupport refreshCookieSupport,
       CorsProperties corsProperties,
-      CorsConfigurationSource corsConfigurationSource)
+      CorsConfigurationSource corsConfigurationSource,
+      RateLimitProperties rateLimitProperties,
+      Clock clock)
       throws Exception {
-    boolean isDev = env.acceptsProfiles(Profiles.of("dev"));
+    // Preview is isolated from dev-only permitAll posture even if both profiles are activated.
+    boolean isDev =
+        env.acceptsProfiles(Profiles.of("dev")) && !env.acceptsProfiles(Profiles.of("preview"));
     CookieAuthCsrfFilter cookieAuthCsrfFilter = new CookieAuthCsrfFilter(corsProperties);
     JwtAuthenticationFilter jwtAuthenticationFilter =
         new JwtAuthenticationFilter(jwtService, playerAccessStatusPort, refreshCookieSupport);
+    PlayerRateLimitFilter playerRateLimitFilter =
+        new PlayerRateLimitFilter(rateLimitProperties, corsProperties, clock);
 
     return http.cors(cors -> cors.configurationSource(corsConfigurationSource))
         .csrf(AbstractHttpConfigurer::disable)
@@ -291,6 +301,7 @@ public class SecurityConfig {
         })
         .addFilterBefore(cookieAuthCsrfFilter, CorsFilter.class)
         .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+        .addFilterAfter(playerRateLimitFilter, JwtAuthenticationFilter.class)
         .build();
   }
 

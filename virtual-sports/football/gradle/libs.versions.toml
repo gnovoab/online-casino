@@ -1,5 +1,5 @@
 [versions]
-springBoot = "4.2.0"
+springBoot = "4.2.1"
 dependencyManagement = "1.1.7"
 spotless = "8.12.0"
 errorpronePlugin = "5.2.0"

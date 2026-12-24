@@ -58,6 +58,10 @@ springdoc:
     enabled: false
 
 casino:
+  # Fail-closed preview flags (board #199): disabled unless the local preview harness opts in.
+  preview:
+    enabled: ${CASINO_PREVIEW_ENABLED:false}
+    local-only: false
   security:
     cors:
       allowed-origins:
@@ -94,6 +98,15 @@ casino:
             - classic-3reel
           max-wager-amount: 1000.00
           max-payout-amount: 250000.00
+        virtual-football:
+          # Disabled outside hosted UAT (board #440/#451).
+          enabled: false
+          keys:
+            virtual-football-2026-01: ${VIRTUAL_FOOTBALL_PUBLIC_KEY_PEM:}
+          allowed-game-ids:
+            - virtual-football
+          max-wager-amount: 10000.00
+          max-payout-amount: 1000000.00
   rate-limit:
     enabled: true
     login-per-minute: 5
@@ -101,6 +114,8 @@ casino:
     register-per-minute: 5
     refresh-per-minute: 20
     logout-per-minute: 20
+    wallet-mutation-per-player-per-minute: 30
+    self-exclusion-per-player-per-minute: 5
     window-seconds: 60
 
   wallet:

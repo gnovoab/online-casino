@@ -92,6 +92,9 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
     Optional<AuthenticatedService> verified;
     try {
       verified = verifyServiceToken(token);
+    } catch (ServiceUnavailableException ex) {
+      writeServiceUnavailable(response);
+      return;
     } catch (RuntimeException ex) {
       LOG.warn("Service token verification failed: {}", ex.getClass().getName());
       writeServiceUnavailable(response);
@@ -162,6 +165,9 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
     if (client == null) {
       return Optional.empty();
     }
+    if (client.status() != InternalSecurityProperties.ClientStatus.ACTIVE) {
+      throw new ServiceUnavailableException();
+    }
     RSAPublicKey publicKey = client.keys().get(kid);
     if (publicKey == null) {
       return Optional.empty();
@@ -228,7 +234,12 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
 
     return Optional.of(
         new AuthenticatedService(
-            iss, jti, client.allowedGameIds(), client.maxWagerAmount(), client.maxPayoutAmount()));
+            iss,
+            jti,
+            client.allowedGameIds(),
+            client.maxWagerAmount(),
+            client.maxPayoutAmount(),
+            client.allowedOperations()));
   }
 
   private static @Nullable Long integerClaim(Map<String, Object> claims, String name) {
@@ -260,8 +271,20 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
     }
     for (Map.Entry<String, InternalSecurityProperties.ClientConfig> entry : configured.entrySet()) {
       InternalSecurityProperties.ClientConfig client = entry.getValue();
+      InternalSecurityProperties.ClientStatus status =
+          InternalSecurityProperties.clientStatus(client);
+      if (status != InternalSecurityProperties.ClientStatus.ACTIVE) {
+        runtime.put(
+            entry.getKey(),
+            new RuntimeClientConfig(
+                status, Map.of(), Set.of(), BigDecimal.ZERO, BigDecimal.ZERO, null));
+        continue;
+      }
       Map<String, RSAPublicKey> parsedKeys = new HashMap<>();
       for (Map.Entry<String, String> keyEntry : client.keys().entrySet()) {
+        if (keyEntry.getValue() == null || keyEntry.getValue().isBlank()) {
+          continue;
+        }
         parsedKeys.put(
             keyEntry.getKey(),
             RsaPemParser.parseServicePublicKey(keyEntry.getKey(), keyEntry.getValue()));
@@ -277,10 +300,12 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
       runtime.put(
           entry.getKey(),
           new RuntimeClientConfig(
+              status,
               Map.copyOf(parsedKeys),
               client.allowedGameIds(),
               java.util.Objects.requireNonNull(maxWager),
-              java.util.Objects.requireNonNull(maxPayout)));
+              java.util.Objects.requireNonNull(maxPayout),
+              client.allowedOperations() == null ? null : Set.copyOf(client.allowedOperations())));
     }
     return Map.copyOf(runtime);
   }
@@ -318,8 +343,12 @@ public class InternalServiceJwtAuthenticationFilter extends OncePerRequestFilter
   }
 
   private record RuntimeClientConfig(
+      InternalSecurityProperties.ClientStatus status,
       Map<String, RSAPublicKey> keys,
       Set<String> allowedGameIds,
       BigDecimal maxWagerAmount,
-      BigDecimal maxPayoutAmount) {}
+      BigDecimal maxPayoutAmount,
+      @Nullable Set<String> allowedOperations) {}
+
+  private static final class ServiceUnavailableException extends RuntimeException {}
 }

@@ -1,15 +1,13 @@
 package com.gnovoab.casino.slot.config;
 
 import com.gnovoab.casino.slot.walletclient.http.ServiceJwtMinter;
+import com.gnovoab.casino.slot.walletclient.http.WalletEndpoint;
 import com.gnovoab.casino.slot.walletclient.http.WalletResilience;
-import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.Locale;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 
 /**
  * Outbound casino wallet config; disabled by default, secrets redacted and validated if enabled.
@@ -154,39 +152,8 @@ public class WalletProperties {
     this.lookupReadTimeout = lookupReadTimeout;
   }
 
-  public URI baseUrlUri() {
-    try {
-      URI uri = URI.create(baseUrl);
-      String scheme = uri.getScheme();
-      String host = uri.getHost();
-      if (scheme == null
-          || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
-          || host == null) {
-        throw new IllegalStateException("slot.wallet.base-url must be an absolute http(s) URL");
-      }
-      if (uri.getRawUserInfo() != null
-          || uri.getRawQuery() != null
-          || uri.getRawFragment() != null) {
-        throw new IllegalStateException(
-            "slot.wallet.base-url must not contain userinfo, query, or fragment");
-      }
-      if ("http".equalsIgnoreCase(scheme) && !isLoopbackHost(host)) {
-        throw new IllegalStateException(
-            "slot.wallet.base-url must use https unless the host is loopback");
-      }
-      return uri;
-    } catch (IllegalArgumentException ex) {
-      throw new IllegalStateException("slot.wallet.base-url must be a valid URI", ex);
-    }
-  }
-
-  public void validateEnabledConfiguration(Environment environment) {
-    if ("http".equalsIgnoreCase(baseUrlUri().getScheme())
-        && !environment.acceptsProfiles(Profiles.of("dev", "test"))) {
-      throw new IllegalStateException(
-          "slot.wallet.base-url must use https (plain http is allowed only for loopback in"
-              + " non-prod dev/test profiles)");
-    }
+  public WalletEndpoint endpoint(Environment environment) {
+    return WalletEndpoint.of(baseUrl, environment);
   }
 
   public ServiceJwtMinter toServiceJwtMinter(Clock clock) {
@@ -216,13 +183,6 @@ public class WalletProperties {
     Duration attemptsBudget = connectTimeout.plus(maxReadTimeout).multipliedBy(maxAttempts);
     Duration retryBudget = retryMaxBackoff.multipliedBy(Math.max(0, maxAttempts - 1));
     return attemptsBudget.plus(retryBudget);
-  }
-
-  private static final java.util.Set<String> LOOPBACK_HOSTS =
-      java.util.Set.of("localhost", "127.0.0.1", "::1", "[::1]");
-
-  private static boolean isLoopbackHost(String host) {
-    return LOOPBACK_HOSTS.contains(host.toLowerCase(Locale.ROOT));
   }
 
   @Override

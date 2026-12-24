@@ -42,12 +42,12 @@ public final class FixedWindowCounter {
     return new Hit(counter.count(), resetSeconds);
   }
 
-  void reset() {
+  public void reset() {
     counters.clear();
     lastCleanupWindow.set(Long.MIN_VALUE);
   }
 
-  int size() {
+  public int size() {
     return counters.size();
   }
 

@@ -25,6 +25,7 @@ describe("app router", () => {
           "/profile",
           "/self-exclusion",
           "/responsible-gambling",
+          "/games/slots/:gameId",
         ]),
       );
     } finally {

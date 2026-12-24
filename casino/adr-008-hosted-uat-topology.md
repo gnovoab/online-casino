@@ -1,0 +1,307 @@
+# ADR-008: Hosted UAT Topology, Trust Boundaries, Client-IP Contract, Expand/Contract Rule, Expiry and Teardown
+
+- **Status:** Proposed (pending Code Owner sign-off). The decisions recorded here were made by the Code Owner on 21 December 2026 (sources in §9); this ADR records them, it does not make new ones. §11 item 2 (`uat-release` environment) was **resolved by owner decision on 22 December 2026** (§7.1.1); synthetic journey accounts were **approved by owner decision on 23 December 2026** (§7.5); two items remain **OPEN** and undecided and are listed in §11 for the Code Owner. Items marked "design revision 2 input" come from the DevOps / CI-CD design revision 2 on #240 and its approvals (§9), not from a separate owner decision.
+- **Date:** 21 December 2026, last amended 23 December 2026.
+- **Changelog:** 23 December 2026: new §7.5 synthetic journey accounts (owner decision); §11 item 4 (weekly schedule) opened. 22 December 2026: §11 item 2 resolved (§7.1.1); setup-check wording corrected (Security L7); R3 agent dispatch (§6); new §7.4 API provisioning (directive recorded on #240 comment 7970850587); revisions 1 to 3 per the Security Reviewer and Code Reviewer findings on online-casino PR #134.
+- **Author Role:** Software Architect (`agents/02-design/architect.md`), with the DevOps / CI-CD design revision 2 (`agents/03-build/devops-cicd.md`) as input
+- **Work Item:** [ai-task-board#279](https://github.com/gnovoab/ai-task-board/issues/279) (design: [#240](https://github.com/gnovoab/ai-task-board/issues/240))
+- **Supersedes / Extends:** Extends `ADR-005` in [`architecture-phase-1.md`](architecture-phase-1.md) (same-site cookie constraint, Slice 1.4 edge controls). Supersedes nothing.
+- **Scope:** Hosted UAT only (free-tier Render + Neon, synthetic data, play money, single instance, owner-invited testers). Not a production architecture.
+
+Evidence labels follow `docs/metrics.md` in the framework repository: **Verified** (checked in this repository or by a test), **Proxy** (indirect evidence, or design not yet built), **Unavailable** (cannot be known until Render/Neon exist or a hosted probe runs). Statements about Render or Neon behaviour are Proxy or Unavailable until the first hosted deploy.
+
+---
+
+## 1. Context and Problem
+
+UAT needs the casino frontend and backend on public free-tier hosting for a short, owner-controlled window, built from the same artefacts that passed CI. Four forces shape the topology:
+
+1. **Same-site cookies (ADR-005).** The refresh cookie `__Secure-casino_rt` is host-only and `SameSite=Strict`. Frontend and API must be same-origin or share one registrable domain. `onrender.com` is on the Public Suffix List, so two `*.onrender.com` services are different sites; a cross-service setup breaks refresh and logout. (Proxy: taken from the public list at <https://publicsuffix.org/list/public_suffix_list.dat>, not checked in this repository.)
+2. **Same artefact.** The promoted frontend must be the tested artefact, by digest (not waivable, #240). The UAT marker (`casino-environment=uat`) and the security headers must therefore be added at run time, not by a rebuild.
+3. **Edge controls (ADR-005 Slice 1.4).** CSP without `unsafe-inline`/`unsafe-eval`, HSTS, COOP and the other headers in #269 must be set at the edge, once.
+4. **Client IP.** `RateLimitFilter` keys per-IP limits on `request.getRemoteAddr()` after Tomcat RemoteIp resolution. Any proxy between the browser and the backend changes what the backend sees.
+
+## 2. Decision
+
+**Topology (a):** two Render web services, each running one container image from GHCR, deployed by digest.
+
+- **Frontend service:** an nginx container (base image pinned by digest, owner decision; the node build stage is digest-pinned too, design revision 2 input) serves the built SPA and proxies `/v1/` only, same-origin, to the backend's public HTTPS URL. nginx sets every security header from one shared snippet, and rewrites `index.html` once at container start to inject the marker (allowlist `{uat, empty}`, fail closed on any other value or marker count). nginx verifies the backend TLS certificate and host (#269).
+- **Backend service:** the Spring Boot image running the `uat` profile (`SPRING_PROFILES_ACTIVE=uat`, `UatStartupValidator`).
+- **Database:** one Neon project (direct endpoint, not the pooler).
+- **Region:** Frankfurt for Render and Neon if the free tier offers it; otherwise reported to the owner. (Unavailable until the accounts exist.)
+- **Backend direct URL:** the backend's own `*.onrender.com` URL stays publicly reachable. This is an owner-accepted risk (#244), compensated by auth, rate limits, CORS pinned to the frontend origin and synthetic data only.
+
+```mermaid
+flowchart LR
+  B[Browser] -->|HTTPS| RE1[Render edge]
+  RE1 --> N[nginx frontend container]
+  N -->|"/v1/ only, TLS verified"| RE2[Render edge]
+  RE2 --> J[Spring Boot backend, uat profile]
+  T[Direct caller: smoke, Product QA, anyone] -->|HTTPS| RE2
+  J --> DB[(Neon, direct endpoint)]
+```
+
+## 3. Alternatives Considered
+
+| Option | Why rejected |
+| --- | --- |
+| **(b) Render static site** with a rewrite of `/v1/*` to the backend | Built from source by Render, so the served artefact is not the tested digest; the marker needs a rebuild. Rewrite to an external URL with cookie pass-through, and header control, were unverified on Render. No fail-closed start check is possible. |
+| **(c) Backend serves the SPA, or a backend edge filter sets headers and marker** | Couples the two release units: every frontend change rebuilds the backend image, and edge concerns move into application code on UAT-owned paths. The owner chose no backend change for UAT edge work. |
+| **(d) One Render service running nginx and the JVM** | Two processes in one container need a supervisor and share one free-tier instance; one failure domain; one digest for two artefacts, so a frontend-only rollback is impossible; health checks cover only one process. |
+
+(a) is the smallest option that keeps same-origin cookies, same-digest promotion and one place for edge controls.
+
+## 4. Trust Boundaries and the Client-IP Contract
+
+This section records owner decision **B** (21 December 2026) and is **superseded by the edge hop (A) when [#277](https://github.com/gnovoab/ai-task-board/issues/277) lands**.
+
+### 4.1 The two paths
+
+- **Direct path:** client → Render edge → backend.
+- **Frontend path:** client → Render edge → nginx → backend public URL → Render edge → backend.
+
+### 4.2 What the backend trusts (Verified in `application.yml`)
+
+- `server.forward-headers-strategy: native`, so Tomcat `RemoteIpValve` resolves the client address.
+- `server.tomcat.remoteip.internal-proxies` is the RFC 1918 ranges only (`10/8`, `172.16/12`, `192.168/16`). Forwarding headers are trusted only when the immediate peer matches. `RateLimitFilter` never reads `X-Forwarded-For` itself.
+- **Rule:** this regex is not widened without a Security Reviewer sign-off and an owner decision.
+
+### 4.3 What each path resolves to
+
+| Path | Client IP seen by the backend | Label |
+| --- | --- | --- |
+| Direct | The real caller IP, if the Render edge peer is inside `internal-proxies` | Proxy until probe P1/P2 |
+| Frontend | nginx's Render egress IP, for every browser user | Proxy until probe P3/P4 |
+
+- nginx sends **no** client `X-Forwarded-For` and no `X-Real-IP`: it clears both and creates neither. The Render edge in front of the backend therefore sees only nginx egress.
+- Render egress IPs may be shared beyond our nginx (other Render tenants). Traffic from them shares the same bucket. (Unavailable.)
+- **Consequence:** on the frontend path the per-IP limits are in effect **global per route** for all testers. Account and player limits are identity-keyed and identical on both paths.
+
+### 4.4 Pinned UAT limit values
+
+| Route / key | UAT limit (per 60 s window) | Keyed by |
+| --- | --- | --- |
+| `POST /v1/auth/login` | 5 | IP |
+| `POST /v1/auth/login` | 5 | account |
+| `POST /v1/auth/register` | 5 | IP |
+| `POST /v1/auth/refresh` | **60** (default 20, `application.yml`) | IP |
+| `POST /v1/auth/logout` | **60** (default 20, `application.yml`) | IP |
+| Wallet deposits/withdrawals | 30 | player |
+| `POST /v1/players/me/self-exclusions` | 5 | player |
+
+Only refresh and logout are raised, in `application-uat.yml` (owner decision of 21 December 2026, §9); login, register and the per-account limit are unchanged. `AC-NFR-1` lists no refresh or logout limit, so 20 is the `application.yml` default, not a spec value. The config change is the separate PR tracked by [#282](https://github.com/gnovoab/ai-task-board/issues/282); at this ADR's base commit (`21c424f`) `application-uat.yml` still inherits 20 from `application.yml`. The per-IP JWKS limit (`GET /.well-known/jwks.json`, 120 per minute, `RateLimitFilter.JWKS_LIMIT_PER_MINUTE`) is unchanged and is not on the nginx `/v1/` path, so it is reached on the direct path only. The smoke job asserts that `RateLimit-Limit` on each limited route equals this table. Until #281 lands, per-IP values are never raised through environment settings (a process rule, not enforced today). `casino.rate-limit.enabled` must be true (validator enforcement is #281).
+
+### 4.5 Client-IP probe: pass conditions written before the first hosted deploy
+
+Run at the first hosted deploy, from two networks (owner home connection and owner phone), using `POST /v1/auth/refresh` with **no cookie** (the per-IP limit is check step 1 of ADR-005, so no session is touched) and reading `RateLimit-Remaining`. Keep the frontend-path calls few, since they draw on the shared bucket.
+
+| Probe | Pass condition | On failure |
+| --- | --- | --- |
+| **P1** direct URL, two networks | Separate buckets (each `Remaining` falls independently) | One shared bucket means the premise of B is false: **STOP**, back to the owner |
+| **P2** direct URL, forged `X-Forwarded-For` | No new bucket per forged value | **High** limiter bypass: UAT must not open (source: Security Reviewer B verdict, probe C2, §9) |
+| **P3** frontend path, two networks | One shared bucket, as modelled | **OPEN** (§11, item 1): separate buckets are not decided here; report to the owner |
+| **P4** frontend path, forged `X-Forwarded-For` | No new bucket per forged value | **High** limiter bypass: UAT must not open (source: Security Reviewer B verdict, probe C2, §9) |
+
+The P2/P4 stop rule is the Security Reviewer's severity and recommendation in the B verdict ([comment 7922149608](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922149608)); it is not presented as an owner pin.
+
+### 4.6 What (A) will add (#277, mandatory before any public exposure)
+
+nginx sets `X-Casino-Client-Ip` and a shared-secret `X-Casino-Edge`; a uat-only backend filter ordered **before** `RateLimitFilter` trusts the client IP only when the secret matches. Mandatory triggers: the URL is published or listed, or the banner/noindex/robots is removed; real personal data or a real-money flow; any non-UAT environment; more than one instance; testers outside the owner-invited group (public exposure = any user who is not a named UAT tester, or any non-synthetic data). No client-IP backend change is made under B.
+
+## 5. Edge Controls (ADR-005 Slice 1.4)
+
+nginx is the edge for the frontend path. One headers snippet is included on every location with `always`; backend duplicates are hidden with `proxy_hide_header`, except `Cache-Control` on `/v1/`, which passes through. Header set and acceptance criteria are in #269 (CSP with `connect-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`, `form-action 'self'`; HSTS; `Cross-Origin-Opener-Policy: same-origin`; nosniff; Referrer-Policy; Permissions-Policy; `X-Robots-Tag: noindex`). The backend's own headers cover the direct path. The served `index.html` is the one controlled difference from the attested image (Proxy).
+
+## 6. Promotion, Attestation, Ledger and Rollback
+
+- **Build once, promote by digest:** `uat-release` (main only) builds both images, pushes to public GHCR by digest, scans the digest and publishes a build-provenance attestation (public attestation record accepted by the owner). Deploy and rollback verify the attestation before use (#240 Sec-H3).
+- **Deploy ledger:** a manifest published as a prerelease asset plus GitHub Deployment records are the durable audit trail. The rollback target is the last deploy whose smoke passed; rollback runs in the reverse of the deploy order.
+- **Manifest as built today:** the step 2 workflow keeps the manifest as a workflow artifact with 90-day retention (`uat-release.yml` lines 250-251), not as a prerelease asset.
+- **Backend digest proof:** the owner reads the digest on the Render dashboard after each deploy. No backend change. (Proxy.)
+- **Failed smoke:** rollback runs **only after owner approval**; nothing rolls back automatically.
+- **Expand/contract rule (Flyway):** while release N-1 is the rollback target, migrations are additive only: new columns nullable or with a default; drops, renames and new `NOT NULL` constraints wait for a later release. `ignoreMigrationPatterns("*:future")` is pinned explicitly (#278) so N-1 can start on a schema that has newer migrations.
+- **Step 3 binding conditions (deploy and rollback):** carried from the step 2 Security Reviewer verdict (F4, F5, §9); not yet built, and the step 3 PR is not complete until each is met and tested, except the dispatch-identity condition, which gates the first agent-dispatched deploy:
+  - **Deploy by digest only (F4).** Deploy and rollback reference `image@sha256:<digest>`, never a tag. The `:<sha>` tag is a convenience pointer and tags are mutable, so a tag is never the source of truth.
+  - **Verify the attestation before use (F4).** `gh attestation verify oci://<image>@<digest>` with `--signer-workflow gnovoab/online-casino/.github/workflows/uat-release.yml`, `--source-ref refs/heads/main`, `--deny-self-hosted-runners` and an exact match on the certificate's `buildSignerURI` (`https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main`); any failure stops the job.
+  - **Bind digest, revision and run (F5).** Read `org.opencontainers.image.revision` from the image config under the attested digest (the pushed digest is an OCI index: read the platform manifest's config, not the index), and take the release run id from the verified attestation (the signing certificate's run-invocation URI or the provenance `invocationId`), never from the manifest; require both to equal the manifest's values. The backend image carries no run-id label (only `revision` and `source`, `uat-release.sh` line 103); the frontend also bakes `RELEASE_RUN_ID` in as a build argument. The provenance source commit is the workflow commit (`github.sha`), not the built `git_sha`, so the `revision` label is the field that carries the built sha. The manifest is an index, not a trust root: it points at digests, it does not vouch for them.
+  - **Agent dispatch under the owner login (R3).** Owner decision R3 of 22 December 2026 ([#240 comment 7964477064](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7964477064)) lets agents dispatch `uat-release`, `uat-deploy`, `uat-smoke` and `uat-rollback` and read their runs and logs under the owner's GitHub login, with no other `gh` write permission. The owner approves every environment gate in the browser; agents never approve and never use the owner's approval. R3 supersedes the earlier condition that the #276 identity exist before the first agent-dispatched deploy (online-casino PRs [#121](https://github.com/gnovoab/online-casino/pull/121) and [#122](https://github.com/gnovoab/online-casino/pull/122)). Its conditions are as recorded on #240: guard allow entries limited to the exact dispatch and read forms (prepared by DevOps, reviewed by Security, applied by the owner); approval, run deletion, rerun, cancel, secret and variable writes stay denied; until the entries are applied the owner dispatches by clicking. #276 stays open as the technical-control path. The owner directive of 22 December 2026 adds one workflow, `uat-provision` (§7.4), to be dispatched by `devops-cicd` only. The directive is recorded on ai-task-board [#240 comment 7970850587](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7970850587): keys on `uat-provision`, the owner stays required reviewer on every `uat-*` environment, forced rotation needs its own separate recorded decision. `devops-cicd` may dispatch `uat-provision` once the guard allow entries are applied; real runs also need the Principal Developer follow-up items listed in the PR #135 and PR #136 comments.
+    - **Scope.** `uat-seed-reset` (environment `uat-data`) is not covered and stays owner-dispatched. `uat-setup-check` is not named in the R3 record (owner to confirm).
+    - **This is a process rule, not a technical control.** Agent sessions authenticate with the owner credential, so GitHub cannot tell an agent's dispatch or approval from the owner's. The Bash guard's dispatch gate (pinned forms, `devops-cicd` only; proposed, not yet applied) and the runtime denies for the `pending_deployments` POST, run approval and API dispatch ([#330](https://github.com/gnovoab/ai-task-board/issues/330)) are partial limits that can be bypassed, not an enforcement boundary. See §7.1.1.
+- **Rollback limit (PROVISIONAL, §11 item 3):** a rollback never reverts the schema. If N-1 cannot run against the current schema, rollback is not available and the owner decides. This wording is derived from the expand/contract rule, not an explicit owner decision; the owner confirms it at sign-off.
+
+## 7. Environments, Approvals, Expiry and Teardown
+
+### 7.1 Guarded jobs and who approves
+
+Six `workflow_dispatch` jobs: `uat-release`, `uat-deploy`, `uat-smoke`, `uat-rollback`, `uat-seed-reset`, and `uat-provision` (§7.4). Hosted operations run only through these jobs (agents hold no Render or Neon key; the two account keys live only in environment `uat-provision` for the window in §7.4).
+
+- Protected GitHub environments `uat` (deploy, rollback), `uat-data` (seed/reset) and `uat-provision` (provisioning, §7.4): the owner is the required reviewer, admin bypass off, `main` only; prevent-self-review on for `uat` and `uat-data` once the separate agent dispatch identity exists (#276; proposed, owner decision pending, §7.1.1), never on `uat-provision`. Smoke runs outside the protected environments. The first `uat-release` publish job (`push`) runs in its own protected environment `uat-release`; `scan`, `attest` and `tag-and-manifest` depend on it, so no publish write happens before the owner approves. The default dry run uses no environment and pushes and attests nothing; it only uploads a manifest artifact kept 7 days (§7.1.1, owner decision of 22 December 2026).
+- One shared concurrency group across deploy, rollback and seed/reset, with cancel-in-progress off (design revision 2 input).
+- **Agents may dispatch; agents never approve.** The agent identity (#276) gets only Actions read/write and Contents read: it cannot change variables, secrets or environment protection (permissions: design revision 2 input; identity: owner decision, #276). A settings identity with Administration write was considered and **rejected** (owner decision of 22 December 2026): Administration write cannot be scoped to environments and also covers branch protection, rulesets, collaborators and repository deletion. #276 stays limited to Actions read/write and Contents read.
+
+### 7.1.1 The `uat-release` environment (owner decision of 22 December 2026, resolves §11 item 2)
+
+Configured settings (Verified by read-only API on 22 December 2026):
+
+| Setting | Value |
+| --- | --- |
+| Secrets | none (the publish jobs use only the built-in token) |
+| Required reviewer | the owner (`gnovoab`, user id 6390215), the only reviewer |
+| Prevent self-review | **off**: the owner dispatches the run and approves it; on would block the owner's own runs |
+| Admin bypass | **off** |
+| Deployment branches | `protected_branches` |
+
+- **`protected_branches` is accepted for UAT while `main` is protected.** It is equivalent to "`main` only" only while `main` is the ONLY protected branch (true on 22 December 2026; not checked by the setup check). Protecting another branch would widen it silently. The setup check below reports the rule as the accepted setting `protected_branches` on every run, but it does not read the list of protected branches, so it cannot detect that widening. Confirming that `main` is the only protected branch is proposed as W1b ([#331](https://github.com/gnovoab/ai-task-board/issues/331); proposed, not started) and awaits the owner go-ahead. Only repository admins (today the owner alone) can protect a branch. A run dispatched from another protected branch executes that branch's own copy of the workflow and script, so the `GITHUB_REF == refs/heads/main` guard is not an independent control there. The remaining controls are the owner's approval (only if that copy still declares `environment: uat-release`) and, at step 3, F4's `--source-ref refs/heads/main` plus `--signer-workflow` (§6). Whether branches targeted only by a ruleset count as protected for this rule is Unavailable; the setup check reads the repository rulesets and reports any ruleset as a failing row (expected: none), but it does not list ruleset targets or bypass details.
+- **Prevent self-review per environment (R3):** it stays **off** on `uat-release`, `uat`, `uat-data` and `uat-provision`. The owner is the sole required reviewer and approves runs that agents dispatched under the same login; turning it on would block the only reviewer. It is switched **on** for `uat` and `uat-data` only when the #276 identity replaces the owner login for agent dispatch. `uat-provision` keeps it **off** for its whole life: its keys are revoked before #276 lands (§7.4), so it is never switched on there. The dispatch identity is never an approver.
+- **When "agents never approve" becomes a technical control.** Only when both hold: (a) agent sessions authenticate solely as the #276 identity and hold no owner credential able to approve environments, and (b) prevent-self-review is on for `uat` and `uat-data`. Prevent-self-review alone does not do it: while agents act under the owner credential, an approval by an agent is an approval by the owner account. Until (a) and (b) hold, "agents never approve" is a process rule (§6) backed by a partial, bypassable runtime limit (the guard's dispatch gate and the [#330](https://github.com/gnovoab/ai-task-board/issues/330) denies).
+- **Owner-initiated rollback or seed-reset once prevent-self-review is on (open, for the #276 proposal).** The #276 proposal must state how such a run is approved: for example, the identity dispatches and the owner approves, or the owner temporarily turns the setting off. This ADR does not decide it.
+- **The environment is not a precondition for the workflow to run.** GitHub creates a missing environment on first use, unprotected. What blocks a run is the fail-closed guard: the repository variables `UAT_ENABLED` and `UAT_EXPIRES_ON` (repository variables, not environment variables) and the `refs/heads/main` check, re-run at the start of every publish job (§7.2). The environment adds the owner's approval before any write; it does not replace the guard. The workflow comment on the `push` job (`uat-release.yml` lines 108-109) states the related facts: approval before any write needs required reviewers on `uat-release`, and a missing environment is auto-created unprotected.
+- **Credential-free setup check.** A read-only workflow, the credential-free setup check (W1, `uat-setup-check.yml`, [#324](https://github.com/gnovoab/ai-task-board/issues/324); built by DevOps / CI-CD in [online-casino PR #118](https://github.com/gnovoab/online-casino/pull/118)), uses only the built-in read-only job token and the `vars` context. It reads the `uat-release` environment (that it exists; the required reviewer is exactly the owner; admin bypass is off; the deployment branch policy, reported on every run as the accepted setting `protected_branches`; prevent self-review off, reported as an accepted setting; the check's wording ties this to #276, which the proposal above would no longer require for `uat-release`) and the repository rulesets (expected: none), plus the two repository variables `UAT_ENABLED` and `UAT_EXPIRES_ON` and the expiry window. It reports "correct" for the checked settings or exactly which checked setting differs; a reply it cannot read fails the run closed, never as correct. It reports a `UAT_EXPIRES_ON` later than the 2027-01-31 backstop as wrong (the guard itself does not cap the date). It does **not** read the list of protected branches, branch protection details, secrets or environment-scoped variables; every report lists these as "Not checked". The "Secrets: none" row of the table above is therefore not verified by the check. It holds no stored credential and changes nothing. Follow-ups to the check as built (wording and leftovers) are tracked in [#329](https://github.com/gnovoab/ai-task-board/issues/329).
+- **First publish is not held for the check.** The first real publish runs on the settings above. Only for later publishes does the check become a prerequisite of the publish job (W2, [#325](https://github.com/gnovoab/ai-task-board/issues/325)), and that change needs Principal Developer sign-off.
+
+### 7.2 Expiry and kill switch
+
+- `UAT_EXPIRES_ON` gate: guarded jobs fail closed after the expiry date. The window is 14 days, renewable by the owner in writing, with a backstop of 2027-01-31 (owner decisions: #249 [comment 7895867908](https://github.com/gnovoab/ai-task-board/issues/249#issuecomment-7895867908) and #244; carried into design revision 2). The window runs 14 days from the first hosted deploy. `UAT_EXPIRES_ON` is a repository variable in `YYYY-MM-DD` form (UTC; a real calendar date, the guard rejects anything else), set on 22 December 2026, before any deploy, to the initial date `2027-01-05`; if the first deploy slips, the owner renews it.
+- `UAT_ENABLED` kill switch: `false` stops every guarded job. Incident response (suspend the services) stays with the owner (#244).
+- **Renewal is pull-based (owner decision of 22 December 2026).** The setup check (§7.1.1) will print the days remaining and warn at 5 days or fewer (the 5-day threshold is the DevOps design default). At 5 days or fewer the project coordinator raises an owner decision (renew to a date no later than the backstop, or let it expire). A dated board issue ([#327](https://github.com/gnovoab/ai-task-board/issues/327)) is the backup reminder. **No scheduled workflow** is added: the framework allows no scheduler or daemon. Only the owner changes the variables.
+
+### 7.3 Teardown (owner)
+
+The order matters:
+
+1. Set `UAT_ENABLED=false` and cancel any queued, waiting and in-progress `uat-*` workflow runs ([#330](https://github.com/gnovoab/ai-task-board/issues/330)).
+2. Delete the two Render services and the Neon project (in the vendor consoles; the provisioning job never deletes, §7.4).
+3. Delete the environments `uat`, `uat-data`, `uat-provision` (with their secrets) and `uat-release`; revoke any Neon or Render API key that still exists.
+4. Keep or delete the GHCR packages. GHCR package and attestation teardown stays owner-only.
+5. Delete the repository variables `UAT_ENABLED` and `UAT_EXPIRES_ON` last. A missing variable fails the guard closed (`window()`, `uat-release.sh` lines 21-26). Deleting the environments while the variables still allow runs would let a dispatch from `main` auto-create `uat-release` unprotected and publish without approval.
+
+- The attestations are also recorded in the public Sigstore transparency log, which cannot be deleted.
+
+The `uat` profile and `UatStartupValidator` stay in the code and are inert unless the profile is activated. The evidenced checklist is #244. Synthetic journey accounts (§7.5) are not removed separately: step 2 (deleting the Neon project) removes them.
+
+### 7.4 API provisioning with account keys (owner directive of 22 December 2026, recorded on #240)
+
+Agents create the two Render services and the Neon project by API, so the owner does not build them by hand. The `uat-provision` workflow (`.github/workflows/uat-provision.yml`, DevOps / CI-CD) implements this section. Vendor behaviour below is Proxy or Unavailable until the first run.
+
+**Environment `uat-provision`** (created and protected before any secret is added; a dispatch to a missing environment auto-creates it unprotected, §7.1.1):
+
+| Setting | Value |
+| --- | --- |
+| Secrets | `NEON_API_KEY` and `RENDER_API_KEY` only; never in `uat` or `uat-data`, never repository secrets |
+| Required reviewer | the owner, the only reviewer |
+| Prevent self-review | **off** (agents dispatch under the owner login, §6; never switched on, §7.1.1) |
+| Admin bypass | **off** |
+| Deployment branches | selected branch `main` only |
+
+- **Settings read-back before the first secret.** Before the owner adds the first secret, an agent reads the `uat-provision` settings back by read-only API (required reviewer exactly the owner, admin bypass off, branch rule `main` only) and the owner checks that report. The setup check (§7.1.1) does not read `uat-provision` today; extending it to do so is a later follow-up (not built).
+- **Named deviation: keys in `uat-provision`, not `uat`.** The directive as first paraphrased placed the two account keys on environment `uat`. This ADR holds them in a separate environment `uat-provision` so that no `uat` deploy, rollback or smoke path can read account-level keys. Resolved: keys held in `uat-provision`, per owner setup of 22 December 2026 (confirmed in the recorded directive).
+- **No reviewer removal.** Security requirement; **confirmed by the owner directive** (the owner stays required reviewer on every `uat-*` environment). The owner is not removed as required reviewer from any `uat-*` environment, including overnight. Removing the owner as required reviewer on `uat-provision` would itself be a **High** finding (account keys with no gate).
+
+**Owner steps (two, by hand).** (1) Before provisioning: paste the two account keys `NEON_API_KEY` and `RENDER_API_KEY` as secrets of `uat-provision`. (2) After provisioning: read the two deploy hook URLs from the Render dashboard and paste them as secrets of environment `uat`. The hooks are needed only for later redeploys through `uat-deploy`; provisioning itself is the first deploy. The built-in job token cannot write environment secrets (Proxy), so step 2 stays with the owner.
+
+**Key scope.** Both keys are account-level (Proxy: a Render API key acts for every workspace of its user; a Neon personal key for every project of its account). Therefore both vendor accounts are UAT-only, with no card on file, so no paid resource can be created (Proxy: vendor claim, not tested). For Neon a project-scoped key is used if the plan offers one (Unavailable until the account exists).
+
+**Job start, before any secret is read.** The first step of `uat-provision` runs the same fail-closed guard as every guarded job: `UAT_ENABLED`, `UAT_EXPIRES_ON` and `GITHUB_REF == refs/heads/main` (§7.1.1, §7.2). No step that reads a secret runs before it passes.
+
+**Digest verification before any create or deploy (F4, F5).** Provisioning deploys a GHCR digest, so before it creates a service from, or deploys, any digest it runs the same checks as `uat-deploy` (§6): `gh attestation verify oci://<image>@<digest>` with `--signer-workflow gnovoab/online-casino/.github/workflows/uat-release.yml`, `--source-ref refs/heads/main`, `--deny-self-hosted-runners` and an exact match on the certificate's `buildSignerURI` (`https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main`); then the F5 binding of the `revision` label and the release run id to the manifest. Any failure stops the job before any create or deploy.
+
+**Allowlisted calls.** The script sends only these and fails before sending anything else:
+- Render: list owners; list and read services by name; create a free-plan Frankfurt web service from an existing image `ghcr.io/gnovoab/casino-*@sha256:<digest>`; set environment variables of `casino-uat-backend` and `casino-uat-frontend` **one key per call** (`PUT /services/{id}/env-vars/{key}`), only for a named allowlist of keys fixed in the script; trigger and read deploys of those two services.
+- Neon: list and read projects; create project `casino-uat` in AWS Frankfurt; read its branches, endpoints, databases and roles; read the direct (non-pooler) connection details; read the role password through the connection URI; the script never calls the password reset.
+- **NEVER:** any `DELETE`, including Neon project, branch and role delete; Render service suspend and resume; one-off jobs (`/jobs`); bulk env-var replace (the replace-all `PUT /services/{id}/env-vars`); reading env-var values; Render registry credentials and secret files; Neon `api_keys` and any API key create, list or revoke; billing, plan or payment; members, invitations, teams, organisation, project sharing or transfer; custom domains; any resource other than the three named above. Teardown stays with the owner (§7.3).
+
+**Controlled exception for secrets.** This replaces the go-live runbook rule that the owner generates the JWT key pair and pepper and pastes them and the DB password into Render by hand. Inside the provisioning step only, the JWT RSA key pair and the identity pepper are generated on the runner and the DB password is fetched from Neon. Each value is masked line by line (`::add-mask::` per line; a multi-line PEM is not masked as one value) and also in its JSON-escaped form (the PEM with `\n` escapes, as sent in a request body), sent straight to Render as an environment variable of `casino-uat-backend`, and never leaves the step: no output, artifact, summary, cache, log or file outside the step's temporary directory, which is deleted at step end. `JWT_PUBLIC_KEY_PEM` is the only non-secret value.
+- **Idempotency never reads a value.** The secrets (JWT key pair, pepper, DB password) are written only when this run created `casino-uat-backend`, or when `force_rotate=true`; on any other run they are left untouched.
+- **`force_rotate=true`** re-reads the DB credentials and never resets the DB password. It needs a recorded owner decision before dispatch, not only the gate click (a new key pair ends all sessions; a new pepper breaks existing identity hashes, acceptable on synthetic data only).
+- **Workflow rules.** No `set -x` or other shell tracing; secrets reach `curl` by stdin or by a file in the step's temporary directory, never on the command line; response bodies of env-var and password calls are never printed (status code only); a `trap` deletes the temporary directory on failure as well as on success.
+
+**Key lifetime.** The owner revokes both keys in the vendor consoles and deletes both secrets no later than the morning after the first provisioning run, and in any case by 5 January 2027 or the first public exposure (§4.6), whichever is earlier, and before #276 lands. Later deploys return to the deploy hooks (`uat-deploy`, §6). Re-provisioning needs new keys and a new owner decision.
+
+**Authority.** The owner keeps every merge and every approval click; agents never approve. R3 stays as recorded (four workflows, §6). The extension of agent dispatch to `uat-provision`, for `devops-cicd` only and through the same reviewed guard change, rests on the owner directive of 22 December 2026 and is recorded on [#240 comment 7970850587](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7970850587): the two account keys are held on environment `uat-provision`, the owner stays required reviewer on every `uat-*` environment, and forced rotation needs its own separate recorded decision (`force_rotate=true` is not covered). `uat-setup-check` is not named in the record (owner to confirm). Real runs also need the Principal Developer follow-up items listed in the PR #135 and PR #136 comments. No delegated merge.
+
+**Reviews.** Every PR that adds or changes the provisioning workflow or script: Code Reviewer, Principal Developer (Tier 2: secrets and deployment path) and Security Reviewer (frontier tier), on the same head SHA; the owner merges.
+
+**Acceptance criteria for the provisioning workflow PR** (the Security Reviewer checks each):
+- **S8 Inputs.** Every `workflow_dispatch` input is validated: digest `^sha256:[0-9a-f]{64}$`, run id numeric, `force_rotate` strictly `true` or `false`. Inputs reach scripts through `env:`; `${{ }}` is never interpolated in `run:`.
+- **S9 No tag fallback.** If Render rejects `image@sha256:<digest>`, the job stops; it never falls back to a tag.
+- **S10 Owner pin.** The Render owner (workspace) id is pinned after the owners lookup; a create under any other owner is refused.
+- **S11 Concurrency.** `uat-provision` joins the shared concurrency group with deploy, rollback and seed-reset, cancel-in-progress off.
+- **S12 Least privilege.** Minimal job permissions (no `id-token: write`, no `packages: write`, no `contents: write`); third-party actions pinned by SHA; GitHub-hosted runners only.
+- **S13 Connection URL.** If the Neon connection URL embeds the password, the whole URL is treated as a secret; user and password as separate keys are preferred.
+- **S14 Create body.** The Render create call carries no secret values in its `envVars` body.
+- **S15 Partial failure.** If a run creates `casino-uat-backend` and fails before writing its secrets, a re-run does not write them (fail-safe). Recovery needs `force_rotate=true` and a recorded owner decision; the runbook documents this.
+
+**Residual risks (stated; owner acceptance pending; not covered by the #240 directive record):**
+- Shared owner login: an agent could in principle approve the `uat-provision` gate. "Agents never approve" is a process rule, not a technical control (§6, §7.1.1).
+- Any workflow merged to `main` that declares `environment: uat-provision` can read both keys after one owner approval of its gate.
+- While the keys exist, a bad change on `main` or a wrong call could act on the whole vendor account. The allowlist is in our code, not a vendor-side limit; UAT-only, card-free accounts and the short key lifetime bound the damage.
+- Generated secrets pass through a GitHub-hosted runner, and log masking is GitHub's best-effort filter.
+- Revocation by the morning is an owner action; nothing checks it (the setup check reads no secrets, §7.1.1).
+
+### 7.5 Synthetic journey accounts (owner decision of 23 December 2026)
+
+Owner decision, verbatim: "Approved: synthetic test accounts with example.invalid emails, created by automated UAT journey runs against casino-uat only, never production, containing no real personal data, left in place, at most about 10 registrations per run."
+
+- **Smoke stays read-only.** `uat-smoke` still creates no account and changes no data (`docs/uat-smoke.md`). A separate journey workflow (not built; Product QA journeys) is the only place where synthetic accounts are created.
+- **Data.** Emails use only the reserved `example.invalid` domain; names and other fields are generated and hold no real personal data.
+- **Target.** `casino-uat` only, through the host allow-list used by the smoke; never production or any non-UAT environment (a non-UAT target is a §4.6 trigger).
+- **Lifetime.** Accounts stay in place: no reset and no delete path. They are removed only by the owner's teardown (§7.3 step 2, Neon project delete).
+- **Volume and pacing.** At most about 10 registrations per run, paced under the shared per-IP limits of §4.4 (register and login 5 per 60 s, shared by every tester on the frontend path, §4.3). The run stops on the first 429 and never retries it. One concurrency group, cancel-in-progress off; the run never overlaps a deploy, rollback or provisioning run.
+- **Credentials.** No GitHub environment, no secret and no Render or Neon key in the workflow; the only credentials are the synthetic accounts it creates, kept in memory for the run.
+- **Evidence.** One artifact per run, bound to the frontend and backend image digests under test; a run that cannot name both is reported as unbound, not as a pass. Evidence never contains request or response bodies, tokens or cookies.
+- **Triggers.** Manual dispatch; `workflow_run` after a successful `uat-deploy`; weekly schedule (the schedule is OPEN, §11 item 4). Every job first runs the fail-closed guard: `refs/heads/main`, `UAT_ENABLED` exactly `true`, `UAT_EXPIRES_ON` a real, unexpired date (§7.2).
+- **Neon role waiver and expiry.** Registrations write through the single DB role waived by [#245](https://github.com/gnovoab/ai-task-board/issues/245) (expires at the first hosted deploy, backstop 2027-01-31, renewal in writing); they need no new privilege, and journey runs need that waiver in force or separate roles. The guard stops every run after `UAT_EXPIRES_ON` (initially 5 January 2027); accounts created before then stay until teardown.
+- **Authority.** Product QA evidence is never a merge gate. The workflow PR needs Code Reviewer and Security Reviewer on the same head SHA; the owner merges.
+
+## 8. Consequences
+
+**Positive:** same-origin cookies work as in ADR-005; the deployed bytes are the attested, scanned digests; edge controls live in one file; every publish, deploy, rollback, seed/reset and provisioning run needs the owner account's approval (under R3 agents dispatch under the same account and never approve, so this is not a technical separation until #276, §6 and §7.1.1; the exception is `uat-smoke`, which runs outside the protected environments; a `uat-release` publish waits for approval in the protected `uat-release` environment, §7.1.1); expiry and teardown are explicit.
+
+**Negative, recorded debts:**
+
+- No per-client limiting on the frontend path: one client can exhaust the login, register, refresh or logout bucket for every tester (owner-accepted R-UAT-RL1, #244; fixed by #277).
+- `AC-NFR-1` per-IP limits are **not met** for browser traffic. (Evidence: Unavailable by design. Cite the accepted risk; it is not a pass.)
+- UAT refresh and logout limits (60) differ from the default 20 in `application.yml` (`AC-NFR-1` sets no refresh or logout limit).
+- Client IP in backend logs is nginx's egress IP on the frontend path.
+- `UatStartupValidator` does not yet require rate limiting to be enabled or cap per-IP values (#281).
+- The backend public URL is reachable without nginx (owner-accepted risk, #244); the direct path relies on the backend's own headers, CORS and auth.
+- Free-tier cold starts and overage suspension make UAT best-effort (#244).
+
+**Evidence status:**
+
+| Claim | Label |
+| --- | --- |
+| Per-account and per-player limits are identity-keyed on both paths | Verified (code and tests) |
+| `internal-proxies` is RFC 1918 only; `forward-headers-strategy: native` | Verified (`application.yml`) |
+| Per-IP limits per client on the frontend path | Unavailable by design |
+| Client IP the backend sees on each path | Unavailable until probes P1-P4 run |
+| Render egress sharing, Render edge peer range, Frankfurt free tier, Neon direct-host format | Unavailable until the accounts exist |
+| Served `index.html` differs from the attested image only in the marker | Proxy (container tests) |
+
+**Reversibility:** high. Removing the hosted services and setting `UAT_ENABLED=false` returns the system to the pre-UAT state; the only code left is the inert `uat` profile.
+
+## 9. Links (sources, not decisions)
+
+- Design and decisions: [#240](https://github.com/gnovoab/ai-task-board/issues/240): topology decision [comment 7921733513](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7921733513), decision B [comment 7922063083](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922063083), B verdicts [7922149608](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922149608) and [7922151754](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922151754), design rev 2 reviews [Architect 7922176731](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922176731) and [Security 7922184200](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922184200) (source of the design revision 2 inputs: digest-pinned node stage, shared concurrency group, agent identity permissions), refresh and logout to 60 [comment 7922723411](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7922723411)
+- Expiry window and backstop: [#249 comment 7895867908](https://github.com/gnovoab/ai-task-board/issues/249#issuecomment-7895867908), [#244](https://github.com/gnovoab/ai-task-board/issues/244)
+- Step 2 release reviews: Security Reviewer F3 (dedicated `uat-release` environment) and F4/F5 (step 3 binding conditions) in [online-casino PR #112 comment 7929824984](https://github.com/gnovoab/online-casino/pull/112#issuecomment-7929824984); conditions before the first publish in [comment 7930189598](https://github.com/gnovoab/online-casino/pull/112#issuecomment-7930189598)
+- `uat-release` environment, rejected settings identity, credential-free setup check, pull-based renewal: owner decision of 22 December 2026, decisions record on epic #240 [comment 7952612337](https://github.com/gnovoab/ai-task-board/issues/240#issuecomment-7952612337); setup check W1 [#324](https://github.com/gnovoab/ai-task-board/issues/324), check as publish prerequisite W2 [#325](https://github.com/gnovoab/ai-task-board/issues/325), this amendment W3 [#326](https://github.com/gnovoab/ai-task-board/issues/326), renewal reminder [#327](https://github.com/gnovoab/ai-task-board/issues/327); settings-identity note on #276 [comment 7952613676](https://github.com/gnovoab/ai-task-board/issues/276#issuecomment-7952613676)
+- UAT refresh/logout config PR: [#282](https://github.com/gnovoab/ai-task-board/issues/282)
+- Exposure record and accepted risks: [#244](https://github.com/gnovoab/ai-task-board/issues/244)
+- Frontend image (headers, marker): [#269](https://github.com/gnovoab/ai-task-board/issues/269), [#270](https://github.com/gnovoab/ai-task-board/issues/270)
+- Agent dispatch identity: [#276](https://github.com/gnovoab/ai-task-board/issues/276); edge hop (A): [#277](https://github.com/gnovoab/ai-task-board/issues/277); Flyway pin: [#278](https://github.com/gnovoab/ai-task-board/issues/278); this ADR: [#279](https://github.com/gnovoab/ai-task-board/issues/279); Low/Info follow-ups: [#280](https://github.com/gnovoab/ai-task-board/issues/280); validator gap: [#281](https://github.com/gnovoab/ai-task-board/issues/281)
+- Related ADRs: `ADR-005` in [`architecture-phase-1.md`](architecture-phase-1.md); `AC-NFR-1` in [`specs/cross-cutting-nfr.md`](specs/cross-cutting-nfr.md)
+
+## 10. Supersession
+
+- Supersedes: none.
+- Superseded by: none. §4 is superseded by the edge hop design when #277 lands. **#277 must amend this ADR's status or add a successor ADR**; it is not complete until one of the two is merged.
+
+## 11. Open Items for the Code Owner
+
+Items 1, 3 and 4 are **OPEN** and undecided. This ADR does not decide them; the Code Owner does, at or before sign-off. Item 2 is resolved.
+
+1. **OPEN: probe P3 outcome.** If the frontend path shows separate buckets instead of one shared bucket (§4.5), no rule exists. The owner needs to choose one.
+2. **RESOLVED by owner decision on 22 December 2026: `uat-release` environment.** The `uat-release` publish path is gated by its own protected environment `uat-release` (on the `push` job): no secrets, the owner as the only required reviewer, prevent self-review off, admin bypass off, deployment branches `protected_branches` (equivalent to `main` only while `main` is the ONLY protected branch; not checked by the setup check, proposed W1b [#331](https://github.com/gnovoab/ai-task-board/issues/331)). The environment is not what blocks a run; the fail-closed repository-variable guard is. A credential-free read-only setup check reports the checked settings and lists what it does not check, and renewal is pull-based. Details and record: §7.1.1, §7.2, §9.
+3. **OPEN: rollback-limit wording.** "A rollback never reverts the schema; if N-1 cannot run on the current schema no rollback is possible and the owner decides" (§6) is derived from the expand/contract rule, not an explicit owner decision. It is PROVISIONAL until the owner confirms it at sign-off.
+4. **OPEN: weekly journey schedule.** §7.5 lists a weekly schedule trigger, which the 23 December 2026 decision does not name. §7.2 says no scheduled workflow is added (the framework allows no scheduler or daemon). Until the owner decides, the journey workflow runs on manual dispatch and `workflow_run` only.

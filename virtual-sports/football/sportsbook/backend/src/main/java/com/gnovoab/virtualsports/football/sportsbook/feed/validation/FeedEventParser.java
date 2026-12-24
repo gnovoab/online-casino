@@ -9,6 +9,7 @@ import com.gnovoab.virtualsports.football.sportsbook.feed.OddsEvent;
 import com.gnovoab.virtualsports.football.sportsbook.feed.ResultEvent;
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.SelectionResultValue;
 import com.gnovoab.virtualsports.football.sportsbook.readmodel.SelectionStatus;
+import com.gnovoab.virtualsports.football.sportsbook.shared.StrictJson;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -21,9 +22,6 @@ import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.StreamReadConstraints;
-import tools.jackson.core.StreamReadFeature;
-import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,18 +54,7 @@ public class FeedEventParser {
   private final JsonMapper strictMapper;
 
   public FeedEventParser() {
-    JsonFactory factory =
-        JsonFactory.builder()
-            .streamReadConstraints(
-                StreamReadConstraints.builder()
-                    .maxNestingDepth(20)
-                    .maxStringLength(4096)
-                    .maxNameLength(256)
-                    .maxDocumentLength(131072)
-                    .build())
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .build();
-    this.strictMapper = JsonMapper.builder(factory).build();
+    this.strictMapper = StrictJson.mapper(20, 4096, 256, 131072);
   }
 
   public FeedEvent parse(String expectedSeriesId, byte[] payload) {

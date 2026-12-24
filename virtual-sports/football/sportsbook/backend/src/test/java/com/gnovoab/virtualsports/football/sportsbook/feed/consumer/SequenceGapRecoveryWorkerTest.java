@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 @SuppressWarnings("NullAway")
@@ -211,6 +212,50 @@ class SequenceGapRecoveryWorkerTest {
             false);
     disabled.scheduledRecovery();
     verify(snapshotPort, never()).fetchSnapshot(any());
+  }
+
+  @Test
+  @DisplayName(
+      "exact actual gap sequence closes the gap and resumes without counting an unapplied"
+          + " snapshot")
+  void exactActualSequenceClosesGapAndResumesWithoutCountingUnappliedSnapshot() {
+    when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-1", 4)));
+    when(applyService.applySnapshot(any(), any(), any()))
+        .thenReturn(new SnapshotApplyResult(false, 4, false));
+    assertThat(worker.recoveryTick()).isEqualTo(1);
+    assertThat(coordinator.pendingCount()).isZero();
+    assertThat(resumed).containsExactly("vs.soccer.match-events.v1:2");
+    assertThat(registry.get("vs.feed.sequence.gap.recovered").counter().count()).isEqualTo(1.0);
+    assertThat(
+            registry.getMeters().stream()
+                .filter(meter -> meter.getId().getName().equals("vs.feed.snapshot.applied"))
+                .count())
+        .isZero();
+  }
+
+  @Test
+  @DisplayName("applied non-closing snapshot never resumes or skips the gap offset")
+  void appliedNonClosingSnapshotNeverResumesOrSkipsGapOffset() {
+    when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-1", 3)));
+    when(applyService.applySnapshot(any(), any(), any()))
+        .thenReturn(new SnapshotApplyResult(true, 3, false));
+    assertThat(worker.recoveryTick()).isZero();
+    verify(opsAlert).error("SEQUENCE_GAP_NOT_CLOSED", "vf-1");
+    assertThat(coordinator.pendingCount()).isEqualTo(1);
+    assertThat(coordinator.find("vf-1").orElseThrow().offset()).isEqualTo(42L);
+    assertThat(resumed).isEmpty();
+    assertThat(coordinator.find("vf-1").orElseThrow().attempts()).isEqualTo(1);
+    assertThat(
+            registry.getMeters().stream()
+                .filter(meter -> meter.getId().getName().equals("vs.feed.snapshot.applied"))
+                .count())
+        .isZero();
+    clock.advance(Duration.ofSeconds(2));
+    when(snapshotPort.fetchSnapshot("vf-1")).thenReturn(Optional.of(snapshot("vf-1", 4)));
+    when(applyService.applySnapshot(any(), any(), any()))
+        .thenReturn(new SnapshotApplyResult(true, 4, false));
+    assertThat(worker.recoveryTick()).isEqualTo(1);
+    assertThat(resumed).containsExactly("vs.soccer.match-events.v1:2");
   }
 
   @Test

@@ -215,6 +215,65 @@ class WalletServiceTest {
   }
 
   @Test
+  @DisplayName(
+      "AC-WAL-3: withdraw delegates to the transaction service with principal id, key, amount")
+  void withdrawDelegatesToTransactionService() {
+    UUID playerId = UUID.randomUUID();
+    WalletTransactionResponse expected =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            TransactionType.WITHDRAWAL,
+            new BigDecimal("60.00"),
+            new BigDecimal("40.00"),
+            null,
+            null,
+            UPDATED_AT);
+    when(walletTransactionService.withdraw(playerId, "key-12345678", new BigDecimal("60.00")))
+        .thenReturn(expected);
+
+    WalletTransactionResponse actual =
+        service.withdraw(playerId, "key-12345678", new BigDecimal("60.00"));
+
+    assertThat(actual).isEqualTo(expected);
+    verify(walletTransactionService).withdraw(playerId, "key-12345678", new BigDecimal("60.00"));
+  }
+
+  @Test
+  @DisplayName(
+      "Withdrawal with null principal fails closed 401 without touching transaction service")
+  void withdrawNullPrincipalThrows401() {
+    assertThatThrownBy(() -> service.withdraw(null, "key-12345678", new BigDecimal("60.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("UNAUTHORIZED");
+        });
+
+    verifyNoInteractions(walletTransactionService);
+  }
+
+  @ParameterizedTest(name = "key={0} -> 400 VALIDATION_ERROR, tx service untouched")
+  @MethodSource("invalidIdempotencyKeys")
+  @DisplayName(
+      "Withdrawal with missing/short/overlong Idempotency-Key fails 400 before transaction")
+  void withdrawInvalidIdempotencyKeyThrows400(String key) {
+    assertThatThrownBy(() -> service.withdraw(UUID.randomUUID(), key, new BigDecimal("60.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+          assertThat(ce.getErrorCode()).isEqualTo("VALIDATION_ERROR");
+          assertThat(ce.getTitle()).isEqualTo("Validation Failed");
+          assertThat(ce.getMessage())
+              .isEqualTo("Header 'Idempotency-Key' is required and must be 8-128 characters.");
+        });
+
+    verifyNoInteractions(walletTransactionService);
+  }
+
+  @Test
   @DisplayName("Internal WAGER validation delegates valid inputs and rejects invalid inputs 400")
   void internalWagerValidationAndDelegation() {
     UUID playerId = UUID.randomUUID();

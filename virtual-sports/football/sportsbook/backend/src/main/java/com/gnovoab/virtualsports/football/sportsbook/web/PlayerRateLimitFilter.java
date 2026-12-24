@@ -2,6 +2,7 @@ package com.gnovoab.virtualsports.football.sportsbook.web;
 
 import com.gnovoab.virtualsports.football.sportsbook.auth.AuthenticatedPlayer;
 import com.gnovoab.virtualsports.football.sportsbook.shared.ProblemWriter;
+import com.gnovoab.virtualsports.football.sportsbook.shared.RequestPaths;
 import com.gnovoab.virtualsports.football.sportsbook.shared.SportsbookErrorCode;
 import com.gnovoab.virtualsports.football.sportsbook.web.PlayerRateLimiter.Bucket;
 import jakarta.servlet.FilterChain;
@@ -15,7 +16,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.util.ServletRequestPathUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -41,10 +41,8 @@ public class PlayerRateLimitFilter extends OncePerRequestFilter {
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
-    String path;
-    try {
-      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
-    } catch (IllegalArgumentException ex) {
+    String path = RequestPaths.pathValue(request);
+    if (path == null) {
       ProblemWriter.write(
           response,
           jsonMapper,

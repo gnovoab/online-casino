@@ -1,5 +1,6 @@
 package com.gnovoab.virtualsports.football.engine.outbox;
 
+import com.gnovoab.virtualsports.football.engine.shared.TraceHeaderValidator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -20,7 +21,6 @@ public record OutboxHeaders(
   private static final Set<String> ALLOWED_KEYS = Set.of(TRACEPARENT, TRACESTATE, CORRELATION_ID);
   private static final Pattern TRACEPARENT_PATTERN =
       Pattern.compile("^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$");
-  private static final Pattern CORRELATION_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
   public OutboxHeaders {
     if (traceparent == null || !TRACEPARENT_PATTERN.matcher(traceparent).matches()) {
@@ -29,7 +29,7 @@ public record OutboxHeaders(
     if (tracestate != null && (tracestate.isBlank() || tracestate.length() > 512)) {
       throw new IllegalArgumentException("tracestate must be non-blank and at most 512 chars");
     }
-    if (correlationId != null && !CORRELATION_PATTERN.matcher(correlationId).matches()) {
+    if (correlationId != null && TraceHeaderValidator.validCorrelationId(correlationId) == null) {
       throw new IllegalArgumentException("x-correlation-id must match the validated pattern");
     }
   }

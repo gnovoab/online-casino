@@ -16,6 +16,7 @@ import java.util.Optional;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.support.Acknowledgment;
 import tools.jackson.databind.json.JsonMapper;
@@ -136,6 +137,7 @@ class FeedEventConsumerTest {
   }
 
   @Test
+  @DisplayName("sequence gap records the original offset, pauses the partition and never acks")
   void sequenceGapRecordsGapPausesPartitionAndNeverAcknowledges() {
     com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException gap =
         new com.gnovoab.virtualsports.football.sportsbook.feed.SequenceGapException("vf-1", 3, 4);
@@ -143,7 +145,13 @@ class FeedEventConsumerTest {
     ConsumerRecord<String, String> record = record("vf-1", "{}", new RecordHeaders());
     consumer.onRecord(record, ack);
     verify(ack, never()).acknowledge();
-    verify(gapCoordinator)
-        .recordGap(any(FeedRecordContext.class), org.mockito.ArgumentMatchers.eq(gap));
+    org.mockito.ArgumentCaptor<FeedRecordContext> captor =
+        org.mockito.ArgumentCaptor.forClass(FeedRecordContext.class);
+    verify(gapCoordinator).recordGap(captor.capture(), org.mockito.ArgumentMatchers.eq(gap));
+    FeedRecordContext recorded = captor.getValue();
+    assertThat(recorded.topic()).isEqualTo("vs.soccer.match-events.v1");
+    assertThat(recorded.partition()).isEqualTo(1);
+    assertThat(recorded.offset()).isEqualTo(42L);
+    assertThat(recorded.key()).isEqualTo("vf-1");
   }
 }
