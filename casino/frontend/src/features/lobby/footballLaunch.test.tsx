@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setStoredSession } from "../../auth/sessionStore";
+import { setStoredSession, wipeSession } from "../../auth/sessionStore";
 import { renderRouter } from "../../test/renderRouter";
 
 // The catalogue does not serve this entry yet; this is the shape the frontend accepts.
@@ -91,5 +91,34 @@ describe("football navigation and lobby launch", () => {
       "aria-current",
       "page",
     );
+  });
+
+  it.each(["/self-exclusion", "/responsible-gambling", "/Responsible-Gambling/"])(
+    "shows a signed-in player no Football header link on %s",
+    async (path) => {
+      signIn();
+      stubFetch();
+      renderRouter(path);
+
+      // The other account links stay, so the player is still signed in.
+      await within(primaryNav()).findByRole("link", { name: "Wallet" });
+      expect(
+        within(primaryNav()).queryByRole("link", { name: "Football" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("removes the Football header link when an exclusion wipes the session", async () => {
+    signIn();
+    stubFetch();
+    const { router } = renderRouter("/");
+    await within(primaryNav()).findByRole("link", { name: "Football" });
+
+    act(() => wipeSession(true));
+
+    expect(within(primaryNav()).getByRole("link", { name: "Log In" })).toBeInTheDocument();
+    expect(within(primaryNav()).queryByRole("link", { name: "Football" })).not.toBeInTheDocument();
+    // Still on the lobby, so the session wipe removed the link, not the route rule.
+    expect(router.state.location.pathname).toBe("/");
   });
 });

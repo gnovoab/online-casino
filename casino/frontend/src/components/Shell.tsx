@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { apiRequest, type WalletResponse } from "../api/client";
 import { useAuth } from "../auth/authContext";
 import { getAuthGeneration, getSessionUsername, subscribeSession } from "../auth/sessionStore";
@@ -73,6 +73,9 @@ export function Shell({ children }: { children: ReactNode }) {
   const balance = useWalletBalance();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  // Compliance screens carry no game links (ui-spec 5.6 and 5.7).
+  const onSelfExclusion = useMatch("/self-exclusion");
+  const onResponsibleGambling = useMatch("/responsible-gambling");
   const [loggingOut, setLoggingOut] = useState(false);
   const inFlightRef = useRef(false);
   const headerRef = useRef<HTMLElement>(null);
@@ -144,7 +147,9 @@ export function Shell({ children }: { children: ReactNode }) {
                   {balance}
                 </Link>
               )}
-              <NavLink to="/football">Football</NavLink>
+              {!onSelfExclusion && !onResponsibleGambling && (
+                <NavLink to="/football">Football</NavLink>
+              )}
               <NavLink to="/wallet">Wallet</NavLink>
               <NavLink to="/profile">Profile</NavLink>
               <Button type="button" variant="secondary" loading={loggingOut} onClick={handleLogout}>
