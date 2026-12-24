@@ -1,0 +1,56 @@
+# Tracked scenarios for the CI quality gate. Columns (tab-separated): id, risk, method, test.
+# test: `planned` (reported as not verified; a test may exist but nobody has mapped it) or
+# <suite>:<classname>#<test name> exactly as in the JUnit XML. Suites: backend, frontend, slot-engine.
+# IDs come from the unmerged candidate scenarios in online-casino PR 182; risk levels are proposed.
+BDD-OPEN-01	medium	integration	planned
+BDD-OPEN-02	low	component	planned
+BDD-OPEN-03	low	component	planned
+BDD-PAY-01	high	integration	planned
+BDD-PAY-02	high	component	frontend:src/features/slots/SlotSpin.test.tsx#slot spin > never adds a pending win to the balance and settles on Refresh Status
+BDD-PAY-03	low	component	planned
+BDD-PAY-04	high	integration	planned
+BDD-PAY-05	high	integration	planned
+BDD-PAY-06	high	integration	planned
+BDD-REC-01	high	e2e	planned
+BDD-REC-02	high	component	planned
+BDD-REC-03	high	component	frontend:src/features/slots/SlotSpin.test.tsx#slot spin > keeps Spin locked until the previous-spin check succeeds
+BDD-REC-04	high	component	planned
+BDD-REC-05	high	integration	planned
+BDD-REC-06	high	integration	planned
+BDD-REC-07	high	integration	planned
+BDD-SPIN-01	high	e2e	planned
+BDD-SPIN-02	high	integration	planned
+BDD-SPIN-03	high	integration	planned
+BDD-SPIN-04	high	component	frontend:src/features/slots/SlotSpin.test.tsx#slot spin > sends one request for repeated clicks and locks the bet in flight
+BDD-SPIN-05	high	component	frontend:src/features/slots/SlotSpin.test.tsx#slot spin > offers the wallet on insufficient funds and leaves the balance alone
+BDD-SPIN-06	high	integration	planned
+BDD-SPIN-07	high	component	planned
+BDD-SPIN-08	low	component	planned
+BDD-PROF-01	medium	e2e	planned
+BDD-PROF-02	medium	component	planned
+BDD-PROF-03	high	integration	backend:com.gnovoab.casino.player.PlayerProfileIntegrationTest#AC-SITE-2: unauthenticated request receives canonical 401 UNAUTHORIZED
+BDD-PROF-04	high	integration	backend:com.gnovoab.casino.player.PlayerProfileIntegrationTest#AC-SITE-4: SELF_EXCLUDED player with valid JWT receives 403 SELF_EXCLUDED
+BDD-REG-01	medium	e2e	planned
+BDD-REG-02	medium	integration	planned
+BDD-REG-03	high	integration	planned
+BDD-REG-04	medium	integration	planned
+BDD-REG-05	high	integration	backend:com.gnovoab.casino.player.RegistrationIntegrationTest#AC-REG-6: GAMSTOP EXCLUDED blocks registration with 403 and creates no player/wallet
+BDD-REG-06	high	integration	backend:com.gnovoab.casino.player.RegistrationIntegrationTest#AC-REG-8: GAMSTOP UNAVAILABLE fails closed with 503 and creates no player/wallet
+BDD-REG-07	low	component	planned
+BDD-SX-01	high	e2e	planned
+BDD-SX-02	high	integration	backend:com.gnovoab.casino.player.SelfExclusionIntegrationTest#AC-SE-3: Wrong currentPassword returns 401 INVALID_CREDENTIALS and keeps player ACTIVE
+BDD-SX-03	high	integration	planned
+BDD-SX-04	high	integration	planned
+BDD-SX-05	high	integration	planned
+BDD-SX-06	high	integration	planned
+BDD-SX-07	high	integration	backend:com.gnovoab.casino.wallet.WalletWithdrawalExclusionRaceIntegrationTest#AC-SE-8: self-exclusion commits before withdrawal acquires the player lock -> 403 SELF_EXCLUDED, balance unchanged, no ledger/marker
+BDD-SX-08	low	component	planned
+BDD-AUTH-01	medium	e2e	planned
+BDD-AUTH-02	medium	integration	planned
+BDD-AUTH-03	high	integration	planned
+BDD-AUTH-04	high	integration	planned
+BDD-AUTH-05	medium	component	frontend:src/features/auth/LoginPage.test.tsx#LoginPage > locks out with a live Retry-After countdown and re-enables submit
+BDD-AUTH-06	high	integration	backend:com.gnovoab.casino.player.AuthIntegrationTest#AC-LOG-6: GAMSTOP UNAVAILABLE fails closed with 503 COMPLIANCE_CHECK_UNAVAILABLE
+BDD-AUTH-07	high	integration	planned
+BDD-AUTH-08	high	integration	planned
+BDD-AUTH-09	medium	component	planned

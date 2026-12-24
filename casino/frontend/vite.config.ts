@@ -37,6 +37,9 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test/setup.ts",
+    // In CI, also write JUnit XML for the aggregate quality gate.
+    reporters: process.env.CI ? ["default", "github-actions", "junit"] : ["default"],
+    outputFile: { junit: "test-results/junit.xml" },
     coverage: {
       provider: "v8",
       reporters: ["text", "lcov", "json-summary"],
