@@ -81,6 +81,23 @@ Environment variable contract (names only; set them in the host's secret store, 
 
 Pool bounds for the free-tier Neon cold start: `initialization-fail-timeout` 90 s, `connection-timeout` 30 s, maximum pool 5, minimum idle 0. The trusted-proxy regex stays at the base default; making it a property is left to S2. Seed and reset code never ships in the artifact (`UatSurfaceGuardTest`); `UatSurfaceGuardTest` is a name-based guard (class and resource names), not a behavioural check. The route inventory test (`UatRouteInventoryIntegrationTest`) fails on any route outside `openapi-phase-1.yaml`, the JWKS endpoint and `/error`; the health, API-docs and metrics endpoints are checked separately in the same class.
 
+## Local internal wallet (`preview,local-wallet`)
+
+`preview` denies `/v1/internal/**`. To let locally running games call the wallet, opt in with `SPRING_PROFILES_ACTIVE=preview,local-wallet`, in that order. It is local only: the loopback rules of `preview` still apply (bind address, database URL, CORS origins), and `LocalWalletStartupValidator` aborts startup for any other profile set or for limits looser than the committed ones.
+
+1. Generate keys: `casino/scripts/local-wallet-keys.sh [directory]` (default `casino/.preview/local-wallet-keys`). It creates `casino/` (public keys) plus `slot-engine/` and `virtual-football/` (one private key each), and keeps existing private keys.
+2. Start casino with the usual `preview` variables and:
+
+| Variable | Purpose |
+| --- | --- |
+| `CASINO_LOCAL_WALLET_PUBLIC_KEY_DIR` | Path of the generated `casino/` directory. Required. |
+| `CASINO_LOCAL_WALLET_SLOT_ENGINE_ENABLED` | `true` to enable `slot-engine` (default `false`). |
+| `CASINO_LOCAL_WALLET_VIRTUAL_FOOTBALL_ENABLED` | `true` to enable `virtual-football` (default `false`). |
+
+At least one client must be enabled. `slot-engine` may call wagers, payouts and ledger-entries for `classic-3reel`; `virtual-football` may also call refunds, for `virtual-football`. Caps and rate limits are those of `application.yml`; tokens live at most 60 s.
+
+A game reads its private key by importing its own directory only, for example `SPRING_CONFIG_IMPORT=configtree:<directory>/slot-engine/`. This profile covers the casino side; each game's own settings for calling `http://127.0.0.1` are not part of it.
+
 ## Frontend
 
 All commands run from `casino/frontend/`.
