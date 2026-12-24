@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -209,6 +209,39 @@ describe("WalletPage balance slice", () => {
       "We couldn’t load your balance right now.",
     );
     expect(within(balanceSection()).queryByText("not-a-wallet")).not.toBeInTheDocument();
+  });
+
+  it("shows a load error, not an endless skeleton, on a 403 that is not an exclusion", async () => {
+    stubWalletFetch((url) => (url === "/v1/wallets/me" ? problem(403, "FORBIDDEN") : undefined));
+
+    renderWallet();
+
+    expect(await within(balanceSection()).findByRole("alert")).toHaveTextContent(
+      "We couldn’t load your balance right now.",
+    );
+    expect(within(balanceSection()).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(
+      within(balanceSection()).queryByRole("region", { name: "Loading wallet balance" }),
+    ).not.toBeInTheDocument();
+    expect(getStoredSession()).not.toBeNull();
+  });
+
+  it("refetches the page balance on casino:balance-changed", async () => {
+    let balance = 250;
+    const calls = stubWalletFetch((url) =>
+      url === "/v1/wallets/me" ? json(walletOf(balance)) : undefined,
+    );
+
+    renderWallet();
+    expect(await within(balanceSection()).findByText("250.00 PLAY")).toBeInTheDocument();
+
+    balance = 375;
+    act(() => {
+      window.dispatchEvent(new Event("casino:balance-changed"));
+    });
+
+    expect(await within(balanceSection()).findByText("375.00 PLAY")).toBeInTheDocument();
+    expect(walletCalls(calls)).toHaveLength(2);
   });
 
   it("clears the session and redirects to responsible gambling on a 403 exclusion", async () => {

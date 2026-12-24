@@ -265,10 +265,16 @@ describe("Shell live balance badge (#90)", () => {
     renderRouter("/wallet");
 
     expect(await header().findByText("250.00 PLAY")).toBeInTheDocument();
-    const walletAuths = mockWalletAuth(fetchMock);
-    // Both the header badge and the wallet page fetch the balance; after the
-    // single-flight refresh every replay uses the rotated token.
-    expect(new Set(walletAuths)).toEqual(new Set(["Bearer jwt-old", "Bearer jwt-new"]));
+    // One request goes out with the old token and gets the 401. The header's replay,
+    // its refetch for the new token and the wallet page's fetch all use the new one.
+    await waitFor(() =>
+      expect(mockWalletAuth(fetchMock)).toEqual([
+        "Bearer jwt-old",
+        "Bearer jwt-new",
+        "Bearer jwt-new",
+        "Bearer jwt-new",
+      ]),
+    );
     expect(refreshCalls).toBe(2);
   });
 
@@ -320,6 +326,7 @@ describe("Shell live balance badge (#90)", () => {
       window.dispatchEvent(new Event("casino:balance-changed"));
     });
     expect(await header().findByText("375.00 PLAY")).toBeInTheDocument();
-    expect(walletCallCount(fetchMock)).toBe(4);
+    // Header + wallet page both refetch on the event.
+    expect(walletCallCount(fetchMock)).toBe(5);
   });
 });
