@@ -204,12 +204,16 @@ describe("slot spin", () => {
     expect(screen.getByRole("link", { name: "Go to Wallet" })).toHaveClass("slot-link");
   });
 
+  it("gives Back to Lobby the slot link target size", async () => {
+    await open();
+    expect(screen.getByRole("link", { name: "Back to Lobby" })).toHaveClass("slot-link");
+  });
+
   it("names the row of every reel cell (ui-spec §3.4)", async () => {
     await spin({ [`POST ${ROUNDS}`]: [ok(round("SETTLED"))] });
     await text("Total win: 5.00 PLAY");
-    expect(screen.getAllByRole("cell", { name: /^Row 1: / })).toHaveLength(3);
-    expect(screen.getAllByRole("cell", { name: /^Row 3: / })).toHaveLength(3);
-    expect(screen.getByRole("link", { name: "Back to Lobby" })).toHaveClass("slot-link");
+    for (const row of [1, 2, 3])
+      expect(screen.getAllByRole("cell", { name: new RegExp(`^Row ${row}: `) })).toHaveLength(3);
   });
 
   it("announces the balance a wallet retry brings back, until the next spin", async () => {
@@ -426,6 +430,67 @@ describe("slot spin", () => {
     await waitFor(() => expect(balance()).toHaveTextContent("100.00 PLAY"));
     // Only the balance is new (ui-spec §9.2); the round is not worded a second time.
     expect(live("polite").textContent).toBe("Balance updated. 100.00 PLAY.");
+  });
+
+  const walletBack = ok({ balance: 100, currency: "PLAY" });
+  const retryBalance = async (user: ReturnType<typeof userEvent.setup>) => {
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+  };
+
+  it("announces a retried balance after a bet change, then a later bet change", async () => {
+    const { user } = await open({
+      "GET /v1/wallets/me": [down, down, down, down, walletBack],
+    });
+    await waitFor(async () => expect(await spinButton()).toBeEnabled());
+    await user.click(await button("Increase bet"));
+    await announced("Total bet 2.50 PLAY.");
+    await retryBalance(user);
+    await announced("Balance updated. 100.00 PLAY.");
+
+    await user.click(await button("Decrease bet"));
+    expect(live("polite").textContent).toBe("Total bet 1.00 PLAY.");
+  });
+
+  it("announces a retried balance behind the manual review notice", async () => {
+    const { user } = await open({
+      [`GET ${LATEST}`]: [ok(round("RECONCILIATION_REQUIRED"))],
+      "GET /v1/wallets/me": [down, down, down, down, walletBack],
+    });
+    await announced("Your previous spin needs a manual review. You can play a new spin.");
+    await retryBalance(user);
+    await announced("Balance updated. 100.00 PLAY.");
+  });
+
+  it("announces the balance on a second retry after the first one failed", async () => {
+    const { fetchFn, user } = await open({
+      "GET /v1/wallets/me": [down, down, down, down, down, walletBack],
+    });
+    const reads = () => fetchFn.mock.calls.filter(([url]) => url === "/v1/wallets/me").length;
+    await waitFor(() => expect(reads()).toBe(4));
+    await retryBalance(user);
+    await waitFor(() => expect(reads()).toBe(5));
+    expect(live("polite").textContent).not.toMatch(/Balance updated/);
+    await retryBalance(user);
+    await announced("Balance updated. 100.00 PLAY.");
+  });
+
+  it("announces a retried balance over exhausted polling, but not over a later one", async () => {
+    const stillConfirming =
+      "This spin is still confirming. Refresh status or check Wallet shortly.";
+    const { user } = await open({
+      [`GET ${LATEST}`]: [ok(unresolved)],
+      [`GET ${BY_ID}`]: [ok(unresolved)],
+      "GET /v1/wallets/me": [down, down, down, down, walletBack],
+    });
+    await text("Completing previous spin…");
+    await exhaust();
+    await announced(stillConfirming);
+    await retryBalance(user);
+    await announced("Balance updated. 100.00 PLAY.");
+
+    await user.click(screen.getByRole("button", { name: "Refresh Status" }));
+    await announced(stillConfirming);
   });
 
   it("announces spin, settling, still settling and then the payout", async () => {

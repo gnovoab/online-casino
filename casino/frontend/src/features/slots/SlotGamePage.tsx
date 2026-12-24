@@ -131,11 +131,13 @@ function SlotGame({ gameId }: { gameId: string }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const retryConfig = useRetryThenFocus(config, titleRef);
   const retryBalance = useRetryThenFocus(balance, titleRef);
-  const [walletRetried, setWalletRetried] = useState(false);
+  /** Numbers the player's balance retries; 0 once the game reads the wallet itself. */
+  const [walletRetry, setWalletRetry] = useState(0);
+  const walletRetries = useRef(0);
   const { retry: rereadBalance } = balance;
   /** A read the game asks for is not announced: the outcome announcement covers it. */
   const refetchBalance = useCallback(() => {
-    setWalletRetried(false);
+    setWalletRetry(0);
     rereadBalance();
   }, [rereadBalance]);
   const [missing, setMissing] = useState(false);
@@ -162,7 +164,7 @@ function SlotGame({ gameId }: { gameId: string }) {
         config={config.data}
         walletBalance={balance.data}
         walletLoading={balance.loading}
-        walletRetried={walletRetried}
+        walletRetry={walletRetry}
         refetchBalance={refetchBalance}
         refetchConfig={config.retry}
         onNotFound={onNotFound}
@@ -180,7 +182,7 @@ function SlotGame({ gameId }: { gameId: string }) {
             loading={balance.loading}
             disabled={balance.cooldown > 0}
             onClick={() => {
-              setWalletRetried(true);
+              setWalletRetry(++walletRetries.current);
               retryBalance();
             }}
           >
