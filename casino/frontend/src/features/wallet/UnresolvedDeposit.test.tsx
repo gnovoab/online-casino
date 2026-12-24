@@ -36,14 +36,15 @@ type Reply = () => Response | Promise<Response>;
 
 /** Each mutation takes the next reply; the last one repeats. */
 function stubServer(...replies: Reply[]) {
-  const sent: { key: string; amount: number }[] = [];
+  const sent: { url: string; key: string; amount: number }[] = [];
   const reads = { balance: 0 };
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init?: RequestInit) => {
       if (init?.method === "POST" && url.startsWith("/v1/wallets/me/")) {
         const { amount } = JSON.parse(String(init.body)) as { amount: number };
-        sent.push({ key: (init.headers as Record<string, string>)["Idempotency-Key"], amount });
+        const key = (init.headers as Record<string, string>)["Idempotency-Key"];
+        sent.push({ url, key, amount });
         return Promise.resolve(replies[Math.min(sent.length, replies.length) - 1]());
       }
       if (url.startsWith("/v1/wallets/me/transactions"))
@@ -93,6 +94,21 @@ const OPERATIONS = [
   { name: "withdrawal", title: "Simulated Withdrawal", submit: "Withdraw Play-Money" },
 ];
 
+beforeEach(() => {
+  window.sessionStorage.clear();
+  signIn(PLAYER_A);
+});
+
+afterEach(async () => {
+  cleanup();
+  inFlight.splice(0).forEach((fail) => fail());
+  await new Promise((done) => setTimeout(done));
+  setStoredSession(null);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 describe.each(OPERATIONS)("WalletPage unresolved $name", ({ name, title, submit }) => {
   const user = userEvent.setup();
 
@@ -140,21 +156,6 @@ describe.each(OPERATIONS)("WalletPage unresolved $name", ({ name, title, submit 
     });
     return renderWallet(page.WalletPage, auth.AuthProvider);
   }
-
-  beforeEach(() => {
-    window.sessionStorage.clear();
-    signIn(PLAYER_A);
-  });
-
-  afterEach(async () => {
-    cleanup();
-    inFlight.splice(0).forEach((fail) => fail());
-    await new Promise((done) => setTimeout(done));
-    setStoredSession(null);
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
 
   it("keeps the key and amount across a remount, without a token, and clears them on success", async () => {
     const { sent } = stubServer(offline, applied);
@@ -213,7 +214,7 @@ describe.each(OPERATIONS)("WalletPage unresolved $name", ({ name, title, submit 
 
   it("keeps the earlier unresolved request when the confirmed new one is rejected", async () => {
     const { sent } = stubServer(offline, () => problem(422, "INSUFFICIENT_FUNDS"), applied);
-    const { form, submitAmount, retry } = renderWallet();
+    const { form, input, submitAmount, retry } = renderWallet();
     await submitAmount("60.00");
     await screen.findByRole("alert");
     await submitAmount("70.00");
@@ -224,6 +225,7 @@ describe.each(OPERATIONS)("WalletPage unresolved $name", ({ name, title, submit 
     await retry();
     await form.findByRole("status");
     expect(sent[2]).toEqual(sent[0]);
+    expect(input()).not.toHaveAttribute("aria-invalid", "true");
   });
 
   it("keeps the warning when Retry returns 429", async () => {
@@ -465,5 +467,46 @@ describe.each(OPERATIONS)("WalletPage unresolved $name", ({ name, title, submit 
     await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
     expect(getStoredSession()).toBeNull();
     expect(window.sessionStorage).toHaveLength(0);
+  });
+});
+
+describe("WalletPage unresolved deposit and withdrawal", () => {
+  it("keeps a separate key, URL, record and Retry for each form", async () => {
+    const user = userEvent.setup();
+    const { sent } = stubServer(offline, offline, applied);
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <WalletPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    const [deposit, withdrawal] = OPERATIONS.map(({ title }) =>
+      within(screen.getByRole("region", { name: title })),
+    );
+    for (const [index, form] of [deposit, withdrawal].entries()) {
+      await user.type(form.getByLabelText("Amount (PLAY)"), "60.00");
+      await user.click(form.getByRole("button", { name: OPERATIONS[index].submit }));
+      await form.findByRole("alert");
+    }
+
+    expect(sent.map(({ url }) => url)).toEqual([
+      "/v1/wallets/me/deposits",
+      "/v1/wallets/me/withdrawals",
+    ]);
+    expect(sent[1].key).not.toBe(sent[0].key);
+    const records = () =>
+      Object.values({ ...window.sessionStorage }).map(
+        (raw) => (JSON.parse(String(raw)) as { key: string }).key,
+      );
+    expect(records().sort()).toEqual([sent[0].key, sent[1].key].sort());
+
+    await user.click(deposit.getByRole("button", { name: "Retry" }));
+    await deposit.findByRole("status");
+    expect(sent[2]).toEqual(sent[0]);
+    expect(deposit.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(records()).toEqual([sent[1].key]);
+    expect(withdrawal.getByRole("alert")).toHaveTextContent("your withdrawal of 60.00 PLAY");
+    expect(withdrawal.getByRole("button", { name: "Retry" })).toBeEnabled();
   });
 });

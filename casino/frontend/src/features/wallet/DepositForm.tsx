@@ -151,6 +151,7 @@ function MutationForm({
     if (isPending(playerId, operation.id) || cooldown > 0) return;
     setProblem(null);
     setSuccess(null);
+    setAmountError(null);
     const replay = unresolved?.amount === value && canRetry(unresolved) ? unresolved : null;
     const record = replay ?? {
       key: keyRef.current ?? createIdempotencyKey(),
