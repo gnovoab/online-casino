@@ -900,6 +900,6 @@ describe("FootballPage", () => {
     await user.click(screen.getByRole("button", { name: "Place bet" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/responsible-gambling"));
     expect(getStoredSession()).toBeNull();
-    expect(screen.getByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/self-exclusion is now active/i);
   });
 });
