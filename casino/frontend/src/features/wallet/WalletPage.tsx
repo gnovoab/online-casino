@@ -57,7 +57,7 @@ export function WalletPage() {
     setBalanceAttempt((n) => n + 1);
   }
 
-  function handleDeposited() {
+  function refetchEverywhere() {
     // The page balance and the header badge both refetch on this event.
     window.dispatchEvent(new Event("casino:balance-changed"));
   }
@@ -114,7 +114,7 @@ export function WalletPage() {
           </>
         ) : null}
       </section>
-      <DepositForm onApplied={handleDeposited} />
+      <DepositForm onBalanceMayHaveChanged={refetchEverywhere} />
       <TransactionHistory />
     </div>
   );
