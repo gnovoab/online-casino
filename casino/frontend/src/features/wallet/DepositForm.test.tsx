@@ -250,7 +250,7 @@ describe("WalletPage deposit form", () => {
       ),
     ).toBeInTheDocument();
     expect(input).toHaveAttribute("aria-invalid", "true");
-    expect(input).toHaveFocus();
+    await waitFor(() => expect(input).toHaveFocus());
 
     await user.click(within(deposit).getByRole("button", { name: "Deposit Play-Money" }));
     await waitFor(() => expect(postCount).toBe(2));

@@ -143,7 +143,7 @@ describe("SelfExclusionPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Confirm Current Password")).toHaveValue("WrongPass123!");
-    expect(screen.getByLabelText("Confirm Current Password")).toHaveFocus();
+    await waitFor(() => expect(screen.getByLabelText("Confirm Current Password")).toHaveFocus());
     expect(getStoredSession()?.accessToken).toBe("jwt-session");
     expect(router.state.location.pathname).toBe("/self-exclusion");
   });
