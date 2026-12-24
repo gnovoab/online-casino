@@ -53,6 +53,7 @@ slot:
   auth:
     issuer: ${SLOT_AUTH_ISSUER:https://casino.gnovoab.com}
     audience: ${SLOT_AUTH_AUDIENCE:casino-api}
+    # HTTPS required; plain HTTP only for a loopback host under the dev or test profile.
     jwks-url: ${SLOT_JWKS_URL:http://localhost:8080/.well-known/jwks.json}
     connect-timeout-ms: ${SLOT_JWKS_CONNECT_TIMEOUT_MS:1000}
     read-timeout-ms: ${SLOT_JWKS_READ_TIMEOUT_MS:2000}
