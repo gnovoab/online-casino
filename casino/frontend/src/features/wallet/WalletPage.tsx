@@ -4,6 +4,7 @@ import { useAuth } from "../../auth/authContext";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { Skeleton } from "../../components/Skeleton";
+import { DepositForm } from "./DepositForm";
 import { formatLocalTime, formatPlay, formatUtcTime, isWalletResponse } from "./wallet";
 import "./wallet.css";
 
@@ -43,6 +44,12 @@ export function WalletPage() {
   function refreshBalance() {
     setBalanceLoading(true);
     setBalanceAttempt((n) => n + 1);
+  }
+
+  function handleDeposited() {
+    refreshBalance();
+    // The header balance badge refetches on this event.
+    window.dispatchEvent(new Event("casino:balance-changed"));
   }
 
   return (
@@ -97,6 +104,7 @@ export function WalletPage() {
           </>
         ) : null}
       </section>
+      <DepositForm onApplied={handleDeposited} />
     </div>
   );
 }

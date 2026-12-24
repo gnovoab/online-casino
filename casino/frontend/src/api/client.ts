@@ -13,6 +13,8 @@ export type LoginRequest = components["schemas"]["LoginRequest"];
 export type AuthTokenResponse = components["schemas"]["AuthTokenResponse"];
 export type PlayerProfileResponse = components["schemas"]["PlayerProfileResponse"];
 export type WalletResponse = components["schemas"]["WalletResponse"];
+export type WalletMutationRequest = components["schemas"]["WalletMutationRequest"];
+export type WalletTransactionResponse = components["schemas"]["WalletTransactionResponse"];
 export type SelfExclusionDuration = components["schemas"]["SelfExclusionDuration"];
 export type SelfExclusionRequest = components["schemas"]["SelfExclusionRequest"];
 export type SelfExclusionResponse = components["schemas"]["SelfExclusionResponse"];
@@ -285,4 +287,14 @@ export async function selfExcludePlayer(req: SelfExclusionRequest): Promise<Self
 
 export function getMyWallet(): Promise<WalletResponse> {
   return apiRequest<WalletResponse>("GET", "/v1/wallets/me");
+}
+
+export function depositFunds(
+  amount: number,
+  idempotencyKey: string,
+): Promise<WalletTransactionResponse> {
+  return apiRequest<WalletTransactionResponse>("POST", "/v1/wallets/me/deposits", {
+    body: { amount } satisfies WalletMutationRequest,
+    idempotencyKey,
+  });
 }
