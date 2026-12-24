@@ -85,7 +85,8 @@ export interface paths {
          *     `totalWin`, `balanceAfterWager`, and `balanceAfterPayout = null`; a
          *     non-retryable `PAYOUT` rejection (`422 PAYOUT_WINDOW_EXPIRED`,
          *     `422 WAGER_NOT_FOUND`, `409 GAME_MISMATCH`,
-         *     `409 EXTERNAL_REFERENCE_CONFLICT`, and any other verified
+         *     `409 EXTERNAL_REFERENCE_CONFLICT`, `409 IDEMPOTENCY_KEY_CONFLICT`,
+         *     `409 SETTLEMENT_CONFLICT`, and any other verified
          *     non-retryable `400`/`401`/`403`/`404`/`413` contract/config fault)
          *     commits `RECONCILIATION_REQUIRED` and returns `200 OK` with the
          *     committed outcome (`steps[]`, `totalWin`, `balanceAfterWager`,
