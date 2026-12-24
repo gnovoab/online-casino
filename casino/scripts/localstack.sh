@@ -3,7 +3,7 @@
 # Idempotent. No command here deletes a volume: the database and secrets survive everything below.
 set -euo pipefail
 CASINO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-URL="http://127.0.0.1:14280"
+URL="https://127.0.0.1:14280"
 compose() { docker compose -p casino-local -f "$CASINO_DIR/localstack/compose.yml" "$@"; }
 info() { printf '[localstack] %s\n' "$*"; }
 die() { printf '[localstack] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -42,7 +42,7 @@ stranded() {
 start() {
   compose up -d --wait --wait-timeout 300 "$@" || die "stack did not become healthy; see '$0 logs'"
   # Probed from `net`, the namespace that holds the published port.
-  compose exec -T net wget -q -O /dev/null http://127.0.0.1:8080/v1/lobby/games ||
+  compose exec -T net wget --no-check-certificate -q -O /dev/null https://127.0.0.1:8080/v1/lobby/games ||
     die "the published port does not reach the backend; run '$0 recover'"
   info "healthy: $URL"
 }
