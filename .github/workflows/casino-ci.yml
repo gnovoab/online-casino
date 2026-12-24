@@ -424,7 +424,7 @@ jobs:
           exit-code: "1"
 
   # Aggregate gate (ai-task-board#458 trial). Always runs, so a failed, cancelled or skipped job cannot
-  # pass by omission. A new test job must be added to `needs` and to REQUIRED_JOBS in quality_gate.py.
+  # pass by omission. A new job must be added to `needs` and REQUIRED_JOBS, or to EXCLUDED_JOBS, in quality_gate.py.
   # Runs PR code: not tamper-proof until this check and its files are protected outside the PR.
   quality-gate:
     if: always()

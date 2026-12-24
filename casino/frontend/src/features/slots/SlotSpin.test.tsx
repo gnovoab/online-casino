@@ -190,10 +190,12 @@ describe("slot spin", () => {
 
   it("offers the wallet on insufficient funds and leaves the balance alone", async () => {
     await spin({ [`POST ${ROUNDS}`]: [problem(422, "INSUFFICIENT_FUNDS")] });
-    expect(await screen.findByRole("link", { name: "Go to Wallet" })).toHaveAttribute(
-      "href",
-      "/wallet",
-    );
+    const link = await screen.findByRole("link", { name: "Go to Wallet" });
+    expect(link).toHaveAttribute("href", "/wallet");
+    const refusal = /Not enough PLAY credits for this bet/;
+    expect(live("assertive")).toHaveTextContent(refusal);
+    expect(document.activeElement).toHaveTextContent(refusal);
+    expect(document.activeElement).toContainElement(link);
     expect(balance()).toHaveTextContent("100.00 PLAY");
     expect(await spinButton()).toBeEnabled();
     expect(screen.getByRole("button", { name: "Decrease bet" })).toBeEnabled();

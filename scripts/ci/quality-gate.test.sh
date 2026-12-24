@@ -43,16 +43,32 @@ mkdir -p a/src/test/java .github/workflows
 printf '@Test\nvoid a() {}\n' >a/src/test/java/GoneTest.java
 printf '@Test\nvoid b() {}\n' >a/src/test/java/KeptTest.java
 printf 'minimum = "0.85"\n' >a/build.gradle.kts
-printf 'S-1\thigh\tunit\tbackend:C#t\n' >s.tsv
+printf 'S-1\thigh\tunit\tbackend:C#t\nS-2\thigh\tunit\tbackend:C#t\n' >s.tsv
 git add .; git commit -qm base; base="$(git rev-parse HEAD)"
 rm a/src/test/java/GoneTest.java
 printf '@Disabled\nvoid b() {}\n' >a/src/test/java/KeptTest.java
 printf 'minimum = "0.10"\n' >a/build.gradle.kts
 printf 'on: push\n' >.github/workflows/x.yml
-printf 'S-1\thigh\tunit\tplanned\n' >s.tsv
+printf 'S-1\thigh\tunit\tplanned\nS-2\tlow\te2e\tbackend:C#other\n' >s.tsv
 git add .; git commit -qm weaken
-out="$(PYTHONPATH="$CI" python3 -B -c 'import sys,quality_gate as q; print("\n".join(q.weakening(sys.argv[1],"s.tsv")))' "$base")"
-for want in 'deleted test file' 'disabled or focused' 'fewer test declarations' '+ minimum = "0.10"' 'CI definition or script edited' 'scenario downgraded'; do
+weak() { PYTHONPATH="$CI" python3 -B -c 'import sys,quality_gate as q; print("\n".join(q.weakening(sys.argv[1],"s.tsv")))' "$1"; }
+out="$(weak "$base")"
+for want in 'deleted test file' 'disabled or focused' 'fewer test declarations' '+ minimum = "0.10"' 'CI definition or script edited' 'scenario remapped: S-1 `backend:C#t` -> `planned`' \
+  'scenario remapped: S-2 `backend:C#t` -> `backend:C#other`' 'scenario method changed: S-2 unit -> e2e' 'scenario risk changed: S-2 high -> low'; do
   [[ "$out" == *"$want"* ]] || fail "weakening report misses '$want': $out"
 done
 echo "PASS: weakening changes are listed"
+for bad in "" 0000000000000000000000000000000000000000; do
+  [[ "$(weak "$bad")" == "NOT CHECKED"* ]] || fail "base '$bad' must be NOT CHECKED"
+done
+echo "PASS: empty or zero base is NOT CHECKED"
+PYTHONPATH="$CI" python3 -B - "$CI/../../.github/workflows/casino-ci.yml" <<'PY' || fail "workflow jobs differ from the gate's lists"
+import re, sys, quality_gate as q
+jobs = open(sys.argv[1]).read().split("\njobs:\n", 1)[1]
+declared = set(re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", jobs, re.M))
+needs = re.search(r"^  quality-gate:\n(?:    .*\n)*?    needs: \[(.*)\]$", jobs, re.M)[1]
+assert declared == set(q.REQUIRED_JOBS) | set(q.EXCLUDED_JOBS), declared ^ (set(q.REQUIRED_JOBS) | set(q.EXCLUDED_JOBS))
+assert not set(q.REQUIRED_JOBS) & set(q.EXCLUDED_JOBS)
+assert {item.strip() for item in needs.split(",")} == set(q.REQUIRED_JOBS), needs
+PY
+echo "PASS: every workflow job is required or explicitly excluded"

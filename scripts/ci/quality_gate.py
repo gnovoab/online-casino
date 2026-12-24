@@ -15,6 +15,8 @@ from pr_size import is_test_path
 REQUIRED_JOBS = ("backend", "frontend", "preview-harness", "slot-engine", "security", "frontend-image")
 # Jobs whose executed tests are counted from JUnit XML.
 SUITES = ("backend", "frontend", "slot-engine")
+# Jobs of this workflow deliberately left out; the self-test fails on a job in neither list.
+EXCLUDED_JOBS = ("quality-gate", "pr-evidence", "pr-evidence-legacy", "pr-size-policy")
 RISKS = ("high", "medium", "low")
 METHODS = ("unit", "integration", "component", "e2e")
 DISABLED = re.compile(r"@Disabled|@Ignore\b|\b(?:it|test|describe)\.(?:skip|skipIf|runIf|todo|only|fails)\b|\bx(?:it|describe)\(")
@@ -69,7 +71,7 @@ def parse_scenarios(text):
     return rows, errors
 
 def check_scenarios(rows, results, not_run):
-    """Returns (verified ids, {reason: [(id, risk)]}, errors)."""
+    """Returns ([(id, risk, test reference)] verified, {reason: [(id, risk)]}, errors)."""
     verified, unverified, errors = [], {}, []
     for sid, risk, _, ref in rows:
         if ref is None:
@@ -81,7 +83,7 @@ def check_scenarios(rows, results, not_run):
             continue
         hits = [ok for (cls, test), ok in results.get(suite, {}).items() if cls == classname and test == name]
         if hits and all(hits):
-            verified.append(sid)
+            verified.append((sid, risk, f"{suite}:{classname}#{name}"))
         else:
             errors.append(f"scenario {sid}: {'matched test did not pass' if hits else 'no matching test result'} ({suite}: {classname}#{name})")
             unverified.setdefault("missing or not passed", []).append((sid, risk))
@@ -90,13 +92,19 @@ def check_scenarios(rows, results, not_run):
 def git(*args):
     return subprocess.check_output(["git", "-c", "core.quotePath=false", *args], text=True, errors="replace", stderr=subprocess.DEVNULL)
 
+def reference(ref):
+    return f"{ref[0]}:{ref[1]}#{ref[2]}" if ref else "planned"
+
 def weakening(base, scenarios_path):
     """Heuristic, report-only findings for the diff base...HEAD."""
+    # An empty base would make git compare HEAD with itself and report nothing.
+    if not re.fullmatch(r"(?!0{40})[0-9a-f]{40}", base):
+        return [f"NOT CHECKED: no usable base commit (`{base or 'empty'}`)"]
     try:
         status = [line.split("\t", 1) for line in git("diff", "--no-renames", "--name-status", f"{base}...HEAD").splitlines()]
         patch = git("diff", "--no-renames", "--unified=0", f"{base}...HEAD")
     except (subprocess.CalledProcessError, OSError):
-        return [f"NOT CHECKED: cannot diff against base `{base or 'unknown'}`"]
+        return [f"NOT CHECKED: cannot diff against base `{base}`"]
     found = [f"deleted test file: `{path}`" for kind, path in status if kind == "D" and is_test_path(path)]
     edits = [path for _, path in status if path.startswith((".github/", "scripts/ci/"))]
     if edits:
@@ -122,11 +130,17 @@ def weakening(base, scenarios_path):
     except subprocess.CalledProcessError:
         return found  # the list does not exist on the base
     now = {row[0]: row for row in parse_scenarios(Path(scenarios_path).read_text())[0]}
-    for sid, risk, _, ref in before:
+    for sid, risk, method, ref in before:
         if sid not in now:
             found.append(f"scenario removed: {sid}")
-        elif (ref and not now[sid][3]) or RISKS.index(now[sid][1] if now[sid][1] in RISKS else "low") > RISKS.index(risk):
-            found.append(f"scenario downgraded (mapped to planned, or lower risk): {sid}")
+            continue
+        _, new_risk, new_method, new_ref = now[sid]
+        if ref != new_ref:
+            found.append(f"scenario remapped: {sid} `{reference(ref)}` -> `{reference(new_ref)}`")
+        if method != new_method:
+            found.append(f"scenario method changed: {sid} {method} -> {new_method}")
+        if risk != new_risk:
+            found.append(f"scenario risk changed: {sid} {risk} -> {new_risk}")
     return found
 
 def gate():
@@ -157,15 +171,19 @@ def gate():
     table.append("\nGradle may restore test results from its build cache (`FROM-CACHE`): counted, but not re-run in this job.")
     out += ["", "| Suite | Tests |", "| --- | --- |", *table, "", f"### Scenarios: {len(verified)} of {len(rows)} verified"]
     out.append("Verified means a named automated test passed; it does not show the test proves the whole scenario.")
+    out += [f"- {sid} ({risk}): `{ref}`" for sid, risk, ref in verified]
     for reason, items in unverified.items():
         out.append(f"\n**Not verified ({reason}): {len(items)}**")
         out += [f"- {risk}: {', '.join(i for i, r in items if r == risk)}" for risk in RISKS if any(r == risk for _, r in items)]
     out += ["", "### Not covered by this gate",
             "- preview-harness, frontend-image, security: job result only, no test count",
+            f"- {', '.join(job for job in EXCLUDED_JOBS if job != 'quality-gate')}: not required or read by this gate",
             "- football-ci and casino-preview-lifecycle workflows: not aggregated here"]
     findings = weakening(env.get("BASE_SHA", ""), scenarios_path)
     out += ["", "### Weakening changes (heuristic, for the reviewer; does not fail the gate)"]
     out += [f"- {item}" for item in findings] or ["- none detected"]
+    out.append("\nCannot detect: weakened or removed assertions, early returns or assumptions, mocks that replace real "
+               "behaviour, test filters or setup outside the listed config files, or branch protection changes.")
     out += ["", "A PR can edit this workflow and script. Until they are protected outside the PR, review such edits by hand."]
     report = "\n".join(out) + "\n"
     print(report)
