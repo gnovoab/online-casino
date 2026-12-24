@@ -39,6 +39,7 @@ import com.gnovoab.casino.slot.walletclient.WagerCommand;
 import com.gnovoab.casino.slot.walletclient.WagerOutcome;
 import com.gnovoab.casino.slot.walletclient.WalletPort;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -235,6 +236,23 @@ class RoundServiceTest {
     assertThat(config.maxWinMultiplier()).isEqualTo(100L);
     assertThat(config.presentation().theme()).isEqualTo("classic-3reel-fruit");
     assertThat(config.presentation().stripPreviewPadding()).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("AC-STK-1: exactly eight total stakes, 0.05 to 25.00 PLAY, default 1.00")
+  void getConfigStakeTiers() {
+    GameConfigResponse config = service().getConfig(GAME_ID);
+    long cost = config.costInCredits();
+
+    List<String> stakes =
+        config.coinValuesMinorUnits().stream()
+            .map(coin -> BigDecimal.valueOf(coin * cost, 2).toPlainString())
+            .toList();
+
+    assertThat(stakes)
+        .containsExactly("0.05", "0.25", "0.50", "1.00", "2.50", "5.00", "10.00", "25.00");
+    assertThat(BigDecimal.valueOf(config.defaultCoinValueMinorUnits() * cost, 2).toPlainString())
+        .isEqualTo("1.00");
   }
 
   @Test
