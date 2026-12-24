@@ -45,6 +45,7 @@ export function ReelResult({
                 const wins = winsAt(reel, row);
                 return (
                   <td key={reel} className={wins.length ? "slot-cell-win" : undefined}>
+                    <span className="sr-only">Row {row + 1}: </span>
                     {symbols[row] && symbolLabel(config, symbols[row])}
                     {wins.length > 0 && <small> WIN {wins.join("·")}</small>}
                   </td>

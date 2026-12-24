@@ -14,6 +14,8 @@ type Props = {
   walletBalance: string | null;
   /** A wallet read is in flight, so `walletBalance` may be out of date. */
   walletLoading: boolean;
+  /** Non-zero and new for each player retry of a failed wallet read, to announce its answer. */
+  walletRetry: number;
   refetchBalance: () => void;
   refetchConfig: () => void;
   onNotFound: () => void;
@@ -23,6 +25,7 @@ export function SlotCabinet({
   config,
   walletBalance,
   walletLoading,
+  walletRetry,
   refetchBalance,
   refetchConfig,
   onNotFound,
@@ -66,8 +69,26 @@ export function SlotCabinet({
     setSpoken({ round, text: balance === null ? text : `${text} Balance ${balance}.` });
   }
   const [betChanged, setBetChanged] = useState(false);
+  // A retried balance is announced from its arrival until anything else happens.
+  const now = [phase, round, notice, exhausted, game.refreshing];
+  const [retry, setRetry] = useState({
+    id: 0,
+    waiting: false,
+    heard: null as typeof now | null,
+  });
+  const updated = retry.heard?.every((value, i) => value === now[i]) ?? false;
+  if (retry.id !== walletRetry) {
+    setRetry({ id: walletRetry, waiting: walletRetry > 0, heard: null });
+    if (walletRetry) setBetChanged(false);
+  } else if (retry.waiting && game.balance === null && balance !== null) {
+    setRetry({ ...retry, waiting: false, heard: now });
+    setBetChanged(false);
+  } else if (retry.heard && !updated) setRetry({ ...retry, heard: null });
+  /** A later player action takes over from an announced retry. */
+  const supersedeRetry = () => setRetry((current) => ({ ...current, heard: null }));
   let announcement = "";
-  if (betChanged) announcement = `Total bet ${totalBet}.`;
+  if (updated) announcement = `Balance updated. ${balance}.`;
+  else if (betChanged) announcement = `Total bet ${totalBet}.`;
   else if (phase === "spinning") announcement = `Spin started. Total bet ${totalBet}.`;
   // Emptied while an unresolved round is re-read, so the same answer is announced again.
   else if (pending && game.refreshing) announcement = "";
@@ -80,6 +101,7 @@ export function SlotCabinet({
   const step = (delta: number) => {
     setChosen(tiers[tiers.indexOf(coin) + delta]!);
     setBetChanged(true);
+    supersedeRetry();
     game.changeBet();
   };
   const betLocked = phase !== "ready";
@@ -90,7 +112,7 @@ export function SlotCabinet({
         {announcement}
       </p>
       <p className="sr-only" aria-live="assertive">
-        {notice && notice.tone !== "info" ? notice.text : ""}
+        {notice && notice.tone !== "info" ? (notice.spoken ?? notice.text) : ""}
       </p>
       <dl className="profile-details">
         <dt>Balance</dt>
@@ -126,6 +148,7 @@ export function SlotCabinet({
           aria-label={phase === "spinning" ? undefined : `Spin, total bet ${totalBet}`}
           onClick={() => {
             setBetChanged(false);
+            supersedeRetry();
             game.spin(coin);
           }}
         >
@@ -147,7 +170,11 @@ export function SlotCabinet({
               ? rateLimitText(phase === "unknown" ? "spins" : "requests", cooldown)
               : notice.text}
           </p>
-          {notice.walletLink && <Link to="/wallet">Go to Wallet</Link>}
+          {notice.walletLink && (
+            <Link className="slot-link" to="/wallet">
+              Go to Wallet
+            </Link>
+          )}
         </div>
       )}
       {phase === "unknown" && (

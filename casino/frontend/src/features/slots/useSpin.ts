@@ -23,6 +23,8 @@ export type Phase =
 export type Notice = {
   tone: "info" | "warning" | "danger";
   text: string;
+  /** Announced instead of `text` when the two differ. */
+  spoken?: string;
   walletLink?: boolean;
   /** A `429` notice, shown only while the countdown runs. */
   wait?: boolean;
@@ -279,6 +281,8 @@ export function useSpin(
           ...danger(
             "Not enough PLAY credits for this bet. Choose a lower bet or add play-money credits in your Wallet.",
           ),
+          spoken:
+            "Insufficient play-money credits. Choose a lower bet or visit your Wallet to add play-money credits.",
           walletLink: true,
         });
       case "VALIDATION_ERROR":
