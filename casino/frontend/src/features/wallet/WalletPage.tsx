@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, getMyWallet, type WalletResponse } from "../../api/client";
+import { ApiError, EXCLUDED_CODES, getMyWallet, type WalletResponse } from "../../api/client";
 import { useAuth } from "../../auth/authContext";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
@@ -27,7 +27,8 @@ export function WalletPage() {
       .catch((error) => {
         if (cancelled) return;
         const apiError = error instanceof ApiError ? error : new ApiError(0, "NETWORK_ERROR");
-        if (apiError.status === 403) return;
+        // Exclusion ends the session in the api client; any other 403 is a load error.
+        if (apiError.status === 403 && EXCLUDED_CODES.has(apiError.errorCode)) return;
         setBalanceError(true);
         setBalanceLoading(false);
       });
@@ -35,6 +36,15 @@ export function WalletPage() {
       cancelled = true;
     };
   }, [balanceAttempt]);
+
+  useEffect(() => {
+    const refetch = () => {
+      setBalanceLoading(true);
+      setBalanceAttempt((n) => n + 1);
+    };
+    window.addEventListener("casino:balance-changed", refetch);
+    return () => window.removeEventListener("casino:balance-changed", refetch);
+  }, []);
 
   // Session cleared by the api client (403 exclusion / terminal 401): the guard
   // redirects immediately; render nothing rather than flashing stale wallet data.

@@ -33,7 +33,7 @@ export class ApiError extends Error {
 }
 
 const CLIENT_HEADERS = { "X-Casino-Client": "web" } as const;
-const EXCLUDED_CODES = new Set(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"]);
+export const EXCLUDED_CODES = new Set(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"]);
 
 export interface RequestOptions {
   body?: unknown;
