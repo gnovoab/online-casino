@@ -158,8 +158,9 @@ public class WalletController {
       summary = "List paginated wallet transaction history",
       description =
           "Returns the authenticated ACTIVE player's immutable ledger entries ordered newest-first"
-              + " (createdAt DESC), optionally filtered by type, inclusive UTC from/to range, and"
-              + " paginated by page/pageSize (max 100). from > to returns 400 INVALID_DATE_RANGE.")
+              + " (createdAt DESC, then id DESC), optionally filtered by type, inclusive UTC"
+              + " from/to range, and paginated by page/pageSize (max 100). from > to returns 400"
+              + " INVALID_DATE_RANGE.")
   @ApiResponses({
     @ApiResponse(responseCode = "200", description = "Paginated transaction history"),
     @ApiResponse(responseCode = "400", description = "Validation or invalid date range error"),
