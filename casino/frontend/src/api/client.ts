@@ -33,7 +33,7 @@ export class ApiError extends Error {
 }
 
 const CLIENT_HEADERS = { "X-Casino-Client": "web" } as const;
-const EXCLUDED_CODES = new Set(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"]);
+export const EXCLUDED_CODES = new Set(["SELF_EXCLUDED", "GAMSTOP_EXCLUDED"]);
 
 export interface RequestOptions {
   body?: unknown;
@@ -281,4 +281,8 @@ export async function selfExcludePlayer(req: SelfExclusionRequest): Promise<Self
   wipeSession(true);
   broadcastAuthEvent("self-excluded");
   return res;
+}
+
+export function getMyWallet(): Promise<WalletResponse> {
+  return apiRequest<WalletResponse>("GET", "/v1/wallets/me");
 }
