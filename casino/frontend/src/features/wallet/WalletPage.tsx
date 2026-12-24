@@ -57,8 +57,7 @@ export function WalletPage() {
   }
 
   function handleDeposited() {
-    refreshBalance();
-    // The header balance badge refetches on this event.
+    // The page balance and the header badge both refetch on this event.
     window.dispatchEvent(new Event("casino:balance-changed"));
   }
 
