@@ -18,7 +18,8 @@ export interface paths {
          *     then `seriesId` (deterministic stable pagination). Reads the local read
          *     model only; it never calls `casino` or the Engine per request. Odds
          *     freshness is computed from event-time `validUntil` via the injected
-         *     `Clock` (`clock.instant() <= validUntil` fresh), never receive-time;
+         *     `Clock` (`clock.instant() <= validUntil` fresh), never receive-time; after
+         *     `kickoffAt` odds are expired even if `validUntil` is later;
          *     missing market/selection state is never treated as open by default.
          *     Each market/selection exposes an effective player-facing availability
          *     status (`OPEN`, `SUSPENDED`, `EXPIRED`, `CLOSED`) derived from the
@@ -67,14 +68,16 @@ export interface paths {
          *
          *     **Placement flow (architecture §6.4):**
          *     1. Pre-check fail-closed lattice (`OPEN`, no result, not quarantined,
-         *        fresh `validUntil`, matching `expectedOdds`/`oddsVersion`, stake
+         *        fresh `validUntil`, kickoff not passed, matching
+         *        `expectedOdds`/`oddsVersion`, stake
          *        bounds) in a short local TX; any failure returns `4xx` with no bet
          *        row and no wallet call.
          *     2. Insert `PENDING_WAGER` + placement lease; call `casino` `/wagers`
          *        outside any DB transaction with `wager:{betId}` idempotency key,
          *        per-service Service JWT, `gameId="virtual-football"`.
          *     3. Finalize barrier (`matches`/`market_selections FOR SHARE`,
-         *        `bets FOR UPDATE`) re-verifies fresh `OPEN`/no result. Valid →
+         *        `bets FOR UPDATE`) re-verifies fresh `OPEN`/no result/kickoff not
+         *        passed. Valid →
          *        `OPEN` and this endpoint returns `201 Created` (the **only**
          *        accepted confirmation). Suspended/closed/expired/quarantined
          *        mid-flight → `REJECTED_REFUND_PENDING` + durable ADR-007
@@ -156,11 +159,13 @@ export interface components {
          *     market-state precedence lattice (quarantined > RESULT closed > odds
          *     suspended > TTL expired > active OPEN fresh odds):
          *     - `OPEN`: selection/market is bettable now (not quarantined, no result,
-         *       feed status `OPEN`, fresh `validUntil` including inclusive boundary).
+         *       feed status `OPEN`, fresh `validUntil` and `kickoffAt` not passed,
+         *       both boundaries inclusive).
          *     - `SUSPENDED`: feed status suspended/closed or match quarantined; not
          *       bettable.
          *     - `EXPIRED`: event-time `validUntil` has passed (`clock.instant() >
-         *       validUntil`) or no fresh snapshot is present; shown suspended/
+         *       validUntil`), `kickoffAt` has passed (`clock.instant() > kickoffAt`),
+         *       or no fresh snapshot is present; shown suspended/
          *       unavailable, never bettable.
          *     - `CLOSED`: a selection result is recorded (`RESULT` closed,
          *       irreversible).
@@ -184,7 +189,7 @@ export interface components {
             oddsVersion: number;
             /**
              * Format: date-time
-             * @description Event-time odds freshness boundary (ISO-8601 UTC); bettable only while `clock.instant() <= validUntil` inclusive.
+             * @description Event-time odds freshness boundary (ISO-8601 UTC); bettable only while `clock.instant() <= validUntil` and `<= kickoffAt`, inclusive.
              * @example 2026-12-17T12:06:00Z
              */
             validUntil: string;
@@ -560,7 +565,8 @@ export interface components {
          *     - `RESULT_CLOSED`: selection has a recorded irreversible result / is closed.
          *     - `ODDS_SUSPENDED`: market/selection status is suspended or closed.
          *     - `ODDS_EXPIRED`: event-time `validUntil` has passed
-         *       (`clock.instant() > validUntil`; `REQ-FB-013`/`REQ-FB-029`).
+         *       (`clock.instant() > validUntil`), or `kickoffAt` has passed
+         *       (`clock.instant() > kickoffAt`; `REQ-FB-013`/`REQ-FB-029`).
          *     - `ODDS_MISMATCH`: `expectedOdds` or `oddsVersion` no longer matches the
          *       current offered odds snapshot (`REQ-FB-017`).
          *     - `IDEMPOTENCY_KEY_CONFLICT`: same client `Idempotency-Key` reused with a
