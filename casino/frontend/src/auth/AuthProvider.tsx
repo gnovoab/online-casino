@@ -7,7 +7,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { isLoginQueuedBehindLogout, logoutPlayer, refreshSession } from "../api/client";
+import { ApiError, isLoginQueuedBehindLogout, logoutPlayer, refreshSession } from "../api/client";
+import { clearAllUnresolved } from "../features/wallet/unresolved";
 import { broadcastAuthEvent, subscribeAuthEvents } from "./authSessionChannel";
 import { AuthContext, type Session } from "./authContext";
 import {
@@ -98,8 +99,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           lastLoginAt: res.lastLoginAt ?? null,
         });
       })
-      .catch(() => {
-        /* 401/network on boot simply means no active refresh cookie */
+      .catch((error: unknown) => {
+        // A 401 with no session means it ended: discard its unresolved wallet requests.
+        // A network failure proves nothing, and a login meanwhile bumps the generation.
+        if (
+          error instanceof ApiError &&
+          error.status === 401 &&
+          getAuthGeneration() === bootGeneration &&
+          getStoredSession() === null
+        )
+          clearAllUnresolved();
       })
       .finally(() => {
         if (active) setLoading(false);
