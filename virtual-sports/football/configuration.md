@@ -99,6 +99,53 @@ not create fixtures or publish events; enable both in a running feed deployment
 | `football.feed.{snapshot-base-url,snapshot-enabled,snapshot-bearer-token}` | `http://localhost:8081` / `false` / empty | Optional Engine Snapshot bootstrap/gap-recovery client |
 | `football.rate-limits.{placement,reads}-per-minute` | `30` / `120` | Per-player placement/read rate limits with `RateLimit-*`/`Retry-After` |
 
+## Hosted UAT profile (`uat`, board #441 / #435 item 8)
+
+Both services ship a thin `application-uat.yml` overlay on the hardened base config, plus a
+fail-closed `FootballUatStartupValidator` (one per service, registered via
+`META-INF/spring.factories` as an `ApplicationEnvironmentPreparedEvent` listener) that runs before
+any bean exists. Violation messages name properties only, never values. `uat` cannot combine with
+`dev` or `preview`; `football.security.allow-insecure-http=true`, `springdoc.*` enabled, Prometheus
+exposure, non-`health`-only management, non-direct/non-`verify-full` DB URLs, non-TLS/PLAINTEXT
+Kafka, local brokers, auto-create, missing/invalid Service JWT key, non-https outbound URLs and
+persisted snapshot enablement are all rejected. No secrets or hostnames live in
+`application-uat.yml`; every environment-specific value comes from environment variables
+(secrets are owner/Render env only).
+
+| Service | Env var | UAT value / requirement |
+| --- | --- | --- |
+| Both | `SPRING_PROFILES_ACTIVE` | `uat` only |
+| Both | `PORT` | Render port binding (`server.port`: `${PORT:8081}` Engine / `${PORT:8082}` Sportsbook; takes precedence over base `SERVER_PORT`) |
+| Both | `DB_URL` | `jdbc:postgresql://ep-*.aws.neon.tech/<db>?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory` (direct non-pooler Neon, no userinfo, allowlisted unique params) |
+| Both | `DB_USER` / `DB_PASSWORD` | `football_engine_app`/`football_engine_flyway` or `football_sportsbook_app`/`football_sportsbook_flyway` roles; password secret |
+| Both | `FLYWAY_USER` / `FLYWAY_PASSWORD` | matching service Flyway role; password secret; no `spring.flyway.url` or alternate datasource URL |
+| Both | `FOOTBALL_LOCK_TIMEOUT_MS` | positive ms kept in `connection-init-sql` (default `5000`) |
+| Both | `KAFKA_BOOTSTRAP_SERVERS` | non-local external `host:port[,host:port]` brokers |
+| Both | `KAFKA_SECURITY_PROTOCOL` | `SASL_SSL` (UAT default) or `SSL`; `PLAINTEXT` rejected |
+| Both | `KAFKA_SASL_MECHANISM` | `SCRAM-SHA-256` or `SCRAM-SHA-512` (SASL protocols only) |
+| Both | `KAFKA_SASL_JAAS_CONFIG` | secret JAAS config; required for SASL; never logged |
+| Both | `KAFKA_ADMIN_AUTO_CREATE` / `KAFKA_TOPICS_AUTO_CREATE` | both `false`; topics pre-created |
+| Both | `FOOTBALL_ERROR_TYPE_BASE_URI` | https problem-type base URI (required in `uat`; no hostname default in overlay) |
+| Both | Hikari cold-start | `initialization-fail-timeout=90000`, `connection-timeout=30000`, `maximum-pool-size=5`, `minimum-idle=0` |
+| Both | Management | exposure `health` only, health `show-details=never`, probes enabled, Springdoc API docs/Swagger disabled |
+| Engine | `ENGINE_SCHEDULER_ENABLED` / `ENGINE_RELAY_ENABLED` | both `true` |
+| Engine | `ENGINE_REPLICA_ID` | non-blank, not `engine-local` (UAT default `engine-uat-1`) |
+| Engine | `ENGINE_MATCH_DURATION_MINUTES` / `ENGINE_FIXTURE_LEAD_MINUTES` | `1..15` each, lead `<=` duration (UAT defaults `5`/`5`) |
+| Engine | `ENGINE_ODDS_REFRESH_SECONDS` / `ENGINE_ODDS_VALIDITY_SECONDS` | positive (UAT defaults `10`/`30`) |
+| Engine | `ENGINE_SCHEDULER_CLAIM_BATCH_SIZE` | positive (UAT default `5`) |
+| Engine | `ENGINE_SNAPSHOT_ENABLED` | `false` (Snapshot API fail-closed off) |
+| Sportsbook | `ENGINE_SNAPSHOT_CLIENT_ENABLED` | `false` (client disabled) |
+| Sportsbook | `ENGINE_SNAPSHOT_BASE_URL` | **required https URL even while snapshot is off** (no hostname default in overlay) |
+| Sportsbook | `ENGINE_SNAPSHOT_READER_TOKEN` | must be empty in UAT (static reader token rejected) |
+| Sportsbook | `CASINO_JWT_ISSUER` / `CASINO_JWT_AUDIENCE` | `casino-uat` / `casino-uat-api` (audience env-configurable via `${CASINO_JWT_AUDIENCE:casino-api}`; non-UAT default stays `casino-api`) |
+| Sportsbook | `CASINO_JWKS_URI` | https JWKS URL (required; no loopback default) |
+| Sportsbook | `CASINO_INTERNAL_BASE_URL` | https casino internal wallet base URL (required) |
+| Sportsbook | `FOOTBALL_SERVICE_JWT_KID` | non-blank kid (e.g. `virtual-football-2026-01`) |
+| Sportsbook | `FOOTBALL_SERVICE_JWT_PRIVATE_KEY` | secret base64/PEM PKCS#8 RSA private key, >=2048-bit; blank/invalid rejected |
+| Sportsbook | `FOOTBALL_WALLET_{WAGER,PAYOUT,REFUND,LOOKUP}_RATE_PER_MINUTE` | `1..480` each (direct budget `480`; UAT guard rejects >480) |
+| Sportsbook | `FOOTBALL_WALLET_*` / `football.wallet.game-id` | game id and allowed game ids are `virtual-football` only |
+| Sportsbook | `FOOTBALL_FEED_TOPIC` / `FOOTBALL_FEED_DLQ_TOPIC` | `vs.soccer.match-events.v1` / `vs.soccer.sportsbook.dlq.v1` |
+
 ## Ops and OQ-FB-01 Numeric Defaults
 
 Slice 1 uses retained history (no automatic purge job); concrete live cadence/grace numbers for

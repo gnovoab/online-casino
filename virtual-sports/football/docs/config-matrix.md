@@ -246,3 +246,42 @@ tests.
     active `dev` profile) and the `football.security.allow-insecure-http=true` opt-in branch →
     `OutboundHttpSecurityTest > requiresHttpsOutsideDevUnlessExplicitlyAllowed` (also referenced in
     `ConfigBeansTest`); redirect-free request factory → `requestFactoryNeverFollowsRedirects`.
+
+## UAT profile runtime guard and binding (board #441 / #435 item 8)
+
+`application-uat.yml` overlays both services; `FootballUatStartupValidator` (per service, registered
+in `src/main/resources/META-INF/spring.factories`) rejects unsafe `uat` environments on
+`ApplicationEnvironmentPreparedEvent`, before any bean exists. Failure messages name properties
+only, never values. Tests:
+
+- Engine: `engine/.../config/FootballUatStartupValidatorTest`,
+  `engine/.../config/UatConfigurationBindingTest`, `engine/.../UatStartupWiringTest`
+- Sportsbook: `sportsbook/.../config/FootballUatStartupValidatorTest`,
+  `sportsbook/.../config/UatConfigurationBindingTest`, `sportsbook/.../UatStartupWiringTest`
+
+| Property / env | Default (UAT) | Invariant / bounds | Test |
+| --- | --- | --- | --- |
+| `server.port` (`PORT`) | `${PORT:8081}` Engine / `${PORT:8082}` Sportsbook | Precedence over base `SERVER_PORT`; 1..65535 | `UatConfigurationBindingTest > uatProfileBindsDocumentedValues`, `uatEnvOverridesBind`; `FootballUatStartupValidatorTest > serverPortValidated` |
+| `spring.datasource.url` (`DB_URL`) | required | `jdbc:postgresql://` direct non-pooler `ep-*.aws.neon.tech`, no userinfo/spaces, unique allowlisted params incl. `sslmode=verify-full`, `sslfactory` allowlist | `FootballUatStartupValidatorTest > datasourceUrlRejected/datasourceParamsRejected/datasourceUrlAcceptedVariants` |
+| `spring.datasource.username` / `spring.flyway.user` | service roles | `football_engine_app`/`football_engine_flyway` or `football_sportsbook_app`/`football_sportsbook_flyway`; passwords non-blank | `databaseRolesAndPasswordsValidated` |
+| `spring.datasource.hikari.*` | cold-start `90000`/`30000`/`5`/`0` | positive `connection-init-sql` `lock_timeout`; no `jdbc-url`/`placeholder` overrides or `data-source-properties` | `UatConfigurationBindingTest > uatProfileBindsDocumentedValues`; `connectionInitSqlValidated`, `datasourceOverridesRejected`, `dataSourcePropertiesRejected` |
+| `spring.kafka.bootstrap-servers` | required (`localhost` rejected) | external `host:port[,host:port]` | `kafkaBootstrapRejected/kafkaBootstrapAccepted` (both modules) |
+| `spring.kafka.properties.security.protocol` (`KAFKA_SECURITY_PROTOCOL`) | `SASL_SSL` in uat; base default `PLAINTEXT` | `SASL_SSL` or `SSL`; per-client overrides rejected | `kafkaSecurityValidated`, `kafkaPerClientOverridesRejected`; binding tests assert admin/producer/consumer maps |
+| `spring.kafka.properties.sasl.mechanism` / `sasl.jaas.config` | required for SASL | mechanism `SCRAM-SHA-256`/`SCRAM-SHA-512`; JAAS non-blank (secret never echoed) | `kafkaSecurityValidated`; `UatConfigurationBindingTest` |
+| `spring.kafka.admin.auto-create`, `football.kafka.topics.auto-create` | `false` | must stay false | `unsafeSwitchesRejected` |
+| `management.endpoints.web.exposure.include`, `...health.show-details`, `...health.probes.enabled` | `health`, `never`, `true` | health-only, no Prometheus/exposure, probes enabled | `managementPostureEnforced` (both modules) |
+| `springdoc.api-docs.enabled`, `springdoc.swagger-ui.enabled` | `false` | must stay false | `unsafeSwitchesRejected` (both modules) |
+| `football.security.allow-insecure-http` | `false` | must stay false; `http` outbound rejected | `unsafeSwitchesRejected`; existing `OutboundHttpSecurityTest` |
+| `football.errors.problem-type-base-uri` | required in uat | non-loopback `https` URI | `errorBaseUriValidated` / `authAndUrlsValidated` |
+| `engine.scheduler.enabled` / `engine.relay.enabled` / `engine.snapshot.enabled` | `true`/`true`/`false` | switches enforced | `engineRunSwitchesRequired`, `unsafeSwitchesRejected`; `UatConfigurationBindingTest` |
+| `engine.scheduler.replica-id` / durations / `claim-batch-size` | `engine-uat-1` / `5`,`5`,`10`,`30`,`5` | replica non-`engine-local`; duration/lead `1..15` and lead `<=` duration; positive odds/lease/batch | `replicaIdValidated`, `schedulerDurationsValidated`, `schedulerPositiveIntegersEnforced`; `UatConfigurationBindingTest` |
+| `football.auth.jwks-uri` / `football.wallet.base-url` / `football.feed.snapshot-base-url` | required in uat | non-loopback `https` URIs (snapshot base URL required even while disabled) | `authAndUrlsValidated`, `snapshotPostureValidated`; existing `FailFastStartup` |
+| `football.auth.issuer` / `football.auth.audience` | `casino-uat` / `casino-uat-api` in uat; non-UAT audience default `casino-api` (`CASINO_JWT_AUDIENCE`) | exact UAT claims; env placeholder plumbing | `authAndUrlsValidated`; `UatConfigurationBindingTest > audienceEnvPlumbingOutsideUat` |
+| `football.wallet.service-jwt.kid` / `private-key` | required | non-blank kid; valid PKCS#8 RSA >=2048-bit key | `serviceJwtValidated`; `UatConfigurationBindingTest` |
+| `football.wallet.{game-id,allowed-game-ids}` / rate limits | `virtual-football` / `480` | both game ids `virtual-football` only; each rate `1..480` | `walletGameIdsValidated`, `walletRateLimitsValidated`; `UatConfigurationBindingTest` |
+| `football.feed.{topic,dlq-topic}` | `vs.soccer.match-events.v1` / `vs.soccer.sportsbook.dlq.v1` | exact ADR-FB-04 names; snapshot client off and static reader token empty | `topicNamesValidated`, `snapshotPostureValidated`; `UatConfigurationBindingTest` |
+
+Mutation evidence for the new guard is the module Pitest gate (`./gradlew :engine:pitest
+:sportsbook:pitest`, threshold 80%, scope derived from the production packages); each invariant is
+asserted by a dedicated rejection case above, and binding tests bind real Spring properties from
+`application(-uat).yml` placeholders (no hand-built property records).
