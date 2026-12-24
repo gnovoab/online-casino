@@ -321,6 +321,8 @@ class FlywayV1ToV2MigrationIntegrationTest {
         .isEqualTo(2);
     assertSqlFails(
         connection,
+        "23505",
+        "selection_results_pkey",
         "INSERT INTO selection_results (selection_id, result, partial, recorded_at,"
             + " sequence_number, message_id) VALUES ('"
             + SELECTION_AWAY
@@ -354,11 +356,15 @@ class FlywayV1ToV2MigrationIntegrationTest {
 
     assertSqlFails(
         connection,
+        "23514",
+        "matches_replay_lease_all_or_none",
         "UPDATE matches SET replay_lease_owner = 'worker' WHERE series_id = '"
             + MATCH_ACTIVE
             + "'");
     assertSqlFails(
         connection,
+        "23514",
+        "matches_replay_lease_all_or_none",
         "UPDATE matches SET replay_lease_owner = 'worker',"
             + " replay_lease_token = '12121212-1212-1212-1212-121212121212'"
             + " WHERE series_id = '"
@@ -366,17 +372,32 @@ class FlywayV1ToV2MigrationIntegrationTest {
             + "'");
     assertSqlFails(
         connection,
+        "23514",
+        "matches_replay_lease_all_or_none",
         "UPDATE matches SET replay_lease_token = '12121212-1212-1212-1212-121212121212',"
             + " replay_lease_expires_at = now() WHERE series_id = '"
             + MATCH_ACTIVE
             + "'");
+    // Owner and expiry stay NULL together, so only the expiry/token half is violated.
     assertSqlFails(
         connection,
+        "23514",
+        "matches_replay_lease_all_or_none",
+        "UPDATE matches SET replay_lease_token = '12121212-1212-1212-1212-121212121212'"
+            + " WHERE series_id = '"
+            + MATCH_ACTIVE
+            + "'");
+    assertSqlFails(
+        connection,
+        "23514",
+        "matches_replay_lease_all_or_none",
         "UPDATE matches SET replay_lease_expires_at = now() WHERE series_id = '"
             + MATCH_ACTIVE
             + "'");
     assertSqlFails(
         connection,
+        "23514",
+        "matches_replay_lease_all_or_none",
         "INSERT INTO matches (series_id, competition_id, home_team, away_team, kickoff_at,"
             + " quarantined, quarantine_reason, quarantined_at, replay_state, replay_lease_owner,"
             + " created_at, updated_at) VALUES ('vf-bad-lease', 'virtual-league-s1', 'H', 'A',"
@@ -409,13 +430,16 @@ class FlywayV1ToV2MigrationIntegrationTest {
         .isEqualTo(1);
   }
 
-  private static void assertSqlFails(Connection connection, String sql) {
+  private static void assertSqlFails(
+      Connection connection, String sqlState, String constraint, String sql) {
     assertThatThrownBy(
             () -> {
               try (Statement statement = connection.createStatement()) {
                 statement.executeUpdate(sql);
               }
             })
-        .isInstanceOf(SQLException.class);
+        .isInstanceOfSatisfying(
+            SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo(sqlState))
+        .hasMessageContaining("\"" + constraint + "\"");
   }
 }
