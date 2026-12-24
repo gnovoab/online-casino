@@ -252,6 +252,31 @@ class PlacementTransactionServiceTest {
   }
 
   @Test
+  void preCheckAndFinalizeRejectAfterKickoffEvenWithUnexpiredOpenOdds() {
+    clock.set(Instant.parse("2026-12-17T13:30:01Z"));
+    when(betStateMachine.findByPlayerAndKey(playerId, "key")).thenReturn(Optional.empty());
+    stubValidSelection();
+    MarketSelectionRow unexpired =
+        selection(SelectionStatus.OPEN, "2026-12-17T13:31:00Z", "2.1000", 1);
+    when(readModel.findSelection("vf-1", "1X2", "HOME")).thenReturn(Optional.of(unexpired));
+    assertError(SportsbookErrorCode.ODDS_EXPIRED);
+
+    BetRow pending = bet(BetStatus.PENDING_WAGER, token, null);
+    when(betStateMachine.findById(betId)).thenReturn(Optional.of(pending));
+    when(readModel.lockMatchForShare("vf-1")).thenReturn(Optional.of(match(false)));
+    when(readModel.lockSelectionForShare(selectionId)).thenReturn(Optional.of(unexpired));
+    when(betStateMachine.lockForUpdate(betId)).thenReturn(Optional.of(pending));
+    when(betStateMachine.markRejectedRefundPendingFromPending(betId, token, clock.instant()))
+        .thenReturn(true);
+    assertThat(
+            service
+                .finalizeConfirmedWager(
+                    betId, token, UUID.randomUUID(), null, WalletCallContext.empty())
+                .status())
+        .isEqualTo(BetStatus.REJECTED_REFUND_PENDING);
+  }
+
+  @Test
   void preCheckInsertsPendingWagerWithLeasesAndAcceptance() {
     when(betStateMachine.findByPlayerAndKey(playerId, "key")).thenReturn(Optional.empty());
     stubValidSelection();

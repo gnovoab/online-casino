@@ -97,7 +97,12 @@ public class PlacementTransactionService {
     boolean resultExists = readModel.resultExists(selection.id());
     MarketState state =
         evaluator.evaluate(
-            match.quarantined(), resultExists, selection.status(), selection.validUntil(), now);
+            match.quarantined(),
+            resultExists,
+            selection.status(),
+            selection.validUntil(),
+            match.kickoffAt(),
+            now);
     switch (state) {
       case QUARANTINED -> throw new SportsbookApiException(SportsbookErrorCode.MATCH_QUARANTINED);
       case RESULT_CLOSED -> throw new SportsbookApiException(SportsbookErrorCode.RESULT_CLOSED);
@@ -183,6 +188,7 @@ public class PlacementTransactionService {
                         readModel.resultExists(locked.selectionId()),
                         selectionOpt.get().status(),
                         selectionOpt.get().validUntil(),
+                        matchOpt.get().kickoffAt(),
                         now)
                     == MarketState.OPEN
                 && competitionControl.controlState(matchOpt.get().competitionId())

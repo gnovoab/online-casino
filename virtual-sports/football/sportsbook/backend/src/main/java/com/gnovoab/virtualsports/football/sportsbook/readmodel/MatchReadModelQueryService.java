@@ -106,7 +106,12 @@ public class MatchReadModelQueryService {
   private MarketState evaluate(
       MatchRow match, MarketSelectionRow row, boolean resultRecorded, Instant now) {
     return evaluator.evaluate(
-        match.quarantined(), resultRecorded, row.status(), row.validUntil(), now);
+        match.quarantined(),
+        resultRecorded,
+        row.status(),
+        row.validUntil(),
+        match.kickoffAt(),
+        now);
   }
 
   /** Formats exact decimal odds as a contract decimal string (scale <= 4, no exponent). */

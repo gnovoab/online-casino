@@ -366,26 +366,50 @@ class MatchServiceTest {
             eq(nearKickoff),
             anyInt(),
             eq(NOW));
+  }
 
-    Instant pastKickoff = NOW.minusSeconds(1);
-    stubFenceAndMatch(match(MatchState.SCHEDULED, pastKickoff, NOW));
-    when(matchRepository.findBySeriesId(SERIES))
-        .thenReturn(Optional.of(match(MatchState.SCHEDULED, pastKickoff, NOW)));
-    when(outboxAppender.append(
-            eq(OutboxEventType.ODDS), eq(SERIES), eq(LEASE), eq(NOW), any(), any()))
-        .thenReturn(outboxEvent(OutboxEventType.ODDS, 2));
-    assertThat(service.progress(SERIES, LEASE, NOW)).isTrue();
-    verify(selectionRepository, times(3))
-        .insert(
-            any(),
-            any(),
-            anyString(),
-            eq(MarketStatus.OPEN),
-            any(),
-            eq(1L),
-            eq(NOW.plusSeconds(60)),
-            anyInt(),
-            eq(NOW));
+  @Test
+  @DisplayName("late first progress at or after kickoff publishes CLOSED rows and a CLOSED ODDS")
+  void initializesPreMatchClosedAtOrAfterKickoff() {
+    for (Instant kickoff : List.of(NOW, NOW.minusSeconds(1), NOW.minusSeconds(3600))) {
+      org.mockito.Mockito.clearInvocations(marketRepository, selectionRepository, matchRepository);
+      when(matchRepository.findBySeriesId(SERIES))
+          .thenReturn(Optional.of(match(MatchState.SCHEDULED, kickoff, NOW)));
+      ArgumentCaptor<OutboxPayloadFactory> payloadFactory =
+          ArgumentCaptor.forClass(OutboxPayloadFactory.class);
+      when(outboxAppender.append(
+              eq(OutboxEventType.ODDS),
+              eq(SERIES),
+              eq(LEASE),
+              eq(NOW),
+              any(),
+              payloadFactory.capture()))
+          .thenAnswer(invocation -> outboxEvent(OutboxEventType.ODDS, 2));
+
+      assertThat(service.progress(SERIES, LEASE, NOW)).isTrue();
+
+      verify(marketRepository)
+          .insert(any(), eq(SERIES), any(), any(), eq(MarketStatus.CLOSED), eq(1), eq(NOW));
+      verify(selectionRepository, times(3))
+          .insert(
+              any(),
+              any(),
+              anyString(),
+              eq(MarketStatus.CLOSED),
+              any(),
+              eq(1L),
+              eq(NOW.plusSeconds(60)),
+              anyInt(),
+              eq(NOW));
+      verify(matchRepository)
+          .transitionState(SERIES, LEASE, MatchState.SCHEDULED, MatchState.PRE_MATCH, NOW);
+      OddsEventPayload odds = (OddsEventPayload) payloadFactory.getValue().build(2L, MESSAGE_ID);
+      assertThat(odds.validUntil()).isEqualTo(NOW.plusSeconds(60));
+      assertThat(odds.markets().get(0).status()).isEqualTo(MarketStatus.CLOSED);
+      assertThat(odds.markets().get(0).selections())
+          .hasSize(3)
+          .allSatisfy(selection -> assertThat(selection.status()).isEqualTo(MarketStatus.CLOSED));
+    }
   }
 
   @Test

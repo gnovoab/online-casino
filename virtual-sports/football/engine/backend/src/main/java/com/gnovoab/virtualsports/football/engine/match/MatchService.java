@@ -211,13 +211,15 @@ public class MatchService implements MatchSchedulingPort {
     }
     OddsQuote quote = oddsCalculator.quote(Long.parseLong(match.rngSeed()));
     Instant validUntil = oddsValidUntil(match, now);
+    // A late first progress (at or after kickoff) still publishes ODDS, but never as bettable.
+    MarketStatus status = now.isBefore(match.kickoffAt()) ? MarketStatus.OPEN : MarketStatus.CLOSED;
     UUID marketId = UUID.randomUUID();
     marketRepository.insert(
         marketId,
         match.seriesId(),
         MarketCatalog.MARKET_1X2_CODE,
         MarketCatalog.MARKET_1X2_NAME,
-        MarketStatus.OPEN,
+        status,
         1,
         now);
     List<StoredSelection> selections = new ArrayList<>();
@@ -229,7 +231,7 @@ public class MatchService implements MatchSchedulingPort {
           selectionId,
           marketId,
           selectionCode,
-          MarketStatus.OPEN,
+          status,
           odds,
           1L,
           validUntil,
@@ -240,7 +242,7 @@ public class MatchService implements MatchSchedulingPort {
               selectionId,
               marketId,
               selectionCode,
-              MarketStatus.OPEN,
+              status,
               odds,
               1L,
               validUntil,
@@ -252,7 +254,7 @@ public class MatchService implements MatchSchedulingPort {
         match,
         MarketCatalog.MARKET_1X2_CODE,
         MarketCatalog.MARKET_1X2_NAME,
-        MarketStatus.OPEN,
+        status,
         selections,
         1L,
         validUntil,
