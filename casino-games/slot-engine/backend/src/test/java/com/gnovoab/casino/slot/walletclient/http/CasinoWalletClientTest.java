@@ -864,8 +864,6 @@ class CasinoWalletClientTest {
         List.of(
             StubResponse.problem(403, problem("SELF_EXCLUDED")),
             StubResponse.problem(404, problem("LEDGER_ENTRY_NOT_FOUND")),
-            StubResponse.problem(409, problem("IDEMPOTENCY_KEY_CONFLICT")),
-            StubResponse.problem(409, problem("SETTLEMENT_CONFLICT")),
             StubResponse.problem(422, problem("INSUFFICIENT_FUNDS")),
             StubResponse.problem(422, problem("REFUND_WINDOW_EXPIRED")),
             StubResponse.json(422, problem("PAYOUT_WINDOW_EXPIRED")),
@@ -877,6 +875,20 @@ class CasinoWalletClientTest {
           .isEqualTo(PayoutOutcome.TransientFailure.INSTANCE);
     }
     assertThat(server.requests()).hasSize(responses.size());
+  }
+
+  @Test
+  @DisplayName("PAYOUT halts on the first 409 idempotency or settlement conflict")
+  void payoutConflictHaltsOnFirstOccurrence() {
+    CasinoWalletClient retrying = newClient(fastResilience(2, 4));
+    List<String> codes = List.of("IDEMPOTENCY_KEY_CONFLICT", "SETTLEMENT_CONFLICT");
+    for (String code : codes) {
+      server.enqueue(StubResponse.problem(409, problem(code)));
+      assertThat(retrying.payout(payoutCommand()))
+          .as(code)
+          .isEqualTo(PayoutOutcome.NonRetryable.INSTANCE);
+    }
+    assertThat(server.requests()).hasSize(codes.size());
   }
 
   @Test
