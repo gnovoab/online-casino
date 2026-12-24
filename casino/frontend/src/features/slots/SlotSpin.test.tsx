@@ -199,6 +199,25 @@ describe("slot spin", () => {
     expect(screen.getByRole("button", { name: "Decrease bet" })).toBeEnabled();
   });
 
+  it("spins at a lower bet after insufficient funds, with a new key", async () => {
+    const { fetchFn, user } = await spin({
+      [`POST ${ROUNDS}`]: [problem(422, "INSUFFICIENT_FUNDS"), ok(round("SETTLED"))],
+    });
+    await screen.findByRole("link", { name: "Go to Wallet" });
+
+    await user.click(await button("Decrease bet"));
+    await user.click(await button("Spin, total bet 0.50 PLAY"));
+
+    expect(await text("Total win: 5.00 PLAY")).toHaveLength(1);
+    expect(balance()).toHaveTextContent("104.00 PLAY");
+    expect(screen.queryByRole("link", { name: "Go to Wallet" })).not.toBeInTheDocument();
+    expect(spins(fetchFn).map(({ body }) => body)).toEqual([
+      '{"coinValueMinorUnits":20}',
+      '{"coinValueMinorUnits":10}',
+    ]);
+    expect(spins(fetchFn)[1]!.key).not.toBe(spins(fetchFn)[0]!.key);
+  });
+
   it.each([
     [problem(503, "WAGER_NOT_COMMITTED"), /No PLAY credits were charged/],
     [problem(400, "VALIDATION_ERROR"), /bet isn’t available/],

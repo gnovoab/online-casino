@@ -56,7 +56,7 @@ Casino backend paths are under `casino/backend/src/test/java/com/gnovoab/casino/
 | AC-RND-11 one active round | Covered | Api: `concurrentDistinctKeys`; RoundService: `activeRoundConflict` |
 | AC-RND-12 excluded, no funds | Covered | Api: `failedRoundReplayMatrix`; RoundService: `preCommitWagerRejections` |
 | AC-RND-13 unknown wager | Covered | Saga: `ambiguousWagerReturns202AndInFlightReplay409`; Sweeper: `staleInitiatedLookupFoundSettlesOnceWithoutWagerRepost`, `wagerUnknownLookupFoundSettlesZeroWin`, `wagerUnknownLookupNotFoundFailsWithSyntheticReplay`; RoundSaga: `settleConfirmedWagerWinningFromWagerUnknown` |
-| AC-RND-14 one RNG result | Covered | Sweeper: `payoutPendingRetrySameKeyBackoffThenSettle`; RoundService: `existingKeyReplays`. Composed from two tests; no single retry-plus-sweeper scenario. |
+| AC-RND-14 one RNG result | Covered | Api: `payoutPendingAndReconciliationReplay`; Sweeper: `payoutPendingRetrySameKeyBackoffThenSettle`; RoundService: `existingKeyReplays`. Composed from separate tests; no single retry-plus-sweeper scenario. |
 | AC-RND-15 transient payout | Covered | Saga: `winningSpinTransientPayout`; Sweeper: `payoutPendingRetrySameKeyBackoffThenSettle` |
 | AC-RND-16 exclusion, 48h window | Covered | Sweeper: `payoutPendingNonRetryableHaltsWithError`; casino `wallet/InternalPayoutIntegrationTest.java`: AC-WG-7, AC-WG-16. Each side tested separately. |
 | AC-RND-17 leases, 1h, 20h | Covered | Sweeper: `concurrentSweepersClaimPayoutPendingOnce`, `concurrentSweepersReconcileWagerUnknownOnce`, `escalationBoundariesWarnThenHaltAndUnblock` |
@@ -103,10 +103,10 @@ Casino backend paths are under `casino/backend/src/test/java/com/gnovoab/casino/
 | AC-UI-5 spin, bet, paytable | Partly | Spin: "sends the bet only, then shows the server's grid, wins and balance"; Recovery: "draws a settled spin reel by reel...". Paytable is in unmerged PR #188. `steps[]` animation is Deferred (#117). |
 | AC-UI-6 double click, in progress | Covered | Spin: "sends one request for repeated clicks and locks the bet in flight", "reads the round by id after %s, with no second POST" |
 | AC-UI-7 pending payout | Covered | Spin: "never adds a pending win to the balance and settles on Refresh Status"; Polling: "backs off, stops inside the 60s budget and never posts again" |
-| AC-UI-8 refresh recovery | Covered | Spin: "shows a recovered settled round against the wallet balance"; Recovery: "draws a recovered %s round reel by reel, without a POST". A real browser reload is manual (J9). |
+| AC-UI-8 refresh recovery | Covered | Spin: "shows a recovered settled round against the wallet balance"; "recovers the active round after ACTIVE_ROUND_IN_PROGRESS"; Recovery: "draws a recovered %s round reel by reel, without a POST", "shows the latest round after a spin answered while away, with one POST"; Polling: "keeps one loop under StrictMode for a recovered pending round". A real browser reload is manual (J9). |
 | AC-UI-9 insufficient funds | Covered | Spin: "offers the wallet on insufficient funds and leaves the balance alone" |
 | AC-UI-10 canvas bridge, WebGL | Deferred | No canvas in the current spin screen (#117). |
-| AC-UI-11 teardown | Covered | Page: "leaves the route for the responsible gambling page on 403 SELF_EXCLUDED", "clears the session when a sibling tab broadcasts %s"; Spin: "leaves for responsible gambling and sends no slot request after 403 SELF_EXCLUDED". Canvas destroy is Deferred (#117). |
+| AC-UI-11 teardown | Covered | Page: "leaves the route for the responsible gambling page on 403 SELF_EXCLUDED", "clears the session when a sibling tab broadcasts %s"; Spin: "leaves for responsible gambling and sends no slot request after 403 SELF_EXCLUDED"; Polling: "sends nothing more after %s between reads". Canvas destroy is Deferred (#117). |
 | AC-UI-12 strict CSP | Partly | `casino/scripts/uat/frontend-image.test.sh` asserts the CSP header on the built image (policy in `casino/frontend/nginx/security-headers.conf`). Gap: no browser check for violations on the slot route (J13). |
 | AC-UI-13 accessibility | Partly | Spin: announcement tests such as "announces a new win as a win". Gap: no keyboard-only, contrast or axe test (J12). PR #195 is unmerged. |
 | AC-UI-14 frontend gate | Covered | `npm run check` in `casino/frontend` (CI job `frontend`). |
@@ -120,7 +120,7 @@ confirms them.
 | --- | --- | --- |
 | AC-STK-1 eight stakes, default, debit | Covered | RoundService: `getConfigStakeTiers` (total stakes and default), `getConfigContractFields` (coin values). "Debit equals shown" against a real wallet is manual (J4). |
 | AC-STK-2 bad stake or key | Covered | Api: `validationRejectsPrePersistence` |
-| AC-STK-3 no funds, then lower stake | Partly | Spin: "offers the wallet on insufficient funds...". Gap: a successful lower-stake spin is not asserted (J7). |
+| AC-STK-3 no funds, then lower stake | Covered | Spin: "offers the wallet on insufficient funds and leaves the balance alone", "spins at a lower bet after insufficient funds, with a new key". Against a real wallet it is manual (J7). |
 | AC-SPIN-1 20+ spins reconcile | Missing | J5. |
 | AC-A11Y-1 keyboard and axe | Partly | See AC-UI-13. |
 | AC-DUP-1 double click, two tabs | Partly | Spin: repeated-click test; Api: `concurrentDistinctKeys`. Gap: two real tabs (J8). |

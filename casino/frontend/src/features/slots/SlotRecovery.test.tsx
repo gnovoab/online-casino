@@ -155,6 +155,7 @@ describe("leaving the slot route mid-spin and returning", () => {
     expect(await screen.findByText("Total win: 5.00 PLAY")).toBeInTheDocument();
     expect(rows()).toEqual(shownRows);
     expect(await spinButton()).toBeEnabled();
+    expect(calls(game.fetchFn, "GET", BY_ID)).toHaveLength(1);
     expect(calls(game.fetchFn, "POST", ROUNDS)).toHaveLength(1);
   });
 });
