@@ -15,6 +15,11 @@ export default defineConfig({
         target: "http://localhost:8082",
         changeOrigin: false,
       },
+      // slot-engine defaults to 8080 like casino: run it locally with SERVER_PORT=8083.
+      "/v1/slots/": {
+        target: "http://localhost:8083",
+        changeOrigin: false,
+      },
       "/v1": {
         target: "http://localhost:8080",
         changeOrigin: false,
@@ -27,6 +32,11 @@ export default defineConfig({
     port: 14173,
     strictPort: true,
     proxy: {
+      // preview.sh does not start slot-engine, and its casino profile disables the wallet calls.
+      "/v1/slots/": {
+        target: "http://127.0.0.1:18083",
+        changeOrigin: false,
+      },
       "/v1": {
         target: "http://127.0.0.1:18080",
         changeOrigin: false,
@@ -46,6 +56,7 @@ export default defineConfig({
         "src/test/**",
         "src/api/schema.d.ts",
         "src/api/footballSchema.d.ts",
+        "src/api/slotsSchema.d.ts",
         "src/**/*.test.{ts,tsx}",
       ],
       thresholds: {

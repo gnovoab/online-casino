@@ -14,10 +14,11 @@ import org.springframework.stereotype.Service;
  * Phase 1 public lobby catalog.
  *
  * <p>The catalog is static domain data (per {@code architecture-phase-1.md}: "Phase 1 static/config
- * catalog"): there is no games table in the Phase 1 schema and every item is {@code COMING_SOON}
- * until Phases 2–5 activate real games. Item identifiers and categories are exactly those listed in
- * {@code specs/site-and-lobby.md} §3; the {@code hi-low} name/description are the examples from
- * {@code openapi-phase-1.yaml}.
+ * catalog"): there is no games table in the Phase 1 schema. {@code classic-3reel} is launchable
+ * with an internal SPA {@code launchPath}; every other item remains {@code COMING_SOON} with a
+ * {@code null} {@code launchPath}. Item identifiers and categories are based on {@code
+ * specs/site-and-lobby.md} §3; the {@code hi-low} name/description are the examples from {@code
+ * openapi-phase-1.yaml}.
  */
 @Service
 public class LobbyService {
@@ -29,49 +30,57 @@ public class LobbyService {
               "Hi-Lo Card Game",
               GameCategory.CASINO_GAME,
               GameAvailabilityStatus.COMING_SOON,
-              "Guess whether the next card is higher or lower than the current card."),
+              "Guess whether the next card is higher or lower than the current card.",
+              null),
           new GameCatalogItem(
-              "slot-classic",
-              "Slot Classic",
+              "classic-3reel",
+              "Classic 3-Reel",
               GameCategory.CASINO_GAME,
-              GameAvailabilityStatus.COMING_SOON,
-              "Spin the reels and match symbols to win play-money credits."),
+              GameAvailabilityStatus.AVAILABLE,
+              "Classic 3-reel fruit slot with 5 fixed paylines. For-fun PLAY credits only.",
+              "/games/slots/classic-3reel"),
           new GameCatalogItem(
               "roulette",
               "Roulette",
               GameCategory.CASINO_GAME,
               GameAvailabilityStatus.COMING_SOON,
-              "Bet on where the ball lands on the spinning wheel."),
+              "Bet on where the ball lands on the spinning wheel.",
+              null),
           new GameCatalogItem(
               "blackjack",
               "Blackjack",
               GameCategory.CASINO_GAME,
               GameAvailabilityStatus.COMING_SOON,
-              "Beat the dealer by getting closest to twenty-one without going over."),
+              "Beat the dealer by getting closest to twenty-one without going over.",
+              null),
           new GameCatalogItem(
               "virtual-football",
               "Virtual Football",
               GameCategory.VIRTUAL_SPORT,
               GameAvailabilityStatus.COMING_SOON,
-              "Watch simulated football matches and bet on the outcome."),
+              "Watch simulated football matches and bet on the outcome.",
+              null),
           new GameCatalogItem(
               "virtual-basketball",
               "Virtual Basketball",
               GameCategory.VIRTUAL_SPORT,
               GameAvailabilityStatus.COMING_SOON,
-              "Watch simulated basketball games and bet on the outcome."),
+              "Watch simulated basketball games and bet on the outcome.",
+              null),
           new GameCatalogItem(
               "virtual-tennis",
               "Virtual Tennis",
               GameCategory.VIRTUAL_SPORT,
               GameAvailabilityStatus.COMING_SOON,
-              "Watch simulated tennis matches and bet on the outcome."),
+              "Watch simulated tennis matches and bet on the outcome.",
+              null),
           new GameCatalogItem(
               "virtual-baseball",
               "Virtual Baseball",
               GameCategory.VIRTUAL_SPORT,
               GameAvailabilityStatus.COMING_SOON,
-              "Watch simulated baseball games and bet on the outcome."));
+              "Watch simulated baseball games and bet on the outcome.",
+              null));
 
   /**
    * Returns the catalog, optionally filtered by category.

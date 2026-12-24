@@ -19,7 +19,9 @@ class LobbyServiceTest {
   private final LobbyService service = new LobbyService();
 
   @Test
-  @DisplayName("AC-SITE-1: absent category returns all eight Phase 1 games, all COMING_SOON")
+  @DisplayName(
+      "AC-UI-1 / AC-SITE-1: absent category returns all eight games, classic-3reel AVAILABLE with"
+          + " launchPath and the rest COMING_SOON with null launchPath")
   void listGamesWithoutCategoryReturnsFullCatalog() {
     GameCatalogResponse response = service.listGames(null);
 
@@ -28,16 +30,25 @@ class LobbyServiceTest {
         .extracting(GameCatalogItem::gameId)
         .containsExactly(
             "hi-low",
-            "slot-classic",
+            "classic-3reel",
             "roulette",
             "blackjack",
             "virtual-football",
             "virtual-basketball",
             "virtual-tennis",
             "virtual-baseball");
+    assertThat(response.games()).extracting(GameCatalogItem::gameId).doesNotContain("slot-classic");
     assertThat(response.games())
         .extracting(GameCatalogItem::status)
-        .containsOnly(GameAvailabilityStatus.COMING_SOON);
+        .containsExactly(
+            GameAvailabilityStatus.COMING_SOON,
+            GameAvailabilityStatus.AVAILABLE,
+            GameAvailabilityStatus.COMING_SOON,
+            GameAvailabilityStatus.COMING_SOON,
+            GameAvailabilityStatus.COMING_SOON,
+            GameAvailabilityStatus.COMING_SOON,
+            GameAvailabilityStatus.COMING_SOON,
+            GameAvailabilityStatus.COMING_SOON);
     assertThat(response.games())
         .extracting(GameCatalogItem::category)
         .containsExactly(
@@ -54,9 +65,25 @@ class LobbyServiceTest {
     assertThat(hiLow.name()).isEqualTo("Hi-Lo Card Game");
     assertThat(hiLow.description())
         .isEqualTo("Guess whether the next card is higher or lower than the current card.");
+    assertThat(hiLow.launchPath()).isNull();
+
+    GameCatalogItem classic = response.games().get(1);
+    assertThat(classic.gameId()).isEqualTo("classic-3reel");
+    assertThat(classic.name()).isEqualTo("Classic 3-Reel");
+    assertThat(classic.category()).isEqualTo(GameCategory.CASINO_GAME);
+    assertThat(classic.status()).isEqualTo(GameAvailabilityStatus.AVAILABLE);
+    assertThat(classic.description())
+        .isEqualTo("Classic 3-reel fruit slot with 5 fixed paylines. For-fun PLAY credits only.");
+    assertThat(classic.launchPath()).isEqualTo("/games/slots/classic-3reel");
+
     for (GameCatalogItem item : response.games()) {
       assertThat(item.name()).isNotBlank();
       assertThat(item.description()).isNotBlank();
+      if (item.status() == GameAvailabilityStatus.COMING_SOON) {
+        assertThat(item.launchPath()).as("COMING_SOON %s launchPath", item.gameId()).isNull();
+      } else {
+        assertThat(item.launchPath()).isEqualTo("/games/slots/classic-3reel");
+      }
     }
   }
 
@@ -67,10 +94,13 @@ class LobbyServiceTest {
 
     assertThat(response.games())
         .extracting(GameCatalogItem::gameId)
-        .containsExactly("hi-low", "slot-classic", "roulette", "blackjack");
+        .containsExactly("hi-low", "classic-3reel", "roulette", "blackjack");
     assertThat(response.games())
         .extracting(GameCatalogItem::category)
         .containsOnly(GameCategory.CASINO_GAME);
+    assertThat(response.games())
+        .extracting(GameCatalogItem::launchPath)
+        .containsExactly(null, "/games/slots/classic-3reel", null, null);
   }
 
   @Test
@@ -85,6 +115,10 @@ class LobbyServiceTest {
     assertThat(response.games())
         .extracting(GameCatalogItem::category)
         .containsOnly(GameCategory.VIRTUAL_SPORT);
+    assertThat(response.games())
+        .extracting(GameCatalogItem::status)
+        .containsOnly(GameAvailabilityStatus.COMING_SOON);
+    assertThat(response.games()).extracting(GameCatalogItem::launchPath).containsOnlyNulls();
   }
 
   @Test

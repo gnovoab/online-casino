@@ -2,6 +2,7 @@ package com.gnovoab.casino.lobby;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -13,11 +14,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gnovoab.casino.player.domain.Player;
 import com.gnovoab.casino.player.domain.PlayerStatus;
 import com.gnovoab.casino.player.repository.PlayerRepository;
+import com.gnovoab.casino.shared.security.InternalSecurityProperties;
 import com.gnovoab.casino.shared.security.JwtService;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -45,7 +48,7 @@ class LobbyIntegrationTest {
   private static final List<String> ALL_GAME_IDS =
       List.of(
           "hi-low",
-          "slot-classic",
+          "classic-3reel",
           "roulette",
           "blackjack",
           "virtual-football",
@@ -62,6 +65,7 @@ class LobbyIntegrationTest {
   @Autowired private PlayerRepository playerRepository;
   @Autowired private JwtService jwtService;
   @Autowired private Clock clock;
+  @Autowired private InternalSecurityProperties internalSecurityProperties;
 
   @BeforeEach
   void setUp() {
@@ -70,8 +74,9 @@ class LobbyIntegrationTest {
 
   @Test
   @DisplayName(
-      "AC-SITE-1: unauthenticated guest receives 200 with the exact eight-item Phase 1 catalog,"
-          + " every item COMING_SOON with exactly the contract fields")
+      "AC-UI-1 / AC-SITE-1: unauthenticated guest receives 200 with the exact eight-item catalog;"
+          + " classic-3reel is AVAILABLE with launchPath while every other item is COMING_SOON"
+          + " with launchPath null")
   void guestReceivesFullCatalog() throws Exception {
     MvcResult result =
         mockMvc
@@ -81,6 +86,18 @@ class LobbyIntegrationTest {
             .andExpect(jsonPath("$.games.length()").value(8))
             .andExpect(jsonPath("$.games[0].name").value("Hi-Lo Card Game"))
             .andExpect(jsonPath("$.games[0].category").value("CASINO_GAME"))
+            .andExpect(jsonPath("$.games[0].status").value("COMING_SOON"))
+            .andExpect(jsonPath("$.games[0].launchPath").value(nullValue()))
+            .andExpect(jsonPath("$.games[1].gameId").value("classic-3reel"))
+            .andExpect(jsonPath("$.games[1].name").value("Classic 3-Reel"))
+            .andExpect(jsonPath("$.games[1].category").value("CASINO_GAME"))
+            .andExpect(jsonPath("$.games[1].status").value("AVAILABLE"))
+            .andExpect(
+                jsonPath("$.games[1].description")
+                    .value(
+                        "Classic 3-reel fruit slot with 5 fixed paylines. For-fun PLAY credits"
+                            + " only."))
+            .andExpect(jsonPath("$.games[1].launchPath").value("/games/slots/classic-3reel"))
             .andExpect(
                 jsonPath("$.games[0].description")
                     .value("Guess whether the next card is higher or lower than the current card."))
@@ -89,7 +106,16 @@ class LobbyIntegrationTest {
 
     JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
     assertThat(gamesField(body, "gameId")).containsExactlyElementsOf(ALL_GAME_IDS);
-    assertThat(gamesField(body, "status")).containsOnly("COMING_SOON");
+    assertThat(gamesField(body, "status"))
+        .containsExactly(
+            "COMING_SOON",
+            "AVAILABLE",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON");
     assertThat(gamesField(body, "category"))
         .containsExactly(
             "CASINO_GAME",
@@ -109,9 +135,20 @@ class LobbyIntegrationTest {
       game.fieldNames().forEachRemaining(fieldNames::add);
       assertThat(fieldNames)
           .as("catalog item fields")
-          .containsExactlyInAnyOrder("gameId", "name", "category", "status", "description");
+          .containsExactlyInAnyOrder(
+              "gameId", "name", "category", "status", "description", "launchPath");
       assertThat(game.get("name").asText()).isNotBlank();
       assertThat(game.get("description").asText()).isNotBlank();
+      assertThat(game.has("launchPath")).as("launchPath field present").isTrue();
+      if ("classic-3reel".equals(game.get("gameId").asText())) {
+        assertThat(game.get("status").asText()).isEqualTo("AVAILABLE");
+        assertThat(game.get("launchPath").asText()).isEqualTo("/games/slots/classic-3reel");
+      } else {
+        assertThat(game.get("status").asText()).isEqualTo("COMING_SOON");
+        assertThat(game.get("launchPath").isNull())
+            .as("%s launchPath must be null", game.get("gameId").asText())
+            .isTrue();
+      }
     }
   }
 
@@ -123,10 +160,15 @@ class LobbyIntegrationTest {
             .perform(get("/v1/lobby/games").queryParam("category", "CASINO_GAME"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.games.length()").value(4))
+            .andExpect(jsonPath("$.games[1].gameId").value("classic-3reel"))
+            .andExpect(jsonPath("$.games[1].launchPath").value("/games/slots/classic-3reel"))
+            .andExpect(jsonPath("$.games[0].launchPath").value(nullValue()))
+            .andExpect(jsonPath("$.games[2].launchPath").value(nullValue()))
+            .andExpect(jsonPath("$.games[3].launchPath").value(nullValue()))
             .andReturn();
     JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
     assertThat(gamesField(body, "gameId"))
-        .containsExactly("hi-low", "slot-classic", "roulette", "blackjack");
+        .containsExactly("hi-low", "classic-3reel", "roulette", "blackjack");
     assertThat(gamesField(body, "category")).containsOnly("CASINO_GAME");
   }
 
@@ -173,7 +215,9 @@ class LobbyIntegrationTest {
   }
 
   @Test
-  @DisplayName("Authenticated ACTIVE player still receives 200 and the full catalog")
+  @DisplayName(
+      "AC-UI-2: authenticated ACTIVE player receives the same public catalog, with classic-3reel"
+          + " AVAILABLE and launchPath still exposed")
   void authenticatedPlayerReceivesCatalog() throws Exception {
     Player player = saveActivePlayer();
     String accessToken = jwtService.issueAccessToken(player.getId(), player.getUsername());
@@ -183,9 +227,22 @@ class LobbyIntegrationTest {
             .perform(
                 get("/v1/lobby/games").header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
             .andExpect(status().isOk())
+            .andExpect(jsonPath("$.games[1].gameId").value("classic-3reel"))
+            .andExpect(jsonPath("$.games[1].status").value("AVAILABLE"))
+            .andExpect(jsonPath("$.games[1].launchPath").value("/games/slots/classic-3reel"))
             .andReturn();
     JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
     assertThat(gamesField(body, "gameId")).containsExactlyElementsOf(ALL_GAME_IDS);
+    assertThat(gamesField(body, "status"))
+        .containsExactly(
+            "COMING_SOON",
+            "AVAILABLE",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON",
+            "COMING_SOON");
   }
 
   @Test
@@ -229,7 +286,17 @@ class LobbyIntegrationTest {
         .andExpect(jsonPath("$.paths['/v1/lobby/games'].get.operationId").value("listLobbyGames"))
         .andExpect(jsonPath("$.components.schemas.GameCatalogResponse").exists())
         .andExpect(jsonPath("$.components.schemas.GameCatalogItem.properties.gameId").exists())
+        .andExpect(jsonPath("$.components.schemas.GameCatalogItem.properties.launchPath").exists())
         .andExpect(jsonPath("$.paths['/v1/lobby/games'].get.parameters[0].name").value("category"));
+  }
+
+  @Test
+  @DisplayName("AC-UI-1: classic-3reel is configured in slot-engine allowedGameIds")
+  void classicThreeReelAllowedForSlotEngine() {
+    InternalSecurityProperties.ClientConfig slotEngine =
+        Objects.requireNonNull(
+            Objects.requireNonNull(internalSecurityProperties.clients()).get("slot-engine"));
+    assertThat(slotEngine.allowedGameIds()).containsExactly("classic-3reel");
   }
 
   private static List<String> gamesField(JsonNode body, String field) {

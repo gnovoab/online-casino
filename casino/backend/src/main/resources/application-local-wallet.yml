@@ -1,0 +1,40 @@
+# Local-only internal wallet opt-in (board #458). Valid only as an overlay on preview, in this order:
+# SPRING_PROFILES_ACTIVE=preview,local-wallet. PreviewStartupValidator keeps the loopback rules and
+# LocalWalletStartupValidator rejects every other profile combination. Never use when deployed.
+spring:
+  config:
+    # Directory holding the public PEM files named LOCAL_WALLET_*_PUBLIC_KEY_PEM (see
+    # casino/scripts/local-wallet-keys.sh). No default and not optional: missing fails startup.
+    import: "configtree:${CASINO_LOCAL_WALLET_PUBLIC_KEY_DIR}/"
+casino:
+  security:
+    internal-services:
+      enabled: true
+      require-configured-clients: true
+      max-token-ttl-seconds: 60
+      clients:
+        slot-engine:
+          enabled: ${CASINO_LOCAL_WALLET_SLOT_ENGINE_ENABLED:false}
+          keys:
+            slot-engine-2026-01: ${LOCAL_WALLET_SLOT_ENGINE_PUBLIC_KEY_PEM:}
+          allowed-game-ids:
+            - classic-3reel
+          allowed-operations:
+            - wagers
+            - payouts
+            - ledger-entries
+          max-wager-amount: 1000.00
+          max-payout-amount: 250000.00
+        virtual-football:
+          enabled: ${CASINO_LOCAL_WALLET_VIRTUAL_FOOTBALL_ENABLED:false}
+          keys:
+            virtual-football-2026-01: ${LOCAL_WALLET_VIRTUAL_FOOTBALL_PUBLIC_KEY_PEM:}
+          allowed-game-ids:
+            - virtual-football
+          allowed-operations:
+            - wagers
+            - payouts
+            - refunds
+            - ledger-entries
+          max-wager-amount: 10000.00
+          max-payout-amount: 1000000.00
