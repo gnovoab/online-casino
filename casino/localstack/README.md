@@ -4,8 +4,11 @@ CASINO core (Postgres, backend, built frontend) and slot-engine running on the l
 `PLAY` credits and synthetic identities only. Agents operate it; the owner only opens the URL.
 
 **URL: https://127.0.0.1:14280** (plain `http` redirects there). The certificate is self-signed, so
-the browser warns once: choose Advanced, then proceed. Register your own login on the
-site: there are no seeded accounts.
+the browser warns once: choose Advanced, then proceed. Do **not** add the certificate to a system
+or browser trust store. Register your own login on the site: there are no seeded accounts.
+
+**After pulling changes under `casino/localstack/`, run `redeploy`, not `up` or `recover`:** those
+two do not rebuild images, so an existing stack would mix old images with the new compose file.
 
 ```bash
 ./casino/scripts/localstack.sh up        # start (builds images only if missing)
@@ -48,6 +51,8 @@ site: there are no seeded accounts.
 - JWT keys are ephemeral (a `preview` rule): a backend restart invalidates access tokens.
 - TLS is there for the refresh cookie (`Secure`, `__Secure-` prefix): Chromium and WebKit drop it
   over plain HTTP, so a reload signed the player out. The certificate lives in the `tls` volume.
+  It lasts 397 days and is replaced by the next `redeploy` or `recover` in its last 30 days; the
+  browser then warns again.
 - The wallet page on `main` says "coming soon" (UI in online-casino#96 and follow-ups). Balance and
   deposit work through the API only.
 - Self-exclusion matches on name, date of birth and postcode, so it covers every account with the

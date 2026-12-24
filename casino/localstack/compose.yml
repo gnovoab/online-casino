@@ -79,19 +79,42 @@ services:
         done
         key=SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM
         if [ ! -s "$$key" ]; then
-          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$$key.tmp" 2>/dev/null
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$$key.tmp"
           mv "$$key.tmp" "$$key"
         fi
         openssl pkey -in "$$key" -pubout -out /public/LOCAL_WALLET_SLOT_ENGINE_PUBLIC_KEY_PEM
         chown appuser DB_PASSWORD FLYWAY_DB_PASSWORD "$$key"
         chmod 400 DB_PASSWORD FLYWAY_DB_PASSWORD "$$key"
         chmod 444 /public/*
-        # Self-signed, this address only. Kept by ROTATE so a browser exception stays valid.
+        # Self-signed server certificate (not a CA). ROTATE keeps it, so a browser exception stays
+        # valid. Replaced if missing, not CA:FALSE, within 30 days of expiry or not matching its key.
         cd /tls
-        if [ ! -s tls.crt ] || [ ! -s tls.key ]; then
-          openssl req -x509 -newkey rsa:2048 -nodes -days 397 -subj "/CN=127.0.0.1" \
-            -addext "subjectAltName=IP:127.0.0.1" -addext "extendedKeyUsage=serverAuth" \
-            -keyout tls.key -out tls.crt 2>/dev/null
+        current() {
+          [ -s tls.crt ] && [ -s tls.key ] &&
+            openssl x509 -in tls.crt -noout -checkend 2592000 >/dev/null &&
+            openssl x509 -in tls.crt -noout -ext basicConstraints | grep -q CA:FALSE &&
+            [ "$$(openssl x509 -in tls.crt -noout -pubkey)" = "$$(openssl pkey -in tls.key -pubout)" ]
+        }
+        if ! current; then
+          # Own config: the image's default openssl.cnf would mark a self-signed certificate as a CA.
+          cat >/tmp/tls.cnf <<'CNF'
+        [req]
+        prompt = no
+        distinguished_name = dn
+        x509_extensions = server
+        [dn]
+        CN = 127.0.0.1
+        [server]
+        basicConstraints = critical,CA:FALSE
+        keyUsage = critical,digitalSignature,keyEncipherment
+        extendedKeyUsage = serverAuth
+        subjectAltName = IP:127.0.0.1,DNS:localhost
+        CNF
+          openssl req -x509 -config /tmp/tls.cnf -newkey rsa:2048 -nodes -days 397 \
+            -keyout tls.key.tmp -out tls.crt.tmp
+          # A run stopped between these leaves a mismatched pair, which `current` replaces.
+          mv tls.key.tmp tls.key
+          mv tls.crt.tmp tls.crt
         fi
         # 101 is the nginx user of the web image.
         chown 101 tls.key
