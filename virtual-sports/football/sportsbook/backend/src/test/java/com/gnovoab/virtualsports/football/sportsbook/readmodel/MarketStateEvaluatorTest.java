@@ -44,8 +44,7 @@ class MarketStateEvaluatorTest {
   @Test
   void expiresOpenOddsAfterKickoffEvenWhenValidUntilIsLater() {
     Instant kickoff = validUntil.minusSeconds(30);
-    assertThat(
-            evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, kickoff, kickoff))
+    assertThat(evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, kickoff, kickoff))
         .isEqualTo(MarketState.OPEN);
     assertThat(
             evaluator.evaluate(

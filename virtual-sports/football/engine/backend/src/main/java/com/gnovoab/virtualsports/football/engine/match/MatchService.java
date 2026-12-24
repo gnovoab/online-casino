@@ -228,25 +228,10 @@ public class MatchService implements MatchSchedulingPort {
       UUID selectionId = UUID.randomUUID();
       BigDecimal odds = quote.oddsFor(selectionCode);
       selectionRepository.insert(
-          selectionId,
-          marketId,
-          selectionCode,
-          status,
-          odds,
-          1L,
-          validUntil,
-          index,
-          now);
+          selectionId, marketId, selectionCode, status, odds, 1L, validUntil, index, now);
       selections.add(
           new StoredSelection(
-              selectionId,
-              marketId,
-              selectionCode,
-              status,
-              odds,
-              1L,
-              validUntil,
-              index));
+              selectionId, marketId, selectionCode, status, odds, 1L, validUntil, index));
     }
     matchRepository.transitionState(
         match.seriesId(), leaseToken, MatchState.SCHEDULED, MatchState.PRE_MATCH, now);
