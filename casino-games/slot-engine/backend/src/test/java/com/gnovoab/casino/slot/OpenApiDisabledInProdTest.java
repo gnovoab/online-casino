@@ -26,6 +26,9 @@ class OpenApiDisabledInProdTest {
   @DynamicPropertySource
   static void databaseProperties(DynamicPropertyRegistry registry) {
     SlotEnginePostgres.register(registry);
+    // No dev/test profile here, so the JWKS URL policy requires HTTPS. Never fetched.
+    registry.add("slot.auth.jwks-url", () -> "https://casino.invalid/.well-known/jwks.json");
+    registry.add("slot.auth.startup-prefetch-enabled", () -> "false");
   }
 
   @Autowired private MockMvc mockMvc;
