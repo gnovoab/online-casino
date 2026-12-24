@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -63,11 +65,21 @@ class LocalWalletProfileIntegrationTest {
     assertThat(process.waitFor()).isZero();
   }
 
+  // Spring Data's static JpaMetamodel cache keeps every closed JPA context reachable (about 8 MB
+  // each), which exhausts the shared test JVM. It only memoizes, so clearing it is safe.
+  @AfterEach
+  void releaseClosedContexts() throws ClassNotFoundException {
+    ReflectionTestUtils.invokeMethod(
+        Class.forName("org.springframework.data.jpa.util.JpaMetamodel"), "clear");
+  }
+
   private static ConfigurableApplicationContext start(String profiles, String... overrides) {
     List<String> args =
         new ArrayList<>(
             List.of(
                 "--server.port=0",
+                // Keeps closed contexts collectable: the global registry outlives the application.
+                "--management.metrics.use-global-registry=false",
                 "--DB_URL=" + POSTGRES.getJdbcUrl(),
                 "--DB_USER=" + POSTGRES.getUsername(),
                 "--DB_PASSWORD=" + POSTGRES.getPassword(),
