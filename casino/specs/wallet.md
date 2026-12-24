@@ -32,7 +32,7 @@ Even though `PLAY` credits have no monetary value, the Wallet enforces productio
 - **Atomicity:** Acquires `SELECT ... FOR UPDATE` on the Player's wallet row, checks `idempotency_records`, verifies `balance >= amount`, decrements balance, appends an immutable `WITHDRAWAL` ledger entry, and stores the idempotency record in a single ACID transaction.
 
 ### 2.4 Transaction History (`GET /v1/wallets/me/transactions`)
-- Returns immutable ledger entries for the authenticated `ACTIVE` Player ordered **newest-first** (`createdAt DESC`).
+- Returns immutable ledger entries for the authenticated `ACTIVE` Player ordered **newest-first** (`createdAt DESC`, then `id DESC` so equal timestamps page stably).
 - **Pagination:** `page` (default `0`, min `0`), `pageSize` (default `20`, min `1`, max `100`).
 - **Optional Filters:**
   - `type`: `DEPOSIT` or `WITHDRAWAL`

@@ -1,3 +1,4 @@
+import { clearAllUnresolved } from "../features/wallet/unresolved";
 import type { Session } from "./authContext";
 
 let current: Session | null = null;
@@ -83,6 +84,7 @@ export function wipeSession(nextExcluded: boolean): void {
   current = null;
   excluded = nextExcluded;
   generation += 1;
+  clearAllUnresolved();
   if (changed) notify();
 }
 

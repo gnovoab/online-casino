@@ -18,6 +18,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 @Configuration
 @EnableConfigurationProperties(AuthProperties.class)
@@ -31,10 +32,11 @@ public class AuthConfig {
   }
 
   @Bean
-  public JwksFetcher jwksFetcher(AuthProperties properties, TracePropagation tracePropagation) {
-    properties.validate();
+  public JwksFetcher jwksFetcher(
+      AuthProperties properties, TracePropagation tracePropagation, Environment environment) {
+    properties.validate(environment);
     return new HttpJwksFetcher(
-        properties.jwksUri(),
+        properties.jwksUri(environment),
         Duration.ofMillis(properties.getConnectTimeoutMs()),
         Duration.ofMillis(properties.getReadTimeoutMs()),
         tracePropagation);
@@ -42,8 +44,12 @@ public class AuthConfig {
 
   @Bean
   public JwksCache jwksCache(
-      JwksFetcher jwksFetcher, Clock clock, AuthProperties properties, SlotMetrics slotMetrics) {
-    properties.validate();
+      JwksFetcher jwksFetcher,
+      Clock clock,
+      AuthProperties properties,
+      SlotMetrics slotMetrics,
+      Environment environment) {
+    properties.validate(environment);
     return new JwksCache(
         jwksFetcher,
         clock,
@@ -54,8 +60,8 @@ public class AuthConfig {
 
   @Bean
   public PlayerJwtVerifier playerJwtVerifier(
-      JwksCache jwksCache, Clock clock, AuthProperties properties) {
-    properties.validate();
+      JwksCache jwksCache, Clock clock, AuthProperties properties, Environment environment) {
+    properties.validate(environment);
     return new JwksPlayerJwtVerifier(
         jwksCache,
         clock,

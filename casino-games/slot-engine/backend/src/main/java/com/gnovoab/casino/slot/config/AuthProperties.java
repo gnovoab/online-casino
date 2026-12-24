@@ -1,7 +1,9 @@
 package com.gnovoab.casino.slot.config;
 
+import com.gnovoab.casino.slot.shared.OutboundUrlPolicy;
 import java.net.URI;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.core.env.Environment;
 
 /** Player JWKS auth configuration (pinned issuer/audience, JWKS URL, timeouts, cache bounds). */
 @ConfigurationProperties(prefix = "slot.auth")
@@ -89,22 +91,12 @@ public class AuthProperties {
     this.startupPrefetchEnabled = startupPrefetchEnabled;
   }
 
-  public URI jwksUri() {
-    try {
-      URI uri = URI.create(jwksUrl);
-      String scheme = uri.getScheme();
-      if (scheme == null
-          || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
-          || uri.getHost() == null) {
-        throw new IllegalStateException("slot.auth.jwks-url must be an absolute http(s) URL");
-      }
-      return uri;
-    } catch (IllegalArgumentException ex) {
-      throw new IllegalStateException("slot.auth.jwks-url must be a valid URI", ex);
-    }
+  /** The JWKS URL, subject to the same HTTPS/loopback policy as the wallet base URL. */
+  public URI jwksUri(Environment environment) {
+    return OutboundUrlPolicy.require("slot.auth.jwks-url", jwksUrl, environment);
   }
 
-  public void validate() {
+  public void validate(Environment environment) {
     if (issuer == null || issuer.isBlank()) {
       throw new IllegalStateException("slot.auth.issuer must not be blank");
     }
@@ -120,6 +112,6 @@ public class AuthProperties {
     if (maxTokenLength <= 0) {
       throw new IllegalStateException("slot.auth.max-token-length must be positive");
     }
-    jwksUri();
+    jwksUri(environment);
   }
 }
