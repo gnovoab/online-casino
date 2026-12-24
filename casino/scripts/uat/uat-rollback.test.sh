@@ -8,8 +8,9 @@ WF="$ROOT/.github/workflows/uat-rollback.yml"; LIB="$ROOT/casino/scripts/uat/uat
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/uat-rollback-test.XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
-BD="sha256:$(printf 'b%.0s' $(seq 64))"; FD="sha256:$(printf 'f%.0s' $(seq 64))"; SHA="$(printf 'a%.0s' $(seq 40))"; RID=4242
+BD="sha256:$(printf 'b%.0s' $(seq 64))"; FD="sha256:$(printf 'f%.0s' $(seq 64))"; FE="sha256:$(printf 'd%.0s' $(seq 64))"; FS="sha256:$(printf 'e%.0s' $(seq 64))"; SHA="$(printf 'a%.0s' $(seq 40))"; RID=4242
 HOOKB='https://api.render.com/deploy/srv-abc123?key=SECRETKEYB'; HOOKF='https://api.render.com/deploy/srv-def456?key=SECRETKEYF'
+HOOKE='https://api.render.com/deploy/srv-fed111?key=SECRETKEYE'; HOOKS='https://api.render.com/deploy/srv-fsb222?key=SECRETKEYS'
 NC="$(grep -vE '^[[:space:]]*#' "$WF")"
 has() { grep -qE -- "$1" <<< "$NC"; }
 job() { awk -v j="$1" '$0 == "  " j ":" {p = 1; next} p && /^  [a-z-]+:$/ {p = 0} p' <<< "$NC"; }
@@ -40,10 +41,12 @@ job verify | grep -qE '^    environment:' && fail "verify (dry run path) must us
 job rollback | grep -qE '^    environment: uat$' || fail "rollback must use environment uat"
 ! has 'uat-release$|uat-data|environment: uat-' || fail "wrong environment named"
 job rollback | grep -qE '^    if: \$\{\{ !inputs.dry_run \}\}$' || fail "rollback must be skipped on dry run"
-[ "$(grep -c 'secrets\.' <<< "$NC")" = 2 ] && ! job verify | grep -q 'secrets\.' || fail "secrets only in the rollback job (two hooks)"
+[ "$(grep -c 'secrets\.' <<< "$NC")" = 4 ] && ! job verify | grep -q 'secrets\.' || fail "secrets only in the rollback job (four hooks)"
 stepA="$(job rollback | awk '/- name: Guard again and trigger/{exit} {print}')"
 ! grep -qE 'secrets\.|HOOK' <<< "$stepA" || fail "step A (guard + verify) must hold no hook secret"
 job rollback | awk '/- name: Guard again and trigger/{p=1} p' | grep -q '^          require_hooks$' || fail "step B must call require_hooks"
+grep -q 'secrets\.UAT_RENDER_FOOTBALL_ENGINE_HOOK' <<< "$(job rollback)" && grep -q 'secrets\.UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK' <<< "$(job rollback)" || fail "football hooks must come from secrets in rollback"
+grep -qE '^      football_engine_digest:$' <<< "$onblock" && grep -qE '^      football_sportsbook_digest:$' <<< "$onblock" || fail "optional football digest inputs missing"
 for j in verify rollback; do job "$j" | grep -q '^          select_target$' || fail "$j must select the target (select_target)"; done
 ! has 'secrets: inherit|neon|NEON_|api\.render|packages:' || fail "unexpected hosting or packages reference in workflow"
 pass "uat environment and secrets only in rollback step B; verify step and dry run have none"
@@ -62,7 +65,7 @@ S="$(dirname "$0")/../s"; echo "gh $*" >> "$S/calls"
 case "$1 $2" in
   "attestation verify")
     [ ! -e "$S/att-fail" ] || { echo "verification failed: no matching attestation" >&2; exit 1; }
-    for f in "$@"; do case "$f" in *casino-backend@*) n=backend;; *casino-frontend@*) n=frontend;; esac; done
+    for f in "$@"; do case "$f" in *casino-backend@*) n=backend;; *casino-frontend@*) n=frontend;; *football-engine@*) n=football_engine;; *football-sportsbook@*) n=football_sportsbook;; esac; done
     cat "$S/att-$n.json" ;;
   "run download") while [ $# -gt 0 ]; do case "$1" in --name) nm="$2";; --dir) d="$2";; esac; shift; done
     case "$nm" in
@@ -77,7 +80,7 @@ cat > "$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 S="$(dirname "$0")/../s"; echo "docker $*" >> "$S/calls"
 case "$1 $2${3:+ $3}" in
-  "buildx imagetools inspect") case "$4" in *casino-backend@*) cat "$S/cfg-backend.json";; *) cat "$S/cfg-frontend.json";; esac ;;
+  "buildx imagetools inspect") case "$4" in *casino-backend@*) cat "$S/cfg-backend.json";; *football-engine@*) cat "$S/cfg-football_engine.json";; *football-sportsbook@*) cat "$S/cfg-football_sportsbook.json";; *) cat "$S/cfg-frontend.json";; esac ;;
   "create ghcr.io/gnovoab/casino-frontend@"*) echo cid-1 ;;
   "cp cid-1:/usr/share/nginx/html/build-info.json -") d="$S/tarwork"; mkdir -p "$d"; cp "$S/buildinfo.json" "$d/build-info.json"; tar -cf - -C "$d" build-info.json ;;
   "rm -f cid-1") touch "$S/removed" ;;
@@ -90,26 +93,32 @@ S="$(dirname "$0")/../s"; cat >> "$S/curl-stdin"; echo "curl $*" >> "$S/calls"
 n=$(wc -l < "$S/curl-stdin" | tr -d ' '); c=200; [ -s "$S/curl-code" ] && c="$(sed -n "${n}p" "$S/curl-code")"; [ -n "$c" ] || c=200
 [ "$c" != fail ] || { echo "curl: (6) SECRETKEYF" >&2; exit 6; }
 while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done
-if [ "$n" = 1 ]; then echo '{"deploy":{"id":"dep-front1"}}' > "$o"; else echo '{"deploy":{"id":"dep-back1"}}' > "$o"; fi
+req="$(tail -n 1 "$S/curl-stdin")"
+case "$req" in *srv-abc123*) id=dep-back1;; *srv-fed111*) id=dep-fe1;; *srv-fsb222*) id=dep-fs1;; *srv-def456*) id=dep-front1;; *) id=dep-unknown;; esac
+if [ "$c" = 200 ] || [ "$c" = 201 ] || [ "$c" = 202 ]; then echo "{\"deploy\":{\"id\":\"$id\"}}" > "$o"; fi
 printf '%s' "$c"
 STUB
 chmod +x "$tmp/bin/"*
 reset() {
   rm -rf "$tmp/s/"*
-  for n in backend frontend; do
+  for n in backend frontend football_engine football_sportsbook; do
     jq -n --arg u "https://github.com/gnovoab/online-casino/actions/runs/$RID/attempts/1" '[{verificationResult:{signature:{certificate:{buildSignerURI:"https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main",runInvocationURI:$u}}}}]' > "$tmp/s/att-$n.json"
     jq -n --arg s "$SHA" '{config:{Labels:{"org.opencontainers.image.revision":$s}}}' > "$tmp/s/cfg-$n.json"
   done
   jq -n --arg s "$SHA" --arg r "$RID" '{gitSha:$s,releaseRunId:$r}' > "$tmp/s/buildinfo.json"
-  jq -n --arg s "$SHA" --argjson r "$RID" --arg b "$BD" --arg f "$FD" '{kind:"uat-release-manifest",dry_run:false,workflow:{run_id:$r},source:{git_sha:$s},images:{backend:{digest:$b},frontend:{digest:$f}}}' > "$tmp/s/manifest.json"
+  jq -n --arg s "$SHA" --argjson r "$RID" --arg b "$BD" --arg f "$FD" '{schema_version:"2.0",kind:"uat-release-manifest",dry_run:false,workflow:{run_id:$r},source:{git_sha:$s},images:{backend:{digest:$b},frontend:{digest:$f}}}' > "$tmp/s/manifest.json"
   jq -n --arg b "ghcr.io/gnovoab/casino-backend@$BD" --arg f "ghcr.io/gnovoab/casino-frontend@$FD" '{kind:"uat-deploy-record",status:"triggered",dry_run:false,workflow:{run_id:300},release:{images:{backend:$b,frontend:$f}}}' > "$tmp/s/deploy-record.json"
   : > "$tmp/s/calls"; : > "$tmp/s/curl-stdin"; rm -rf "$tmp/out"
 }
+# manifest4 / record4: add the football pair to the current reset's release manifest and 2-image deploy-record fixtures.
+manifest4() { jq --arg fe "$FE" --arg fs "$FS" '.images.football_engine = {digest:$fe} | .images.football_sportsbook = {digest:$fs}' "$tmp/s/manifest.json" > "$tmp/m" && mv "$tmp/m" "$tmp/s/manifest.json"; }
+record4() { jq --arg fe "ghcr.io/gnovoab/football-engine@$FE" --arg fs "ghcr.io/gnovoab/football-sportsbook@$FS" '.release.images.football_engine = $fe | .release.images.football_sportsbook = $fs' "$tmp/s/deploy-record.json" > "$tmp/m" && mv "$tmp/m" "$tmp/s/deploy-record.json"; }
 # run <function...>: execute helper functions in a clean shell with the stubs first on PATH. FR is the from_deploy_run_id input.
 run() {
-  PATH="$tmp/bin:$PATH" BACKEND_DIGEST="${BD_IN-$BD}" FRONTEND_DIGEST="${FD_IN-$FD}" FROM_RUN="${FR-}" OUT_DIR="$tmp/out" REGISTRY_OWNER=gnovoab GH_TOKEN=x \
+  PATH="$tmp/bin:$PATH" BACKEND_DIGEST="${BD_IN-$BD}" FRONTEND_DIGEST="${FD_IN-$FD}" FOOTBALL_ENGINE_DIGEST="${FE_IN-}" FOOTBALL_SPORTSBOOK_DIGEST="${FS_IN-}" FROM_RUN="${FR-}" OUT_DIR="$tmp/out" REGISTRY_OWNER=gnovoab GH_TOKEN=x \
   DRY_RUN="${DRY-false}" RUN_ID=88 RUN_ATTEMPT=1 WORKFLOW_SHA="$SHA" NOW=2026-12-22T00:00:00Z \
-  UAT_RENDER_BACKEND_HOOK="${HB-$HOOKB}" UAT_RENDER_FRONTEND_HOOK="${HF-$HOOKF}" bash -c '. "$1"; shift; "$@"' _ "$LIB" "$@"
+  UAT_RENDER_BACKEND_HOOK="${HB-$HOOKB}" UAT_RENDER_FRONTEND_HOOK="${HF-$HOOKF}" \
+  UAT_RENDER_FOOTBALL_ENGINE_HOOK="${HE-$HOOKE}" UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK="${HS-$HOOKS}" bash -c '. "$1"; shift; "$@"' _ "$LIB" "$@"
 }
 expect_fail() { local n="$1" m="$2"; shift 2; if "$@" > "$tmp/o" 2>&1; then fail "$n unexpectedly passed"; fi; grep -qF -- "$m" "$tmp/o" || { cat "$tmp/o" >&2; fail "$n failed for another reason (wanted: $m)"; }; ! grep -qE 'SECRET' "$tmp/o" || fail "$n leaked a secret"; pass "$n"; }
 
@@ -170,5 +179,70 @@ pass "any failure after the first request writes frontend-unconfirmed, one reque
 reset; run verify_release > /dev/null 2>&1; printf '200\n503\n' > "$tmp/s/curl-code"; expect_fail "backend failure after frontend still fails" "backend: Render answered HTTP 503" run rollback
 jq -e '.status == "partial" and .render.frontend_deploy_id == "dep-front1" and .render.backend_deploy_id == null' "$tmp/out/record.json" > /dev/null || fail "partial record wrong"
 pass "partial rollback is recorded and fails the job"
-reset; run verify_release > /dev/null 2>&1; DRY=true run rb_record verified | jq -e '.dry_run == true and .status == "verified"' > /dev/null || fail "dry record wrong"; pass "dry-run record marks dry_run true and status verified"
+reset; run verify_release > /dev/null 2>&1; DRY=true run rb_record verified | jq -e '.dry_run == true and .status == "verified" and .render.football_engine_deploy_id == null and .render.football_sportsbook_deploy_id == null' > /dev/null || fail "dry record wrong"; pass "dry-run record marks dry_run true and status verified (football ids null on 2-image)"
+
+# ---- 4-image catalogue rollback ----
+reset; mkdir -p "$tmp/out"; FE_IN="$FE" expect_fail "only football engine explicit target refused" "both or neither" run select_target
+reset; mkdir -p "$tmp/out"; FS_IN="$FS" expect_fail "only football sportsbook explicit target refused" "both or neither" run select_target
+reset; mkdir -p "$tmp/out"; out="$(FE_IN="$FE" FS_IN="$FS" run eval 'select_target; echo "$FOOTBALL_ENGINE_DIGEST $FOOTBALL_SPORTSBOOK_DIGEST"' 2>&1 | tail -1)"; [ "$out" = "$FE $FS" ] || fail "explicit 4-image target not selected: $out"; pass "explicit 4-image target accepted (backend/frontend + football pair)"
+reset; record4; manifest4; mkdir -p "$tmp/out"; out="$(FR=300 BD_IN= FD_IN= run eval 'select_target; echo "$BACKEND_DIGEST $FRONTEND_DIGEST $FOOTBALL_ENGINE_DIGEST $FOOTBALL_SPORTSBOOK_DIGEST"' 2>&1 | tail -1)"; [ "$out" = "$BD $FD $FE $FS" ] || fail "4-image record digests not taken: $out"; pass "from_deploy_run_id: 4-image record supplies all four digests"
+reset; record4; manifest4; mkdir -p "$tmp/out"; FR=300 BD_IN= FD_IN= run eval 'select_target; verify_release' > "$tmp/o" 2>&1 || { cat "$tmp/o" >&2; fail "4-image record + verify failed"; }
+[ "$(grep -c 'attestation verify' "$tmp/s/calls")" = 4 ] || fail "4-image record rollback must verify all four attestations"
+for ref in "oci://ghcr.io/gnovoab/football-engine@$FE" "oci://ghcr.io/gnovoab/football-sportsbook@$FS"; do grep -qF -- "$ref" "$tmp/s/calls" || fail "4-image record attestation missing $ref"; done
+jq -e --arg fe "ghcr.io/gnovoab/football-engine@$FE" --arg fs "ghcr.io/gnovoab/football-sportsbook@$FS" '.images.football_engine == $fe and .images.football_sportsbook == $fs' "$tmp/out/release.json" > /dev/null || fail "4-image release.json wrong"
+pass "4-image record target: four attestations, revisions and manifest cross-check"
+reset; jq --arg fe "ghcr.io/gnovoab/football-engine@$FE" '.release.images.football_engine = $fe' "$tmp/s/deploy-record.json" > "$tmp/m" && mv "$tmp/m" "$tmp/s/deploy-record.json"; mkdir -p "$tmp/out"
+FR=300 BD_IN= FD_IN= expect_fail "record with only one football image refused" "no complete" run select_target
+reset; jq --arg fe "evil.example/x@sha256:0" --arg fs "evil.example/y@sha256:0" '.release.images.football_engine = $fe | .release.images.football_sportsbook = $fs' "$tmp/s/deploy-record.json" > "$tmp/m" && mv "$tmp/m" "$tmp/s/deploy-record.json"; mkdir -p "$tmp/out"
+FR=300 BD_IN= FD_IN= expect_fail "record with foreign football refs refused" "no complete" run select_target
+reset; mkdir -p "$tmp/out"; FR=300 FE_IN="$FE" FS_IN="$FS" expect_fail "2-image record with explicit football digests refused (no silent mixed-version)" "not both" run select_target
+reset; record4; manifest4; mkdir -p "$tmp/out"; jq 'del(.images.football_sportsbook)' "$tmp/s/manifest.json" > "$tmp/m" && mv "$tmp/m" "$tmp/s/manifest.json"
+FR=300 BD_IN= FD_IN= expect_fail "4-image record with 2-image manifest refused" "does not match" run eval 'select_target; verify_release'
+reset; record4; manifest4; mkdir -p "$tmp/out"; FR=300 BD_IN= FD_IN= run eval 'select_target; verify_release; rollback' > "$tmp/o" 2>&1 || { cat "$tmp/o" >&2; fail "4-image record rollback failed"; }
+[ "$(grep -c 'imgURL=[^"]*%40sha256%3A[0-9a-f]\{64\}"' "$tmp/s/curl-stdin")" = 4 ] || fail "4-image record rollback must trigger four images"
+head -1 "$tmp/s/curl-stdin" | grep -qF "srv-def456?key=SECRETKEYF" && sed -n 2p "$tmp/s/curl-stdin" | grep -qF "srv-fsb222?key=SECRETKEYS" && sed -n 3p "$tmp/s/curl-stdin" | grep -qF "srv-fed111?key=SECRETKEYE" && sed -n 4p "$tmp/s/curl-stdin" | grep -qF "srv-abc123?key=SECRETKEYB" || fail "4-image record rollback order wrong"
+jq -e '.status == "triggered" and .target_from_deploy_run == 300 and .render.football_engine_deploy_id == "dep-fe1" and .render.football_sportsbook_deploy_id == "dep-fs1"' "$tmp/out/record.json" > /dev/null || fail "4-image record rollback record wrong"
+pass "4-image record rollback triggers all four in reverse order and records source run"
+# 4-image rollback: reverse order frontend -> football sportsbook -> football engine -> backend
+reset; manifest4; FE_IN="$FE" FS_IN="$FS" run verify_release > "$tmp/o" 2>&1 || { cat "$tmp/o" >&2; fail "4-image verify failed"; }
+FE_IN="$FE" FS_IN="$FS" run rollback > "$tmp/o" 2>&1 || { cat "$tmp/o" >&2; fail "4-image rollback failed"; }
+! grep -q SECRET "$tmp/o" && ! grep -q SECRET "$tmp/s/calls" && ! grep -q SECRET "$tmp/out/record.json" || fail "4-image rollback leaks a hook"
+[ "$(grep -c 'imgURL=[^"]*%40sha256%3A[0-9a-f]\{64\}"' "$tmp/s/curl-stdin")" = 4 ] || fail "4-image rollback must send four digest refs"
+head -1 "$tmp/s/curl-stdin" | grep -qF "srv-def456?key=SECRETKEYF&imgURL=ghcr.io%2Fgnovoab%2Fcasino-frontend%40sha256%3A" || fail "rollback order 1 must be frontend"
+sed -n 2p "$tmp/s/curl-stdin" | grep -qF "srv-fsb222?key=SECRETKEYS&imgURL=ghcr.io%2Fgnovoab%2Ffootball-sportsbook%40sha256%3A" || fail "rollback order 2 must be football sportsbook"
+sed -n 3p "$tmp/s/curl-stdin" | grep -qF "srv-fed111?key=SECRETKEYE&imgURL=ghcr.io%2Fgnovoab%2Ffootball-engine%40sha256%3A" || fail "rollback order 3 must be football engine"
+sed -n 4p "$tmp/s/curl-stdin" | grep -qF "srv-abc123?key=SECRETKEYB&imgURL=ghcr.io%2Fgnovoab%2Fcasino-backend%40sha256%3A" || fail "rollback order 4 must be backend"
+jq -e --arg fe "ghcr.io/gnovoab/football-engine@$FE" --arg fs "ghcr.io/gnovoab/football-sportsbook@$FS" '.status == "triggered" and .target.images.football_engine == $fe and .target.images.football_sportsbook == $fs and .render.frontend_deploy_id == "dep-front1" and .render.football_sportsbook_deploy_id == "dep-fs1" and .render.football_engine_deploy_id == "dep-fe1" and .render.backend_deploy_id == "dep-back1" and .target_from_deploy_run == null' "$tmp/out/record.json" > /dev/null || fail "4-image rollback record wrong: $(cat "$tmp/out/record.json")"
+pass "4-image rollback triggers frontend -> football sportsbook -> football engine -> backend by digest; record has four deploy ids; no hook leaked"
+# 4-image hooks: required only when football images are active
+reset; manifest4; FE_IN="$FE" FS_IN="$FS" run verify_release > /dev/null 2>&1
+HE= FE_IN="$FE" FS_IN="$FS" expect_fail "missing football engine hook fails closed, names it" "UAT_RENDER_FOOTBALL_ENGINE_HOOK" run rollback
+HS= FE_IN="$FE" FS_IN="$FS" expect_fail "missing football sportsbook hook fails closed, names it" "UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK" run rollback
+[ ! -s "$tmp/s/curl-stdin" ] && [ ! -e "$tmp/out/record.json" ] || fail "no request and no record when a football hook is missing"
+reset; HE= HS= run verify_release > /dev/null 2>&1 && HE= HS= run rollback > /dev/null 2>&1 && pass "2-image rollback works with no football hooks present" || fail "2-image rollback must stay identical"
+# 4-image failure statuses and partial records
+reset; manifest4; FE_IN="$FE" FS_IN="$FS" run verify_release > /dev/null 2>&1; echo 500 > "$tmp/s/curl-code"
+FE_IN="$FE" FS_IN="$FS" expect_fail "4-image frontend failure stops rollback" "frontend: Render answered HTTP 500" run rollback
+jq -e '.status == "frontend-unconfirmed" and .render.frontend_deploy_id == null and .render.football_sportsbook_deploy_id == null and .render.football_engine_deploy_id == null and .render.backend_deploy_id == null' "$tmp/out/record.json" > /dev/null || fail "4-image frontend-unconfirmed record wrong"
+[ "$(grep -c '^curl' "$tmp/s/calls")" = 1 ] || fail "nothing triggered after frontend failure"
+reset; manifest4; FE_IN="$FE" FS_IN="$FS" run verify_release > /dev/null 2>&1; printf '200\n503\n' > "$tmp/s/curl-code"
+FE_IN="$FE" FS_IN="$FS" expect_fail "4-image sportsbook failure stops rollback" "football_sportsbook: Render answered HTTP 503" run rollback
+jq -e '.status == "partial" and .render.frontend_deploy_id == "dep-front1" and .render.football_sportsbook_deploy_id == null and .render.football_engine_deploy_id == null and .render.backend_deploy_id == null' "$tmp/out/record.json" > /dev/null || fail "4-image partial after sportsbook failure wrong"
+[ "$(wc -l < "$tmp/s/curl-stdin" | tr -d ' ')" = 2 ] || fail "must stop after failed sportsbook request"
+reset; manifest4; FE_IN="$FE" FS_IN="$FS" run verify_release > /dev/null 2>&1; printf '200\n200\n503\n' > "$tmp/s/curl-code"
+FE_IN="$FE" FS_IN="$FS" expect_fail "4-image engine failure stops rollback" "football_engine: Render answered HTTP 503" run rollback
+jq -e '.status == "partial" and .render.frontend_deploy_id == "dep-front1" and .render.football_sportsbook_deploy_id == "dep-fs1" and .render.football_engine_deploy_id == null and .render.backend_deploy_id == null' "$tmp/out/record.json" > /dev/null || fail "4-image partial after engine failure wrong"
+[ "$(wc -l < "$tmp/s/curl-stdin" | tr -d ' ')" = 3 ] || fail "must stop after failed engine request"
+reset; manifest4; FE_IN="$FE" FS_IN="$FS" run verify_release > /dev/null 2>&1; printf '200\n200\n200\n503\n' > "$tmp/s/curl-code"
+FE_IN="$FE" FS_IN="$FS" expect_fail "4-image backend failure stops rollback" "backend: Render answered HTTP 503" run rollback
+jq -e '.status == "partial" and .render.frontend_deploy_id == "dep-front1" and .render.football_sportsbook_deploy_id == "dep-fs1" and .render.football_engine_deploy_id == "dep-fe1" and .render.backend_deploy_id == null' "$tmp/out/record.json" > /dev/null || fail "4-image partial after backend failure wrong"
+reset; manifest4; FE_IN="$FE" FS_IN="$FS" run verify_release > /dev/null 2>&1; printf '200\nfail\n' > "$tmp/s/curl-code"
+FE_IN="$FE" FS_IN="$FS" expect_fail "4-image sportsbook transport failure withholds detail" "detail withheld" run rollback
+jq -e '.status == "partial" and .render.frontend_deploy_id == "dep-front1" and .render.football_sportsbook_deploy_id == null' "$tmp/out/record.json" > /dev/null || fail "4-image transport partial wrong"
+pass "4-image failure paths: frontend-unconfirmed / partial with per-service ids, stops at first failure"
+# 4-image attestation and run binding
+reset; manifest4; jq -n '[{verificationResult:{signature:{certificate:{buildSignerURI:"https://github.com/gnovoab/online-casino/.github/workflows/uat-release.yml@refs/heads/main",runInvocationURI:"https://github.com/gnovoab/online-casino/actions/runs/9999/attempts/1"}}}}]' > "$tmp/s/att-football_sportsbook.json"
+FE_IN="$FE" FS_IN="$FS" expect_fail "4-image football attestation from another release run refused" "different release runs" run verify_release
+reset; manifest4; jq 'del(.images.football_sportsbook)' "$tmp/s/manifest.json" > "$tmp/m" && mv "$tmp/m" "$tmp/s/manifest.json"
+FE_IN="$FE" FS_IN="$FS" expect_fail "4-image manifest missing football digest refused" "does not match" run verify_release
 echo "ALL PASS"

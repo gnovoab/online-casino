@@ -5,6 +5,49 @@ set -euo pipefail
 die() { echo "uat-release: $*" >&2; exit 1; }
 REQUIRED_CHECKS="backend frontend security frontend-image"
 CI_WORKFLOW="casino-ci.yml"
+CI_FOOTBALL_WORKFLOW="football-ci.yml"
+REQUIRED_CHECKS_FOOTBALL="football-engine football-sportsbook football-contracts football-security"
+# Declarative service catalogue (ai-task-board#438/#435): role|GHCR image name|build context|Dockerfile|target|Render hook env.
+SERVICE_CATALOGUE='backend|casino-backend|casino/backend|casino/backend/Dockerfile|runtime|UAT_RENDER_BACKEND_HOOK
+frontend|casino-frontend|casino/frontend|casino/frontend/Dockerfile||UAT_RENDER_FRONTEND_HOOK
+football_engine|football-engine|virtual-sports/football|virtual-sports/football/engine/backend/Dockerfile|runtime|UAT_RENDER_FOOTBALL_ENGINE_HOOK
+football_sportsbook|football-sportsbook|virtual-sports/football|virtual-sports/football/sportsbook/backend/Dockerfile|runtime|UAT_RENDER_FOOTBALL_SPORTSBOOK_HOOK'
+SERVICES="backend frontend football_engine football_sportsbook"
+DEPLOY_ORDER="backend football_engine football_sportsbook frontend"
+# svc_field <role> <image|context|dockerfile|target|hook>: one catalogue field; unknown role or field dies.
+svc_field() {
+  local role="$1" field="$2" r img ctx df tgt hook
+  while IFS='|' read -r r img ctx df tgt hook; do
+    [ "$r" = "$role" ] || continue
+    case "$field" in
+      image) printf '%s' "$img" ;; context) printf '%s' "$ctx" ;; dockerfile) printf '%s' "$df" ;;
+      target) printf '%s' "$tgt" ;; hook) printf '%s' "$hook" ;; *) die "unknown catalogue field: $field" ;;
+    esac
+    return 0
+  done <<EOF
+$SERVICE_CATALOGUE
+EOF
+  die "unknown service: $role"
+}
+# env_key <role>: uppercase role for env var names (Bash 3.2 has no ${x^^}).
+env_key() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
+# svc_env <role> <suffix>: value of <ROLE>_<SUFFIX> or empty.
+svc_env() { local k; k="$(env_key "$1")_$2"; printf '%s' "${!k:-}"; }
+# selected_services: active roles in deploy order (4 with the football pair, else the 2-image baseline); dies on a lone football digest.
+selected_services() {
+  local fe fs; fe="$(svc_env football_engine DIGEST)"; fs="$(svc_env football_sportsbook DIGEST)"
+  if [ -n "$fe" ] && [ -n "$fs" ]; then echo "$DEPLOY_ORDER"; elif [ -z "$fe" ] && [ -z "$fs" ]; then echo "backend frontend"; else die "football_engine_digest and football_sportsbook_digest must be given together (both or neither)"; fi
+}
+# reverse_services: active roles in rollback order (reverse of deploy).
+reverse_services() { local s out=""; for s in $(selected_services); do out="$s${out:+ $out}"; done; echo "$out"; }
+# check_digest_pair <engine> <sportsbook>: football digests are both or neither, both well formed.
+check_digest_pair() {
+  local fe="$1" fs="$2"
+  if [ -n "$fe" ] || [ -n "$fs" ]; then
+    [ -n "$fe" ] && [ -n "$fs" ] || die "football_engine_digest and football_sportsbook_digest must be given together (both or neither)"
+    validate_digest "$fe"; validate_digest "$fs"
+  fi
+}
 # validate_sha <value>: exactly 40 lowercase hex.
 validate_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || die "git sha input must be 40 lowercase hex characters"; }
 
@@ -26,12 +69,13 @@ window() {
 }
 # guard: main ref and window, first in every job (a re-run or delayed approval must not outlive the window).
 guard() { [ "${GITHUB_REF:-}" = refs/heads/main ] || die "must run from refs/heads/main"; TODAY="$(date -u +%F)" window; }
-# resolve: validate the push job digests (BACKEND_DIGEST FRONTEND_DIGEST), print step outputs <n>_name, <n>_digest, <n>_ref.
+# resolve: validate the push job digests of all four catalogue services, print step outputs <role>_name, <role>_digest, <role>_ref.
 resolve() {
-  local p
-  validate_digest "${BACKEND_DIGEST:-}"; validate_digest "${FRONTEND_DIGEST:-}"
-  for p in backend:"$BACKEND_DIGEST" frontend:"$FRONTEND_DIGEST"; do
-    echo "${p%%:*}_name=$(image_name "${p%%:*}")" "${p%%:*}_digest=${p#*:}" "${p%%:*}_ref=$(image_name "${p%%:*}")@${p#*:}" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+  local n d
+  for n in $SERVICES; do
+    d="$(svc_env "$n" DIGEST)"
+    validate_digest "$d"
+    echo "${n}_name=$(image_name "$n")" "${n}_digest=$d" "${n}_ref=$(image_name "$n")@$d" | tr ' ' '\n' >> "$GITHUB_OUTPUT"
   done
 }
 # check_pins <Dockerfile> <expected external FROM count>: every non-alias FROM must be image@sha256:<64 hex>; fails closed.
@@ -50,29 +94,39 @@ check_pins() {
     END { print n + 0; exit bad }' "$1")" || die "$1 has an FROM that is not digest-pinned (separate prerequisite PR, not fixed here)"
   [ "$n" = "$2" ] || die "$1 has $n external FROM lines, expected $2"
 }
-# select_run <runs.json> <sha>: prints the id of the latest completed push run on main for the exact sha.
+# select_run <runs.json> <sha> [workflow]: prints the id of the latest completed push run on main for the exact sha.
 select_run() {
   local id
   id="$(jq -r --arg s "$2" '[.workflow_runs[]? | select(.head_sha == $s and .event == "push" and .head_branch == "main" and .status == "completed")]
     | sort_by(.run_number) | last | .id // empty' "$1")"
-  [[ "$id" =~ ^[0-9]+$ ]] || die "no completed $CI_WORKFLOW push run on main for $2"
+  [[ "$id" =~ ^[0-9]+$ ]] || die "no completed ${3:-$CI_WORKFLOW} push run on main for $2"
   echo "$id"
 }
-# gates <runs.json> <jobs.json> <sha> [backend.log]: each required check must be exactly one job, success, for the exact sha.
+# gates <casino_runs.json> <casino_jobs.json> <sha> <football_runs.json> <football_jobs.json> [backend.log]:
+# casino-ci and football-ci each need a completed push run on main for the exact sha with every required check exactly one, success.
 # Prints evidence JSON; records, never judges, Gradle cache replay of test/pitest (#314 is OPEN).
 gates() {
-  local runs="$1" jobs="$2" sha="$3" log="${4:-}" id c bad="" tout pout
+  local runs="$1" jobs="$2" sha="$3" fruns="$4" fjobs="$5" log="${6:-}" id fid c bad="" tout pout
   id="$(select_run "$runs" "$sha")" || exit 1
   for c in $REQUIRED_CHECKS; do
     [ "$(jq -r --arg c "$c" '[.jobs[]? | select(.name == $c)] | map(.conclusion) | . == ["success"]' "$jobs")" = true ] || bad="$bad $c"
   done
   [ -z "$bad" ] || die "required checks not successful (or not exactly one) for $sha:$bad"
+  fid="$(select_run "$fruns" "$sha" "$CI_FOOTBALL_WORKFLOW")" || exit 1
+  bad=""
+  for c in $REQUIRED_CHECKS_FOOTBALL; do
+    [ "$(jq -r --arg c "$c" '[.jobs[]? | select(.name == $c)] | map(.conclusion) | . == ["success"]' "$fjobs")" = true ] || bad="$bad $c"
+  done
+  [ -z "$bad" ] || die "required $CI_FOOTBALL_WORKFLOW checks not successful (or not exactly one) for $sha:$bad"
   tout="not-recorded"; pout="not-recorded"
   if [ -n "$log" ] && [ -s "$log" ]; then tout="$(gradle_outcome "$log" test)"; pout="$(gradle_outcome "$log" pitest)"; fi
-  jq -n --arg id "$id" --arg t "$tout" --arg p "$pout" --slurpfile runs "$runs" --slurpfile jobs "$jobs" --arg req "$REQUIRED_CHECKS" '
+  jq -n --arg id "$id" --arg fid "$fid" --arg t "$tout" --arg p "$pout" --slurpfile runs "$runs" --slurpfile jobs "$jobs" --slurpfile fruns "$fruns" --slurpfile fjobs "$fjobs" --arg req "$REQUIRED_CHECKS" --arg freq "$REQUIRED_CHECKS_FOOTBALL" '
     ($runs[0].workflow_runs[] | select(.id == ($id | tonumber))) as $r
+    | ($fruns[0].workflow_runs[] | select(.id == ($fid | tonumber))) as $fr
     | { ci_workflow: "casino-ci.yml", ci_run_id: $r.id, ci_run_attempt: $r.run_attempt, ci_run_conclusion: $r.conclusion,
         checks: [ $jobs[0].jobs[] | select(.name as $n | ($req | split(" ") | index($n))) | {name, job_id: .id, conclusion, completed_at} ],
+        football_ci: { workflow: "football-ci.yml", run_id: $fr.id, run_attempt: $fr.run_attempt, run_conclusion: $fr.conclusion,
+          checks: [ $fjobs[0].jobs[] | select(.name as $n | ($freq | split(" ") | index($n))) | {name, job_id: .id, conclusion, completed_at} ] },
         backend_gradle: {test: $t, pitest: $p},
         policy_note: "recorded evidence only; Pitest gate policy is an open owner decision (#255, #314)" }'
 }
@@ -90,19 +144,20 @@ gradle_outcome() {
     *) echo unrecognised ;;
   esac
 }
-# image_name <backend|frontend>: ghcr.io/<lowercase owner>/casino-<name> (no tag, no digest). Env: REGISTRY_OWNER.
-image_name() { echo "ghcr.io/$(printf '%s' "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')/casino-$1"; }
-# build <backend|frontend> <context> <push|local>: push mode pushes BY DIGEST, no tag (tag_image adds :sha last); local builds, pushes nothing.
-# Env: REGISTRY_OWNER SHA RUN_ID OUT_DIR. Writes $OUT_DIR/<name>.digest; push mode checks the digest resolves.
+# image_name <role>: ghcr.io/<lowercase owner>/<catalogue image name> (no tag, no digest). Env: REGISTRY_OWNER.
+image_name() { echo "ghcr.io/$(printf '%s' "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')/$(svc_field "$1" image)"; }
+# build <role> <context> <dockerfile> <push|local>: passes the catalogued Dockerfile (--file) to buildx; push mode pushes BY DIGEST, no tag (tag_image adds :sha last); local builds, pushes nothing.
+# Env: REGISTRY_OWNER SHA RUN_ID OUT_DIR. Writes $OUT_DIR/<role>.digest; push mode checks the digest resolves.
 build() {
-  local name="$1" ctx="$2" mode="$3" ref meta digest
+  local name="$1" ctx="$2" df="$3" mode="$4" ref meta digest target
   validate_sha "$SHA"; [[ "$RUN_ID" =~ ^[0-9]+$ ]] || die "bad RUN_ID"
   ref="$(image_name "$name")"
+  target="$(svc_field "$name" target)"
   meta="$OUT_DIR/build-$name.json"
-  set -- buildx build --progress=plain --provenance=mode=min --metadata-file "$meta" \
+  set -- buildx build --progress=plain --provenance=mode=min --metadata-file "$meta" --file "$df" \
     --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.source=https://github.com/gnovoab/online-casino"
   [ "$name" != frontend ] || set -- "$@" --build-arg "GIT_SHA=$SHA" --build-arg "RELEASE_RUN_ID=$RUN_ID"
-  [ "$name" != backend ] || set -- "$@" --target runtime
+  [ -z "$target" ] || set -- "$@" --target "$target"
   if [ "$mode" = push ]; then set -- "$@" -o "type=image,name=$ref,push-by-digest=true,name-canonical=true,push=true"; else set -- "$@" -o "type=image,name=$ref:$SHA,push=false"; fi
   docker "$@" "$ctx" || die "$name: docker build failed"
   [ "$mode" = push ] || { echo "local-only" > "$OUT_DIR/$name.digest"; return 0; }
@@ -137,10 +192,10 @@ tag_state() {
     die "lookup of $ref failed, refusing to tag blind: ${c:-no output}"
   fi
 }
-# assert_tag_free: push job, before any build or write: :SHA must not exist at ANY digest for either image. Env: REGISTRY_OWNER SHA.
+# assert_tag_free: push job, before any build or write: :SHA must not exist at ANY digest for any catalogue image. Env: REGISTRY_OWNER SHA.
 assert_tag_free() {
   local n cur; validate_sha "${SHA:-}"
-  for n in backend frontend; do
+  for n in $SERVICES; do
     cur="$(tag_state "$(image_name "$n"):$SHA")" || exit 1
     [ -z "$cur" ] || die "$n: $(image_name "$n"):$SHA already exists at $cur; a published sha is never released again; re-run failed jobs on the same run, or see casino/docs/uat-release-recovery.md"
   done
@@ -154,26 +209,39 @@ tag_image() {
   cur="$(tag_state "$ref:$SHA")" || exit 1
   [ "$cur" = "$2" ] || die "$1: $ref:$SHA resolves to ${cur:-nothing}, not the attested $2"
 }
-# require_attestations: both ids (BACKEND_ATTESTATION FRONTEND_ATTESTATION) non-empty; called before the first tag and for the manifest.
-require_attestations() { [ -n "${BACKEND_ATTESTATION:-}" ] && [ -n "${FRONTEND_ATTESTATION:-}" ] || die "manifest needs both attestation ids"; }
-# manifest: JSON on stdout. Env: SHA RUN_ID RUN_ATTEMPT DRY_RUN GATES_JSON REGISTRY_OWNER NOW
-# WORKFLOW_SHA BACKEND_DIGEST FRONTEND_DIGEST (empty on dry run) BACKEND_ATTESTATION FRONTEND_ATTESTATION (both required unless dry run).
+# require_attestations: every active image (selected_services) has a non-empty <ROLE>_ATTESTATION; before the first tag and for the manifest.
+require_attestations() {
+  local n
+  for n in $(selected_services); do
+    [ -n "$(svc_env "$n" ATTESTATION)" ] || die "manifest needs attestation ids for $n"
+  done
+}
+# manifest: JSON on stdout. Env: SHA RUN_ID RUN_ATTEMPT DRY_RUN GATES_JSON REGISTRY_OWNER NOW WORKFLOW_SHA
+# <ROLE>_DIGEST (empty on dry run) and <ROLE>_ATTESTATION (required for active images unless dry run). Schema 2.0: optional
+# football_engine / football_sportsbook entries added when given; existing 2-image manifests (schema 1.0/2.0) stay valid for readers.
 manifest() {
-  local own; own="$(printf '%s' "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')"
+  local bd fd fed fsd
   validate_sha "$SHA"; validate_sha "${WORKFLOW_SHA:-}"
+  bd="$(svc_env backend DIGEST)"; fd="$(svc_env frontend DIGEST)"
+  fed="$(svc_env football_engine DIGEST)"; fsd="$(svc_env football_sportsbook DIGEST)"
+  check_digest_pair "$fed" "$fsd"
   if [ "$DRY_RUN" = false ]; then
-    validate_digest "${BACKEND_DIGEST:-}"; validate_digest "${FRONTEND_DIGEST:-}"
+    validate_digest "${bd:-}"; validate_digest "${fd:-}"
     require_attestations
   fi
-  jq -n --arg sha "$SHA" --arg run "$RUN_ID" --arg att "$RUN_ATTEMPT" --argjson dry "$DRY_RUN" --arg own "$own" --arg now "$NOW" --arg wsha "$WORKFLOW_SHA" \
-    --arg bd "${BACKEND_DIGEST:-}" --arg fd "${FRONTEND_DIGEST:-}" --arg ba "${BACKEND_ATTESTATION:-}" --arg fa "${FRONTEND_ATTESTATION:-}" \
+  jq -n --arg sha "$SHA" --arg run "$RUN_ID" --arg att "$RUN_ATTEMPT" --argjson dry "$DRY_RUN" --arg now "$NOW" --arg wsha "$WORKFLOW_SHA" \
+    --arg bn "$(image_name backend)" --arg fn "$(image_name frontend)" --arg fen "$(image_name football_engine)" --arg fsn "$(image_name football_sportsbook)" \
+    --arg bd "$bd" --arg fd "$fd" --arg fed "$fed" --arg fsd "$fsd" \
+    --arg ba "$(svc_env backend ATTESTATION)" --arg fa "$(svc_env frontend ATTESTATION)" --arg fea "$(svc_env football_engine ATTESTATION)" --arg fsa "$(svc_env football_sportsbook ATTESTATION)" \
     --argjson gates "$GATES_JSON" '
-    def img($n; $d; $a): if $d == "" then null else {ref: ("ghcr.io/" + $own + "/casino-" + $n + "@" + $d), digest: $d, tag: $sha, attestation_id: (if $a == "" then null else $a end)} end;
-    { schema_version: "1.0", kind: "uat-release-manifest", dry_run: $dry,
+    def img($r; $d; $a): if $d == "" then null else {ref: ($r + "@" + $d), digest: $d, tag: $sha, attestation_id: (if $a == "" then null else $a end)} end;
+    { schema_version: "2.0", kind: "uat-release-manifest", dry_run: $dry,
       source: {repository: "gnovoab/online-casino", git_sha: $sha, ref: "refs/heads/main"},
       workflow: {path: ".github/workflows/uat-release.yml", sha: $wsha, run_id: ($run | tonumber), run_attempt: ($att | tonumber)},
       created_at: $now,
-      images: {backend: img("backend"; $bd; $ba), frontend: img("frontend"; $fd; $fa)},
+      images: ({backend: img($bn; $bd; $ba), frontend: img($fn; $fd; $fa)}
+        + (if $fed != "" then {football_engine: img($fen; $fed; $fea)} else {} end)
+        + (if $fsd != "" then {football_sportsbook: img($fsn; $fsd; $fsa)} else {} end)),
       gates: $gates,
       deploy: null, smoke: null, rollback_target: null }'
 }
