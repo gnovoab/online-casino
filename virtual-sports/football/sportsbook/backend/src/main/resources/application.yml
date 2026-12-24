@@ -21,6 +21,8 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     admin:
       auto-create: ${KAFKA_ADMIN_AUTO_CREATE:false}
+    properties:
+      security.protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
     consumer:
       group-id: virtual-football-sportsbook-v1
       auto-offset-reset: earliest
@@ -107,7 +109,7 @@ football:
   auth:
     jwks-uri: ${CASINO_JWKS_URI:http://localhost:8080/.well-known/jwks.json}
     issuer: ${CASINO_JWT_ISSUER:https://casino.gnovoab.com}
-    audience: casino-api
+    audience: ${CASINO_JWT_AUDIENCE:casino-api}
     connect-timeout: ${CASINO_JWKS_CONNECT_TIMEOUT:1s}
     read-timeout: ${CASINO_JWKS_READ_TIMEOUT:2s}
     jwks-max-age: ${CASINO_JWKS_MAX_AGE:300s}
