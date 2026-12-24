@@ -96,8 +96,14 @@ class AccountsScenarioIntegrationTest {
   @Autowired private ComplianceAuditLogRepository complianceAuditLogRepository;
   @Autowired private AccountLoginRateLimiter accountLoginRateLimiter;
   @Autowired private SelfExclusionExpiryIntegrationTest.MutableClock mutableClock;
-  @MockitoBean private GamstopPort gamstopPort;
-  @MockitoSpyBean private PasswordEncoder passwordEncoder;
+
+  @MockitoBean
+  @SuppressWarnings("NullAway.Init")
+  private GamstopPort gamstopPort;
+
+  @MockitoSpyBean
+  @SuppressWarnings("NullAway.Init")
+  private PasswordEncoder passwordEncoder;
 
   @BeforeEach
   void setUp() {
