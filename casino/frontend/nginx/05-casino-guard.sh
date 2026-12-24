@@ -44,11 +44,19 @@ case "$origin" in *[!a-z0-9.:/-]*) die "CASINO_ALLOWED_ORIGIN has forbidden char
 printf '%s\n' "$origin" | grep -Eq '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' || die "CASINO_ALLOWED_ORIGIN is not an https origin"
 
 # 3. Template filter must be exactly the variable list, so env substitution cannot widen (N2).
-[ "${NGINX_ENVSUBST_FILTER:-}" = '^(BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$' ] || die "NGINX_ENVSUBST_FILTER was changed"
+[ "${NGINX_ENVSUBST_FILTER:-}" = '^(BACKEND_HOST|FOOTBALL_BACKEND_HOST|CASINO_ALLOWED_ORIGIN|NGINX_LOCAL_RESOLVERS)$' ] || die "NGINX_ENVSUBST_FILTER was changed"
 
 # 4. Environment marker allowlist: uat or empty (unset counts as empty); anything else fails.
 env="${CASINO_ENVIRONMENT:-}"
 case "$env" in "" | uat) ;; *) die "CASINO_ENVIRONMENT must be uat or empty" ;; esac
+
+# 4b. FOOTBALL_BACKEND_HOST: optional in every environment (empty is allowed and the Football routes
+# return 502 per route). When non-empty it must equal the exact pinned Football Sportsbook host;
+# fail closed otherwise without logging the value (#439/#435/#451).
+fb="${FOOTBALL_BACKEND_HOST:-}"
+if [ -n "$fb" ] && [ "$fb" != 'football-uat-sportsbook.onrender.com' ]; then
+  die "FOOTBALL_BACKEND_HOST is not the pinned Football Sportsbook host"
+fi
 
 # 5. Exactly one marker element, and exactly one empty marker, in the built index.html.
 [ -f "$SRC" ] || die "built index.html is missing"

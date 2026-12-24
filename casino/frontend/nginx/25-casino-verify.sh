@@ -14,4 +14,9 @@ V6='\[[0-9a-f:]+(%[A-Za-z0-9_.-]+)?\]'
 [ "$(grep -cE '^[[:space:]]*resolver ' "$F")" = 1 ] || die "resolver line count is not 1"
 grep -Eq "^[[:space:]]*resolver (($IP|$V6)[[:space:]]+)+valid=30s ipv6=off;\$" "$F" || die "resolver line is malformed"
 grep -Eq '^[[:space:]]*set \$backend_host "[a-z0-9]([a-z0-9-]*[a-z0-9])?\.onrender\.com";$' "$F" || die "backend host line is malformed"
+# Football Sportsbook host: exactly one line. Empty is allowed in every environment (Football
+# routes return 502 per route); a non-empty value must be the exact pinned Sportsbook host
+# (#439/#435/#451).
+[ "$(grep -cE '^[[:space:]]*set \$football_backend_host ' "$F")" = 1 ] || die "football backend host line count is not 1"
+grep -Eq '^[[:space:]]*set \$football_backend_host ("football-uat-sportsbook\.onrender\.com"|"");$' "$F" || die "football backend host line is malformed"
 echo "casino-verify: ok"

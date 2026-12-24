@@ -1,4 +1,4 @@
-# Rendered at container start; ONLY the three NGINX_ENVSUBST_FILTER variables are substituted.
+# Rendered at container start; ONLY the four NGINX_ENVSUBST_FILTER variables are substituted.
 # The edge Origin match is CASE-INSENSITIVE (nginx map string keys ignore case); the exact,
 # case-sensitive Origin check is the backend CORS filter's. The edge only drops clearly foreign Origins.
 # Same-origin /v1/ proxy to the Render backend (ADR-005 cookies stay host-only). No proxy_cache.
@@ -15,8 +15,16 @@ server {
   resolver ${NGINX_LOCAL_RESOLVERS} valid=30s ipv6=off;
   resolver_timeout 5s;
   set $backend_host "${BACKEND_HOST}";
+  set $football_backend_host "${FOOTBALL_BACKEND_HOST}";
   include /etc/nginx/snippets/security-headers.conf;
   error_page 502 504 /_upstream_error;
+
+  # Reject path parameters (semicolon) before location selection, fail closed. Tomcat strips
+  # ";" path parameters and resolves "..;" so `/v1/internal;...` must not fall through to /v1/
+  # and `/v1/bets/..;/...` must not enter the Sportsbook locations. $uri is the normalized path
+  # (percent-decoded, dot-segments resolved); also catch semicolons percent-encoded once or
+  # repeatedly ("%3B", "%253B", ...). Query strings are not inspected (#439, Security #446).
+  if ($uri ~* ";|%(25)*3b") { return 404; }
 
   location = /healthz {
     access_log off;
@@ -46,6 +54,41 @@ server {
     try_files $uri =404;
   }
 
+  # Edge deny for the CASINO internal service endpoints (ADR-007, ADR-008 s5, ai-task-board#439).
+  # Exact and prefix on the normalized path; takes precedence over the /v1/ proxy below. This deny
+  # covers the frontend path only: the backend's public *.onrender.com URL is still reachable
+  # directly (ADR-008 s2). In UAT internal services are initially disabled/deny-all
+  # (casino.security.internal-services.enabled=false); enabling them is a separate
+  # owner-risk-accepted change with backend service-JWT controls, not a claim made here.
+  location = /v1/internal {
+    include /etc/nginx/snippets/security-headers.conf;
+    return 404;
+  }
+
+  location ^~ /v1/internal/ {
+    include /etc/nginx/snippets/security-headers.conf;
+    return 404;
+  }
+
+  # Same-origin Football Sportsbook routes (ai-task-board#439, ADR-008 s2/s5, REQ-FB-030).
+  # Exact matches only for /v1/matches and /v1/bets: the Engine API paths
+  # (/v1/matches/active, /v1/matches/{seriesId}/snapshot) are NOT Sportsbook routes and stay on
+  # /v1/ -> $backend_host. All other /v1/ paths keep their existing backend routing.
+  location = /v1/matches {
+    include /etc/nginx/snippets/football-proxy.conf;
+    include /etc/nginx/snippets/security-headers.conf;
+  }
+
+  location = /v1/bets {
+    include /etc/nginx/snippets/football-proxy.conf;
+    include /etc/nginx/snippets/security-headers.conf;
+  }
+
+  location ^~ /v1/bets/ {
+    include /etc/nginx/snippets/football-proxy.conf;
+    include /etc/nginx/snippets/security-headers.conf;
+  }
+
   location /v1/ {
     if ($casino_origin_ok = 0) { return 403; }
     client_max_body_size 16k;
@@ -62,6 +105,16 @@ server {
     proxy_set_header X-Forwarded-Port "";
     proxy_set_header X-Forwarded-Prefix "";
     proxy_set_header X-Forwarded-Ssl "";
+    proxy_set_header X-Forwarded-Server "";
+    proxy_set_header X-Forwarded-By "";
+    proxy_set_header X-Forwarded-User "";
+    proxy_set_header By "";
+    proxy_set_header X-Original-URL "";
+    proxy_set_header X-Original-URI "";
+    proxy_set_header X-Original-Host "";
+    proxy_set_header X-Original-Proto "";
+    proxy_set_header X-Original-For "";
+    proxy_set_header X-Original-Remote-Addr "";
     proxy_connect_timeout 5s;
     proxy_read_timeout 120s;
     proxy_next_upstream_tries 2;
