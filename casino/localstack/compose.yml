@@ -65,6 +65,7 @@ services:
     volumes:
       - slot_secrets:/slot
       - wallet_public:/public
+      - tls:/tls
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -85,6 +86,17 @@ services:
         chown appuser DB_PASSWORD FLYWAY_DB_PASSWORD "$$key"
         chmod 400 DB_PASSWORD FLYWAY_DB_PASSWORD "$$key"
         chmod 444 /public/*
+        # Self-signed, this address only. Kept by ROTATE so a browser exception stays valid.
+        cd /tls
+        if [ ! -s tls.crt ] || [ ! -s tls.key ]; then
+          openssl req -x509 -newkey rsa:2048 -nodes -days 397 -subj "/CN=127.0.0.1" \
+            -addext "subjectAltName=IP:127.0.0.1" -addext "extendedKeyUsage=serverAuth" \
+            -keyout tls.key -out tls.crt 2>/dev/null
+        fi
+        # 101 is the nginx user of the web image.
+        chown 101 tls.key
+        chmod 400 tls.key
+        chmod 444 tls.crt
 
   db:
     <<: *hardening
@@ -163,7 +175,7 @@ services:
       CASINO_LOCAL_WALLET_PUBLIC_KEY_DIR: /run/wallet-public
       CASINO_LOCAL_WALLET_SLOT_ENGINE_ENABLED: "true"
       CASINO_PREVIEW_ENABLED: "true"
-      CASINO_ALLOWED_ORIGIN: http://127.0.0.1:14280
+      CASINO_ALLOWED_ORIGIN: https://127.0.0.1:14280
       SERVER_PORT: "18080"
       DB_URL: jdbc:postgresql://127.0.0.1:5432/casino
       DB_USER: casino
@@ -230,6 +242,8 @@ services:
     <<: *hardening
     image: casino-local-web
     pull_policy: never
+    volumes:
+      - tls:/run/tls:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -239,7 +253,7 @@ services:
       slot:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "wget", "--no-check-certificate", "-q", "-O", "/dev/null", "https://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -259,3 +273,4 @@ volumes:
   secrets:
   slot_secrets:
   wallet_public:
+  tls:

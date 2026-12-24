@@ -3,7 +3,8 @@
 CASINO core (Postgres, backend, built frontend) and slot-engine running on the local Docker daemon until stopped.
 `PLAY` credits and synthetic identities only. Agents operate it; the owner only opens the URL.
 
-**URL: http://127.0.0.1:14280** (`localhost:14280` redirects there). Register your own login on the
+**URL: https://127.0.0.1:14280** (plain `http` redirects there). The certificate is self-signed, so
+the browser warns once: choose Advanced, then proceed. Register your own login on the
 site: there are no seeded accounts.
 
 ```bash
@@ -33,7 +34,7 @@ site: there are no seeded accounts.
   never routes `/v1/internal/`.
 - `secrets` (casino DB password, identity pepper) is never rotated. Service keys and slot DB
   passwords are in `slot_secrets` and `wallet_public`; `rotate-keys` replaces them.
-- Play slots at http://127.0.0.1:14280/games/slots/classic-3reel.
+- Play slots at https://127.0.0.1:14280/games/slots/classic-3reel.
 - Volumes `casino-local_pgdata` and `casino-local_secrets` survive `stop`, `redeploy` and `recover`.
   Secrets are generated on first start and never leave the volume. To discard all data (destroys
   every account), stop the stack and remove both volumes together. If a secret is missing while
@@ -45,10 +46,8 @@ site: there are no seeded accounts.
 ## Known limits
 
 - JWT keys are ephemeral (a `preview` rule): a backend restart invalidates access tokens.
-- **A page reload signs you out in Chrome and Safari** (tested with Chromium and WebKit engines);
-  Firefox keeps the session. The refresh cookie is `Secure` with a `__Secure-` prefix and this stack
-  is plain HTTP on loopback. Navigating inside the app keeps you signed in (access token in memory,
-  15 minutes). Cookie rules are deliberately unchanged; fixing this needs TLS on loopback.
+- TLS is there for the refresh cookie (`Secure`, `__Secure-` prefix): Chromium and WebKit drop it
+  over plain HTTP, so a reload signed the player out. The certificate lives in the `tls` volume.
 - The wallet page on `main` says "coming soon" (UI in online-casino#96 and follow-ups). Balance and
   deposit work through the API only.
 - Self-exclusion matches on name, date of birth and postcode, so it covers every account with the
