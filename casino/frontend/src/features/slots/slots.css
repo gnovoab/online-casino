@@ -27,3 +27,24 @@
   border: 3px solid var(--casino-color-brand-primary);
   background: var(--casino-color-brand-subtle);
 }
+.slot-paylines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--casino-spacing-4);
+  padding: 0;
+  list-style: none;
+}
+.slot-diagram {
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: center;
+}
+.slot-diagram td {
+  width: var(--casino-spacing-6);
+  height: var(--casino-spacing-6);
+  border: 1px solid var(--casino-color-border-default);
+}
+.slot-diagram .slot-diagram-on {
+  border: 3px solid var(--casino-color-brand-primary);
+  background: var(--casino-color-brand-subtle);
+}
