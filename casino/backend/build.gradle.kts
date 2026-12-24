@@ -192,6 +192,9 @@ tasks.check {
 }
 
 pitest {
+    // ai-task-board#255: 1.22.1 crashes its minions redefining records with annotated components
+    // during any mutation run; 1.25.9 fixes that (verified by the #108 trial, zero RUN_ERROR).
+    pitestVersion.set("1.25.9")
     junit5PluginVersion.set("1.2.1")
     targetClasses.set(listOf("com.gnovoab.casino.player.*", "com.gnovoab.casino.wallet.*", "com.gnovoab.casino.shared.security.*"))
     excludedTestClasses.set(listOf("*IntegrationTest", "*OpenApi*Test"))
