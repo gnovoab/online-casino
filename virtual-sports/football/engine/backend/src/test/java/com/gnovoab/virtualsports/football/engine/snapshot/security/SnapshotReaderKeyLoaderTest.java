@@ -55,6 +55,31 @@ class SnapshotReaderKeyLoaderTest {
     SnapshotProperties disabled = new SnapshotProperties(false, "aud", 60, 120, 0, Map.of());
 
     assertThat(SnapshotReaderKeyLoader.load(disabled)).isEmpty();
+    assertThat(SnapshotReaderKeyLoader.load(disabledApi(""))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("disabled snapshot toggle still validates supplied keys and loads none of them")
+  void disabledSnapshotValidatesSuppliedKeys() {
+    String valid = JwtTestSupport.publicKeysJson("kid-1", KEYS.getPublic());
+    assertThat(SnapshotReaderKeyLoader.load(disabledApi(valid))).isEmpty();
+
+    String weak =
+        JwtTestSupport.publicKeysJson("weak", JwtTestSupport.rsaKeyPair(1024).getPublic());
+    for (String invalid : new String[] {"not-json", "{}", "{\"kid-1\":\"nope\"}", weak}) {
+      assertThatThrownBy(() -> SnapshotReaderKeyLoader.load(disabledApi(invalid)))
+          .isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  private static SnapshotProperties disabledApi(String publicKeys) {
+    return new SnapshotProperties(
+        false,
+        "virtual-football-engine-snapshot",
+        60,
+        120,
+        0,
+        Map.of("virtual-football-sportsbook", new SnapshotProperties.Reader(true, publicKeys)));
   }
 
   @Test

@@ -4,7 +4,6 @@ import com.gnovoab.virtualsports.football.engine.shared.TraceHeaderValidator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -19,15 +18,13 @@ public record OutboxHeaders(
   public static final String CORRELATION_ID = "x-correlation-id";
 
   private static final Set<String> ALLOWED_KEYS = Set.of(TRACEPARENT, TRACESTATE, CORRELATION_ID);
-  private static final Pattern TRACEPARENT_PATTERN =
-      Pattern.compile("^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$");
 
   public OutboxHeaders {
-    if (traceparent == null || !TRACEPARENT_PATTERN.matcher(traceparent).matches()) {
+    if (TraceHeaderValidator.validTraceParent(traceparent) == null) {
       throw new IllegalArgumentException("traceparent must be a valid W3C traceparent");
     }
-    if (tracestate != null && (tracestate.isBlank() || tracestate.length() > 512)) {
-      throw new IllegalArgumentException("tracestate must be non-blank and at most 512 chars");
+    if (tracestate != null && TraceHeaderValidator.validTraceState(tracestate) == null) {
+      throw new IllegalArgumentException("tracestate must be a valid W3C tracestate");
     }
     if (correlationId != null && TraceHeaderValidator.validCorrelationId(correlationId) == null) {
       throw new IllegalArgumentException("x-correlation-id must match the validated pattern");
@@ -56,6 +53,10 @@ public record OutboxHeaders(
     if (traceparent == null) {
       throw new IllegalArgumentException("traceparent header is required");
     }
-    return new OutboxHeaders(traceparent, map.get(TRACESTATE), map.get(CORRELATION_ID));
+    // tracestate is optional: an invalid persisted value is dropped so the row can still publish.
+    return new OutboxHeaders(
+        traceparent,
+        TraceHeaderValidator.validTraceState(map.get(TRACESTATE)),
+        map.get(CORRELATION_ID));
   }
 }

@@ -14,7 +14,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Loads and fail-fast validates Snapshot reader public keys (PEM SPKI, >= 2048-bit RSA, no private
- * key).
+ * key). Supplied keys are validated even when the Snapshot API is disabled; only the requirement to
+ * configure readers and keys is lifted, and a disabled API loads no keys.
  */
 public final class SnapshotReaderKeyLoader {
 
@@ -24,11 +25,9 @@ public final class SnapshotReaderKeyLoader {
 
   public static Map<String, SnapshotReaderVerifier.ReaderKeySet> load(
       SnapshotProperties properties) {
-    if (!properties.enabled()) {
-      return Map.of();
-    }
+    boolean enabled = properties.enabled();
     Map<String, SnapshotProperties.Reader> configured = properties.readers();
-    if (configured == null || configured.isEmpty()) {
+    if (enabled && configured.isEmpty()) {
       throw new IllegalStateException("engine.snapshot.readers must be configured when enabled");
     }
     Map<String, SnapshotReaderVerifier.ReaderKeySet> readers = new LinkedHashMap<>();
@@ -40,13 +39,13 @@ public final class SnapshotReaderKeyLoader {
       }
       Map<String, RSAPublicKey> keys =
           parseKeyMap(readerId, reader.publicKeys() == null ? "" : reader.publicKeys());
-      if (reader.enabled() && keys.isEmpty()) {
+      if (enabled && reader.enabled() && keys.isEmpty()) {
         throw new IllegalStateException(
             "Enabled snapshot reader " + readerId + " has no configured public keys");
       }
       readers.put(readerId, new SnapshotReaderVerifier.ReaderKeySet(reader.enabled(), keys));
     }
-    return Map.copyOf(readers);
+    return enabled ? Map.copyOf(readers) : Map.of();
   }
 
   static Map<String, RSAPublicKey> parseKeyMap(String readerId, String publicKeysJson) {
