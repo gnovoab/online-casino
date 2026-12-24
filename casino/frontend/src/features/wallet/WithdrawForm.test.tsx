@@ -176,7 +176,7 @@ describe("WalletPage withdrawal form", () => {
     await user.type(input, "60.00");
     await user.click(submit());
     expect(await form.findByRole("alert")).toHaveTextContent(
-      "We couldn’t confirm your withdrawal, so it may or may not have been applied.",
+      "We couldn’t confirm your withdrawal of 60.00 PLAY, so it may or may not have been applied.",
     );
     expect(form.queryByRole("status")).not.toBeInTheDocument();
     await balanceShows("40.00 PLAY");
