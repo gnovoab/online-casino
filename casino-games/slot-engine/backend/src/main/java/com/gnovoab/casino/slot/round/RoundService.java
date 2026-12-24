@@ -27,6 +27,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Round create/replay/read orchestration (architecture §6/§8, ADR-SL-04). Executes the
@@ -35,6 +37,7 @@ import org.jspecify.annotations.Nullable;
  */
 public final class RoundService {
 
+  private static final Logger LOG = LoggerFactory.getLogger(RoundService.class);
   private static final Pattern GAME_ID_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
   private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("^[!-~]{8,128}$");
   private static final Pattern UUID_PATTERN =
@@ -351,14 +354,14 @@ public final class RoundService {
                   gameId,
                   commit.totalWinMinorUnits(),
                   "payout:" + round.id()));
-      GuardedTransition finish = finishPayout(round.id(), syncToken, payoutOutcome);
+      GuardedTransition finish = finishPayout(round.id(), gameId, syncToken, payoutOutcome);
       return mapPersistedAfterSaga(finish.round(), rateLimit);
     }
     return mapPersistedAfterSaga(commit.round(), rateLimit);
   }
 
   private GuardedTransition finishPayout(
-      UUID roundId, UUID syncToken, PayoutOutcome payoutOutcome) {
+      UUID roundId, String gameId, UUID syncToken, PayoutOutcome payoutOutcome) {
     RoundFence fence = new RoundFence(roundId, RoundStatus.PAYOUT_PENDING, syncToken);
     if (payoutOutcome instanceof PayoutOutcome.Confirmed payoutConfirmed) {
       return saga.settlePayout(fence, payoutConfirmed.balanceAfterMinorUnits());
@@ -368,7 +371,15 @@ public final class RoundService {
           fence, clock.instant().plus(settings.initialWagerBackoff()));
     }
     if (payoutOutcome instanceof PayoutOutcome.NonRetryable) {
-      return saga.markReconciliationRequired(fence);
+      GuardedTransition halt = saga.markReconciliationRequired(fence);
+      if (halt.applied()) {
+        LOG.error(
+            "sync reconciliation_required roundId={} gameId={} reason={}",
+            roundId,
+            gameId,
+            "payout_nonretryable");
+      }
+      return halt;
     }
     throw new IllegalStateException("Unhandled payout outcome");
   }
