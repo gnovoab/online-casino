@@ -323,13 +323,13 @@ describe("WalletPage deposit form", () => {
 
     const firstAlert = await within(deposit).findByRole("alert");
     expect(firstAlert).toHaveTextContent(
-      "We couldn’t complete your deposit right now. Please try again shortly.",
+      "We couldn’t confirm your deposit of 10.00 PLAY, so it may or may not have been applied.",
     );
     expect(firstAlert).not.toHaveTextContent(/offline|internal detail/);
     await user.click(within(deposit).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(postCount).toBe(2));
     expect(await within(deposit).findByRole("alert")).toHaveTextContent(
-      "We couldn’t complete your deposit right now.",
+      "We couldn’t confirm your deposit of 10.00 PLAY",
     );
     await user.click(within(deposit).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(postCount).toBe(3));
@@ -355,7 +355,7 @@ describe("WalletPage deposit form", () => {
     expect(allPosts[3].headers["Idempotency-Key"]).not.toBe(allPosts[0].headers["Idempotency-Key"]);
   });
 
-  it("resets the idempotency key and clears the retry banner when the amount changes after a failure", async () => {
+  it("keeps the warning on an amount edit and uses a new key once a different amount is confirmed", async () => {
     const user = userEvent.setup();
     let postCount = 0;
     const calls = stubWalletFetch(
@@ -374,16 +374,16 @@ describe("WalletPage deposit form", () => {
     await user.type(input, "10.00");
     await user.click(within(deposit).getByRole("button", { name: "Deposit Play-Money" }));
     expect(await within(deposit).findByRole("alert")).toHaveTextContent(
-      "We couldn’t complete your deposit right now.",
+      "We couldn’t confirm your deposit of 10.00 PLAY",
     );
     expect(within(deposit).getByRole("button", { name: "Retry" })).toBeInTheDocument();
 
     await user.clear(input);
     await user.type(input, "20.00");
-    expect(within(deposit).queryByRole("alert")).not.toBeInTheDocument();
-    expect(within(deposit).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(within(deposit).getByRole("alert")).toHaveTextContent("deposit of 10.00 PLAY");
 
     await user.click(within(deposit).getByRole("button", { name: "Deposit Play-Money" }));
+    await user.click(screen.getByRole("button", { name: "Submit new deposit" }));
     expect(
       await within(deposit).findByText(
         "Deposit of 20.00 PLAY applied. Balance is now 270.00 PLAY.",

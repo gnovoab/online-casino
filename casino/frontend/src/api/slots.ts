@@ -14,6 +14,11 @@ export type SlotGameConfig = Pick<
   | "paylines"
   | "coinValuesMinorUnits"
   | "defaultCoinValueMinorUnits"
+  | "mathVersion"
+  | "mechanicType"
+  | "targetRtpBps"
+  | "maxWinMultiplier"
+  | "paytable"
 > & { symbols: Pick<Schemas["SymbolDefinition"], "id" | "label">[] };
 
 /** A `Record`, so a status added to or removed from the contract fails `tsc`. */
@@ -57,7 +62,13 @@ export async function getSlotConfig(gameId: string, signal?: AbortSignal): Promi
     !Array.isArray(config.gridDimensions?.reelHeights) ||
     !Array.isArray(config.paylines) ||
     !config.symbols?.length ||
-    !config.coinValuesMinorUnits?.includes(config.defaultCoinValueMinorUnits)
+    !config.coinValuesMinorUnits?.includes(config.defaultCoinValueMinorUnits) ||
+    // The Paytable & Rules view states these to the player, so none may be guessed.
+    !config.mathVersion ||
+    !config.mechanicType ||
+    ![config.targetRtpBps, config.maxWinMultiplier].every(Number.isInteger) ||
+    !config.paytable?.length ||
+    !config.paytable.every((entry) => Number.isInteger(entry.payInCredits))
   )
     throw new Error("Malformed slot config response");
   return config;
