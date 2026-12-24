@@ -10,6 +10,7 @@ class MarketStateEvaluatorTest {
 
   private final MarketStateEvaluator evaluator = new MarketStateEvaluator();
   private final Instant validUntil = Instant.parse("2026-12-17T12:06:00Z");
+  private final Instant kickoffAt = Instant.parse("2026-12-17T13:30:00Z");
 
   @Test
   void evaluatesLatticeInFailClosedPrecedenceOrder() {
@@ -17,21 +18,38 @@ class MarketStateEvaluatorTest {
     Instant at = validUntil;
     Instant after = validUntil.plusSeconds(1);
     // highest rung wins on ties
-    assertThat(evaluator.evaluate(true, true, SelectionStatus.CLOSED, validUntil, after))
+    assertThat(evaluator.evaluate(true, true, SelectionStatus.CLOSED, validUntil, kickoffAt, after))
         .isEqualTo(MarketState.QUARANTINED);
-    assertThat(evaluator.evaluate(false, true, SelectionStatus.SUSPENDED, validUntil, after))
+    assertThat(
+            evaluator.evaluate(
+                false, true, SelectionStatus.SUSPENDED, validUntil, kickoffAt, after))
         .isEqualTo(MarketState.RESULT_CLOSED);
-    assertThat(evaluator.evaluate(false, false, SelectionStatus.SUSPENDED, validUntil, after))
+    assertThat(
+            evaluator.evaluate(
+                false, false, SelectionStatus.SUSPENDED, validUntil, kickoffAt, after))
         .isEqualTo(MarketState.ODDS_SUSPENDED);
-    assertThat(evaluator.evaluate(false, false, SelectionStatus.CLOSED, validUntil, before))
+    assertThat(
+            evaluator.evaluate(false, false, SelectionStatus.CLOSED, validUntil, kickoffAt, before))
         .isEqualTo(MarketState.ODDS_SUSPENDED);
-    assertThat(evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, after))
+    assertThat(evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, kickoffAt, after))
         .isEqualTo(MarketState.TTL_EXPIRED);
     // inclusive boundary: clock == validUntil is OPEN
-    assertThat(evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, at))
+    assertThat(evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, kickoffAt, at))
         .isEqualTo(MarketState.OPEN);
-    assertThat(evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, before))
+    assertThat(
+            evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, kickoffAt, before))
         .isEqualTo(MarketState.OPEN);
+  }
+
+  @Test
+  void expiresOpenOddsAfterKickoffEvenWhenValidUntilIsLater() {
+    Instant kickoff = validUntil.minusSeconds(30);
+    assertThat(evaluator.evaluate(false, false, SelectionStatus.OPEN, validUntil, kickoff, kickoff))
+        .isEqualTo(MarketState.OPEN);
+    assertThat(
+            evaluator.evaluate(
+                false, false, SelectionStatus.OPEN, validUntil, kickoff, kickoff.plusMillis(1)))
+        .isEqualTo(MarketState.TTL_EXPIRED);
   }
 
   @Test

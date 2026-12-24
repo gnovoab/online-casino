@@ -101,6 +101,7 @@ public class ReconcileTransactionService {
                     readModel.resultExists(locked.selectionId()),
                     selectionOpt.get().status(),
                     selectionOpt.get().validUntil(),
+                    matchOpt.get().kickoffAt(),
                     now)
                 == MarketState.OPEN;
     if (valid) {

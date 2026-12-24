@@ -5,9 +5,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Single ordered fail-closed decision function implementing the Slice 1 precedence lattice:
- * Quarantined > RESULT closed > ODDS suspended/closed > TTL expired (now > validUntil; clock ==
- * validUntil is OPEN) > OPEN. Missing state is represented by the caller as suspended/expired,
- * never OPEN.
+ * Quarantined > RESULT closed > ODDS suspended/closed > TTL expired (now > validUntil or now >
+ * kickoffAt; clock equal to either is OPEN) > OPEN. Missing state is represented by the caller as
+ * suspended/expired, never OPEN.
  */
 @Component
 public class MarketStateEvaluator {
@@ -17,6 +17,7 @@ public class MarketStateEvaluator {
       boolean resultRecorded,
       SelectionStatus status,
       Instant validUntil,
+      Instant kickoffAt,
       Instant now) {
     if (quarantined) {
       return MarketState.QUARANTINED;
@@ -27,7 +28,7 @@ public class MarketStateEvaluator {
     if (status != SelectionStatus.OPEN) {
       return MarketState.ODDS_SUSPENDED;
     }
-    if (now.isAfter(validUntil)) {
+    if (now.isAfter(validUntil) || now.isAfter(kickoffAt)) {
       return MarketState.TTL_EXPIRED;
     }
     return MarketState.OPEN;

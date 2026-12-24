@@ -264,6 +264,50 @@ class EngineFeedLifecycleIntegrationTest {
   }
 
   @Test
+  @DisplayName("crash between fixture creation and progress: recovery after kickoff is never OPEN")
+  void recoveryAfterKickoffPublishesClosedOddsAndStillSettles() {
+    UUID leagueId = UUID.randomUUID();
+    insertLeague(leagueId, "virtual-league-s1");
+    matchService.createFixtureIfAbsent(
+        new FixtureCreationRequest(
+            leagueId, "virtual-league-s1", "Virtual Soccer League — Slice 1", KICKOFF, T0));
+    String seriesId = firstSeriesId();
+
+    CLOCK.set(KICKOFF.plusSeconds(30));
+    scheduler.tick();
+
+    assertThat(outboxTypes(seriesId)).containsExactly("FIXTURE", "ODDS");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT status FROM markets WHERE series_id = ?", String.class, seriesId))
+        .containsExactly("CLOSED");
+    assertThat(
+            jdbcTemplate.queryForList(
+                "SELECT s.status FROM selections s JOIN markets m ON m.id = s.market_id"
+                    + " WHERE m.series_id = ?",
+                String.class,
+                seriesId))
+        .hasSize(3)
+        .containsOnly("CLOSED");
+    String odds =
+        Objects.requireNonNull(
+            jdbcTemplate.queryForObject(
+                "SELECT payload::text FROM outbox_events"
+                    + " WHERE series_id = ? AND event_type = 'ODDS'",
+                String.class,
+                seriesId));
+    assertThat(odds).contains("CLOSED").doesNotContain("OPEN");
+
+    CLOCK.set(KICKOFF.plusSeconds(60));
+    scheduler.tick();
+    CLOCK.set(RESULT_AT);
+    scheduler.tick();
+
+    assertThat(outboxTypes(seriesId)).containsExactly("FIXTURE", "ODDS", "RESULT");
+    assertThat(outboxSequences(seriesId)).containsExactly(1L, 2L, 3L);
+  }
+
+  @Test
   @DisplayName("result rows are insert-once and a settled match never changes or republishes")
   void resultRowsAreIrreversible() {
     scheduler.tick();
