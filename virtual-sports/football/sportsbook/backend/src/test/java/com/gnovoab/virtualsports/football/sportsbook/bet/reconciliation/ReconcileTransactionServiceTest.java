@@ -226,6 +226,30 @@ class ReconcileTransactionServiceTest {
   }
 
   @Test
+  void resolveConfirmedRejectsAfterKickoffEvenWithinDeadlineAndUnexpiredOpenOdds() {
+    Instant afterKickoff = now.plusSeconds(1);
+    BetRow claimed = bet(BetStatus.WAGER_UNKNOWN, token, now.plusSeconds(600), 0);
+    when(readModel.lockMatchForShare("vf-1")).thenReturn(Optional.of(match(false)));
+    when(readModel.lockSelectionForShare(selectionId))
+        .thenReturn(Optional.of(selection(SelectionStatus.OPEN, now.plusSeconds(60))));
+    when(betStateMachine.lockForUpdate(betId)).thenReturn(Optional.of(claimed));
+    when(readModel.resultExists(selectionId)).thenReturn(false);
+    when(control.controlState("league")).thenReturn(CompetitionControlState.ACTIVE);
+    when(betStateMachine.markRejectedRefundPendingFromReconcile(betId, token, afterKickoff))
+        .thenReturn(true);
+    assertThat(service.resolveConfirmed(claimed, entry(), WalletCallContext.empty(), afterKickoff))
+        .isEqualTo(ResolutionStatus.REJECTED_REFUND_PENDING);
+    verify(queue)
+        .enqueueRefund(
+            eq(betId),
+            eq(playerId),
+            eq(new BigDecimal("2.50")),
+            eq(RefundReason.REJECTED_WAGER),
+            any(),
+            eq(afterKickoff));
+  }
+
+  @Test
   void resolveConfirmedNoopsOnLeaseOrStatusMismatch() {
     BetRow claimed = bet(BetStatus.WAGER_UNKNOWN, token, now.plusSeconds(600), 0);
     BetRow noToken = bet(BetStatus.WAGER_UNKNOWN, null, now.plusSeconds(600), 0);

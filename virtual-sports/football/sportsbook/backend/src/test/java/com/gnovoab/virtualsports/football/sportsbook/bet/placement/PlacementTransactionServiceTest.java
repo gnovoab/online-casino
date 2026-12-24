@@ -274,6 +274,14 @@ class PlacementTransactionServiceTest {
                     betId, token, UUID.randomUUID(), null, WalletCallContext.empty())
                 .status())
         .isEqualTo(BetStatus.REJECTED_REFUND_PENDING);
+    verify(queue)
+        .enqueueRefund(
+            eq(betId),
+            eq(playerId),
+            eq(new BigDecimal("2.50")),
+            eq(RefundReason.REJECTED_WAGER),
+            any(),
+            eq(clock.instant()));
   }
 
   @Test

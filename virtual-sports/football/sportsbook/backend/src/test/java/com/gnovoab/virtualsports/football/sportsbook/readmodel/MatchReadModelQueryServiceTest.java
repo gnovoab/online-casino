@@ -133,6 +133,29 @@ class MatchReadModelQueryServiceTest {
   }
 
   @Test
+  void afterKickoffOpenSelectionWithUnexpiredOddsIsExpired() {
+    clock.set(Instant.parse("2026-12-17T13:30:01Z"));
+    MatchRow match = match("vf-k", false);
+    when(readModel.countMatches()).thenReturn(1L);
+    when(readModel.findMatchesPage(20, 0L)).thenReturn(List.of(match));
+    when(readModel.listSelectionsBySeries("vf-k"))
+        .thenReturn(
+            List.of(
+                selection(
+                    "vf-k",
+                    "1X2",
+                    "Res",
+                    "HOME",
+                    SelectionStatus.OPEN,
+                    "2.0",
+                    clock.instant().plusSeconds(60))));
+    when(readModel.resultSelectionIds("vf-k")).thenReturn(Set.of());
+    var view = service.listMatches(0, 20).items().get(0);
+    assertThat(view.markets().get(0).status()).isEqualTo("EXPIRED");
+    assertThat(view.markets().get(0).selections().get(0).status()).isEqualTo("EXPIRED");
+  }
+
+  @Test
   void quarantinedMatchMakesEverySelectionSuspended() {
     MatchRow match = match("vf-q", true);
     when(readModel.countMatches()).thenReturn(1L);
