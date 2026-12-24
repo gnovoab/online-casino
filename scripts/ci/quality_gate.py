@@ -149,11 +149,12 @@ def gate():
         counts, results[suite], problem = junit(gradle if gradle.is_dir() else directory)
         if problem:
             errors.append(f"suite {suite}: {problem}")
-        table.append(f"| {suite} | {counts['tests'] - counts['skipped']} executed, {counts['failures'] + counts['errors']} failed, {counts['skipped']} skipped |")
+        table.append(f"| {suite} | {counts['tests'] - counts['skipped']} in results, {counts['failures'] + counts['errors']} failed, {counts['skipped']} skipped |")
     rows, problems = parse_scenarios(Path(scenarios_path).read_text())
     verified, unverified, missing = check_scenarios(rows, results, not_run)
     errors += problems + missing
     out = [f"## Quality gate: {'FAIL' if errors else 'PASS'}"] + [f"- {error}" for error in errors]
+    table.append("\nGradle may restore test results from its build cache (`FROM-CACHE`): counted, but not re-run in this job.")
     out += ["", "| Suite | Tests |", "| --- | --- |", *table, "", f"### Scenarios: {len(verified)} of {len(rows)} verified"]
     out.append("Verified means a named automated test passed; it does not show the test proves the whole scenario.")
     for reason, items in unverified.items():
