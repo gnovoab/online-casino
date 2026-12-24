@@ -1,50 +1,46 @@
 import { apiRequest, apiRequestDetailed, type RequestOptions } from "./client";
 
-/**
- * Hand-written subset of `casino-games/slot-engine/openapi.yaml`, limited to the
- * fields the route reads. Not generated: not covered by `npm run api:check`.
- */
-export interface SlotGameConfig {
-  gameId: string;
-  displayName: string;
-  costInCredits: number;
-  gridDimensions: { reelCount: number; reelHeights: number[] };
-  paylines: { paylineId: string; rows: number[] }[];
-  symbols: { id: string; label: string }[];
-  coinValuesMinorUnits: number[];
-  defaultCoinValueMinorUnits: number;
-}
+import type { components } from "./slotsSchema";
 
-const STATUSES = [
-  "INITIATED",
-  "WAGER_UNKNOWN",
-  "PAYOUT_PENDING",
-  "SETTLED",
-  "FAILED",
-  "RECONCILIATION_REQUIRED",
-] as const;
+type Schemas = components["schemas"];
 
-export interface LineWin {
-  paylineId: string;
-  symbolId: string;
-  matchCount: number;
-  lineWinMinorUnits: number;
-}
+/** The fields the route reads, taken from the generated slot-engine contract types. */
+export type SlotGameConfig = Pick<
+  Schemas["GameConfigResponse"],
+  | "gameId"
+  | "displayName"
+  | "costInCredits"
+  | "gridDimensions"
+  | "paylines"
+  | "coinValuesMinorUnits"
+  | "defaultCoinValueMinorUnits"
+> & { symbols: Pick<Schemas["SymbolDefinition"], "id" | "label">[] };
 
-export interface SlotRound {
-  roundId: string;
-  status: (typeof STATUSES)[number];
-  totalWin: number | null;
-  balanceAfterWager: number | null;
-  balanceAfterPayout: number | null;
+/** A `Record`, so a status added to or removed from the contract fails `tsc`. */
+const STATUSES: Record<Schemas["RoundStatus"], true> = {
+  INITIATED: true,
+  WAGER_UNKNOWN: true,
+  PAYOUT_PENDING: true,
+  SETTLED: true,
+  FAILED: true,
+  RECONCILIATION_REQUIRED: true,
+};
+
+export type LineWin = Pick<
+  Schemas["PaylineWinStep"],
+  "paylineId" | "symbolId" | "matchCount" | "lineWinMinorUnits"
+>;
+
+export type SlotRound = Pick<
+  Schemas["RoundResponse"],
+  "roundId" | "status" | "totalWin" | "balanceAfterWager" | "balanceAfterPayout"
+> & {
   /** `grid[reel][row]`; set only on `SETTLED` and `PAYOUT_PENDING`. */
-  grid: string[][] | null;
+  grid: Schemas["SpinLandStep"]["grid"] | null;
   lineWins: LineWin[];
   /** From the reply's `Retry-After` header; delays the next status read. */
   retryAfterSeconds?: number;
-}
-
-type Step = Partial<LineWin> & { type?: string; grid?: string[][] };
+};
 
 const headers = { "X-Casino-Client": "web" };
 const base = (gameId: string) => `/v1/slots/${encodeURIComponent(gameId)}`;
@@ -69,11 +65,11 @@ export async function getSlotConfig(gameId: string, signal?: AbortSignal): Promi
 
 /** Validates a `RoundResponse` before any of it reaches the balance or the screen. */
 function toRound(raw: unknown, config: SlotGameConfig): SlotRound {
-  const round = raw as SlotRound & { currency?: string; steps?: Step[] | null };
+  const round = raw as SlotRound & { currency?: string; steps?: Schemas["Step"][] | null };
   const fail = () => new Error("Malformed round response");
   if (
     typeof round?.roundId !== "string" ||
-    !STATUSES.includes(round.status) ||
+    !Object.hasOwn(STATUSES, round.status) ||
     round.currency !== "PLAY" ||
     ![round.totalWin, round.balanceAfterWager, round.balanceAfterPayout].every(isMoney)
   )
@@ -82,7 +78,8 @@ function toRound(raw: unknown, config: SlotGameConfig): SlotRound {
     return { ...round, grid: null, lineWins: [] };
 
   const steps = Array.isArray(round.steps) ? round.steps : [];
-  const grid = steps[0]?.type === "SPIN_LAND" ? steps[0].grid : undefined;
+  const grid =
+    steps[0]?.type === "SPIN_LAND" ? (steps[0] as Schemas["SpinLandStep"]).grid : undefined;
   const { reelCount, reelHeights } = config.gridDimensions;
   const lineWins = steps.filter((step) => step.type === "PAYLINE_WIN") as LineWin[];
   if (
@@ -135,6 +132,7 @@ export function postSpin(
   idempotencyKey: string,
   config: SlotGameConfig,
 ): Promise<SlotRound> {
-  const options = { headers, idempotencyKey, body: { coinValueMinorUnits } };
+  const body = { coinValueMinorUnits } satisfies Schemas["SpinRequest"];
+  const options = { headers, idempotencyKey, body };
   return readRound("POST", `${base(gameId)}/rounds`, options, config);
 }

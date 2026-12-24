@@ -1,0 +1,8 @@
+# Allowlist for the only image built with casino/ as context: localstack/web.Dockerfile.
+*
+!frontend
+!localstack
+frontend/node_modules
+frontend/dist
+frontend/coverage
+frontend/**/.env*

@@ -8,6 +8,8 @@ umask 077
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HARNESS="$ROOT/casino/scripts/preview.sh"
 SEED_HOOK="$ROOT/casino/scripts/preview-seed.sh"
+# shellcheck source=scripts/ci/preview-ci-lib.sh
+. "$ROOT/scripts/ci/preview-ci-lib.sh"
 WORK="$(mktemp -d)"
 export PREVIEW_DIR="$WORK/preview"
 export PREVIEW_DB_CONTAINER="casino-preview-ci-postgres"
@@ -24,33 +26,26 @@ step() { STEP="$1"; printf '\n=== %s ===\n' "$1"; }
 fail() { printf 'FAIL [%s]: %s\n' "$STEP" "$1" >&2; exit 1; }
 # Secrets are collected as they appear and stripped from anything printed afterwards.
 remember_secrets() {
-  [ -f "$PREVIEW_DIR/state/preview.env" ] && sed -n 's/^[A-Z_]*=//p' "$PREVIEW_DIR/state/preview.env" >>"$WORK/secrets"
+  collect_secrets "$WORK/secrets" "$PREVIEW_DIR/state/preview.env"
   printf '%s\n' "$PASSWORD" >>"$WORK/secrets"
 }
-redact() {
-  local line secret
-  while IFS= read -r line || [ -n "$line" ]; do
-    while IFS= read -r secret; do
-      [ -z "$secret" ] || line="${line//"$secret"/[redacted]}"
-    done <"$WORK/secrets"
-    printf '%s\n' "$line"
-  done
+# Every launch truncates the service logs, so they are scanned before each one and at the end.
+scan_logs() {
+  remember_secrets
+  [ -d "$PREVIEW_DIR/logs" ] || return 0
+  logs_are_clean "$WORK/secrets" "$PREVIEW_DIR/logs" || fail "a secret, password or token is in the logs, or the scan failed"
 }
 remove_resources() {
-  "$HARNESS" stop 2>&1 | redact || true
+  "$HARNESS" stop 2>&1 | redact "$WORK/secrets" || true
   docker rm -f -- "$PREVIEW_DB_CONTAINER" >/dev/null 2>&1 || true
   docker volume rm -- "$PREVIEW_DB_VOLUME" >/dev/null 2>&1 || true
 }
 on_exit() {
-  local code=$? log
+  local code=$?
   remember_secrets
   if [ "$code" != 0 ]; then
     printf '\nPreview lifecycle failed at step: %s (exit %s)\n' "$STEP" "$code" >&2
-    for log in "$PREVIEW_DIR"/logs/*.log; do
-      [ -f "$log" ] || continue
-      printf '\n--- %s (last 40 lines) ---\n' "${log##*/}"
-      tail -n 40 "$log" | redact
-    done
+    print_log_tails "$WORK/secrets" "$WORK" 150 || true
   fi
   remove_resources >/dev/null
   rm -rf "$WORK"
@@ -62,9 +57,10 @@ trap on_exit EXIT
 run() {
   local expected="$1" code=0
   shift
+  case "$1" in launch|recover) scan_logs ;; esac
   "$HARNESS" "$@" >"$WORK/out" 2>&1 || code=$?
   remember_secrets
-  redact <"$WORK/out"
+  redact "$WORK/secrets" <"$WORK/out"
   [ "$code" = "$expected" ] || fail "preview.sh $1 exited $code, expected $expected"
 }
 expect_output() { grep -Fq -- "$1" "$WORK/out" || fail "output is missing '$1'"; }
@@ -90,6 +86,7 @@ register_player() {
 player_journey() {
   login 200 "$1"
   body_is '.accessToken | length > 0'
+  jq -r '.accessToken' "$WORK/body" >>"$WORK/secrets"
   jq -r '"Authorization: Bearer " + .accessToken' "$WORK/body" >"$WORK/auth"
   request 200 "$WEB/v1/players/me" -H "@$WORK/auth"
   body_is ".username == \"$1\" and .status == \"ACTIVE\""
@@ -109,13 +106,14 @@ assert_serving() {
   request 401 "$WEB/v1/wallets/me"
 }
 assert_nothing_running() {
-  local port
+  local port running
   run 3 status
   expect_output "preview: stopped"
   for port in 18080 14173 55432; do
-    if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then fail "port $port still has a listener"; fi
+    if port_listening "$port"; then fail "port $port still has a listener"; fi
   done
-  [ -z "$(docker ps -q --filter label=casino.preview=true)" ] || fail "a preview container is still running"
+  running="$(docker ps -q --filter label=casino.preview=true)" || fail "docker ps failed"
+  [ -z "$running" ] || fail "a preview container is still running"
 }
 
 step "launch from a clean checkout"
@@ -128,9 +126,9 @@ player_journey ci_player_one
 step "seed"
 if [ -f "$SEED_HOOK" ]; then
   run 0 seed
-  if grep -Fq 'dataset version: unseeded' "$WORK/out"; then fail "seed reported success but recorded no dataset"; fi
+  version="$(seeded_version "$WORK/out")" || fail "seed reported success but recorded no valid dataset version"
   assert_serving
-  SEED_RESULT="covered (seed hook ran and recorded a dataset version)"
+  SEED_RESULT="covered (seed hook recorded dataset version $version)"
 else
   run 2 seed
   expect_output "preview seed hook not installed"
@@ -163,13 +161,10 @@ player_journey ci_player_two
 step "cleanup"
 run 0 stop
 assert_nothing_running
-remember_secrets
-while IFS= read -r secret; do
-  if grep -RFq -- "$secret" "$PREVIEW_DIR/logs"; then fail "a preview secret or password appears in the logs"; fi
-done <"$WORK/secrets"
+scan_logs
 remove_resources
-if docker inspect -- "$PREVIEW_DB_CONTAINER" >/dev/null 2>&1; then fail "preview container was not removed"; fi
-if docker volume inspect -- "$PREVIEW_DB_VOLUME" >/dev/null 2>&1; then fail "preview volume was not removed"; fi
+docker_absent "$PREVIEW_DB_CONTAINER" ps -a --format '{{.Names}}' || fail "preview container was not removed, or docker failed"
+docker_absent "$PREVIEW_DB_VOLUME" volume ls --format '{{.Name}}' || fail "preview volume was not removed, or docker failed"
 
 printf '\nPREVIEW LIFECYCLE PASSED\nseed: %s\n' "$SEED_RESULT"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

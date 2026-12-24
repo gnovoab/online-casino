@@ -111,6 +111,14 @@ spotless {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     finalizedBy(tasks.jacocoTestReport)
+    // Restricted sandboxes block Mockito's self-attach and the system temp dir: load Mockito as a
+    // Java agent at JVM start and keep test temp files under build/.
+    val mockitoAgent = files(configurations.testRuntimeClasspath).filter { it.name.startsWith("mockito-core-") }
+    val testTmp = temporaryDir
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        testTmp.mkdirs()
+        listOf("-javaagent:${mockitoAgent.singleFile.absolutePath}", "-Djava.io.tmpdir=${testTmp.absolutePath}")
+    })
 }
 
 tasks.jacocoTestReport {
