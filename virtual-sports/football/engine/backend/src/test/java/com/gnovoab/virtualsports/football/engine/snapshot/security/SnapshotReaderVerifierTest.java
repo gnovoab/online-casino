@@ -252,7 +252,12 @@ class SnapshotReaderVerifierTest {
     assertThat(verify(verifier, token(header(), unknownIssuer)).status())
         .isEqualTo(Status.UNAUTHORIZED);
 
-    SnapshotReaderVerifier disabled = verifier(false, "", 60);
+    // A disabled reader with no configured keys cannot prove possession, so it stays 401.
+    assertThat(verify(verifier(false, "", 60), validToken()).status())
+        .isEqualTo(Status.UNAUTHORIZED);
+
+    SnapshotReaderVerifier disabled =
+        verifier(false, JwtTestSupport.publicKeysJson(KID, KEYS.getPublic()), 60);
     assertThat(verify(disabled, validToken()).status()).isEqualTo(Status.FORBIDDEN);
     // Without proof of the reader key, a disabled reader is indistinguishable from a bad token.
     String valid = validToken();
