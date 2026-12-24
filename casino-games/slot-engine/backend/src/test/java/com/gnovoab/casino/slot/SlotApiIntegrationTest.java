@@ -10,9 +10,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.gnovoab.casino.slot.round.CanonicalRequestHash;
+import com.gnovoab.casino.slot.round.RoundService;
 import com.gnovoab.casino.slot.round.RoundStatus;
 import com.gnovoab.casino.slot.round.persistence.GameRoundEntity;
 import com.gnovoab.casino.slot.round.persistence.GameRoundRepository;
@@ -473,18 +475,36 @@ class SlotApiIntegrationTest {
     rng.resetWinningBellTripleCoin20();
     wallet.nextWagerOutcome(new WagerOutcome.Confirmed(9_900L));
     wallet.nextPayoutOutcome(PayoutOutcome.NonRetryable.INSTANCE);
-    MvcResult reconcileResult =
-        mockMvc
-            .perform(postRound(reconcilePlayer, "spin-reconcile-01", COIN20))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.status").value("RECONCILIATION_REQUIRED"))
-            .andReturn();
+    ch.qos.logback.classic.Logger serviceLogger =
+        (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(RoundService.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    serviceLogger.addAppender(appender);
+    MvcResult reconcileResult;
+    try {
+      reconcileResult =
+          mockMvc
+              .perform(postRound(reconcilePlayer, "spin-reconcile-01", COIN20))
+              .andExpect(status().isOk())
+              .andExpect(jsonPath("$.status").value("RECONCILIATION_REQUIRED"))
+              .andReturn();
+    } finally {
+      serviceLogger.detachAppender(appender);
+      appender.stop();
+    }
     String reconcileBody = reconcileResult.getResponse().getContentAsString();
     String reconcileRoundId = JsonPath.read(reconcileBody, "$.roundId");
     assertThat(reconcileBody)
         .contains("\"balanceAfterPayout\":null")
         .contains("\"totalWin\":50.00")
         .contains("\"type\":\"ROUND_COMPLETE\"");
+    assertThat(appender.list)
+        .filteredOn(event -> event.getLevel() == Level.ERROR)
+        .singleElement()
+        .extracting(ILoggingEvent::getFormattedMessage)
+        .asString()
+        .contains("roundId=" + reconcileRoundId, "gameId=" + GAME, "reason=payout_nonretryable")
+        .doesNotContain(reconcilePlayer.toString());
     postRoundAndExpect(reconcilePlayer, "spin-reconcile-01", COIN20, 200)
         .andExpect(jsonPath("$.roundId").value(reconcileRoundId))
         .andExpect(jsonPath("$.status").value("RECONCILIATION_REQUIRED"));
