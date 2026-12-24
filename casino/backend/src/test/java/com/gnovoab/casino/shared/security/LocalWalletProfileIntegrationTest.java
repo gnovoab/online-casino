@@ -168,6 +168,20 @@ class LocalWalletProfileIntegrationTest {
   }
 
   @Test
+  @DisplayName("Opting in slot-engine alone, as the local stack does, leaves virtual-football off")
+  void slotEngineOnlyOptIn() throws Exception {
+    try (ConfigurableApplicationContext context =
+        start("preview,local-wallet", "--CASINO_LOCAL_WALLET_VIRTUAL_FOOTBALL_ENABLED=false")) {
+      String slot = token("slot-engine", SLOT_PRIVATE);
+      String football = token("virtual-football", FOOTBALL_PRIVATE);
+      assertThat(send(context, "GET", LOOKUP + "classic-3reel", slot).body())
+          .contains("PLAYER_NOT_FOUND");
+      assertThat(send(context, "GET", LOOKUP + "virtual-football", football).statusCode())
+          .isEqualTo(503);
+    }
+  }
+
+  @Test
   @DisplayName("preview alone still denies the internal API, even with local-wallet settings set")
   void previewAloneIsUnchanged() throws Exception {
     try (ConfigurableApplicationContext context = start("preview")) {
@@ -185,6 +199,7 @@ class LocalWalletProfileIntegrationTest {
         "preview,local-wallet | --CASINO_ALLOWED_ORIGIN=https://casino.example.com | loopback CORS",
         "local-wallet,preview | --server.port=0 | order preview first",
         "preview,local-wallet,dev | --server.port=0 | exactly the profiles",
+        "preview,local-wallet,uat | --server.port=0 | uat profile rejected",
         "preview,local-wallet | --CASINO_PREVIEW_ENABLED=false | CASINO_PREVIEW_ENABLED",
         "preview,local-wallet | --LOCAL_WALLET_SLOT_ENGINE_PUBLIC_KEY_PEM= | keys must hold",
         "preview,local-wallet | --CASINO_LOCAL_WALLET_PUBLIC_KEY_DIR=/nonexistent-keys | nonexistent-keys",
