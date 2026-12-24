@@ -625,7 +625,7 @@ describe("FootballPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Please correct the highlighted stake and try again.",
     );
-    expect(screen.getByLabelText("Stake (PLAY credits)")).toHaveFocus();
+    await waitFor(() => expect(screen.getByLabelText("Stake (PLAY credits)")).toHaveFocus());
     expect(screen.getByText(/Enter a stake between 0\.01 and 10,000\.00/)).toBeInTheDocument();
     expect(screen.queryByText(/secret|stack trace/)).not.toBeInTheDocument();
 
