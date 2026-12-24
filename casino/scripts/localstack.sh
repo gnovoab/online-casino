@@ -15,6 +15,10 @@ build() {
   info "building backend image"
   sed '/ AS runtime-prebuilt$/,/^$/d' "$CASINO_DIR/backend/Dockerfile" |
     docker build -q --target runtime -t casino-local-backend -f - "$CASINO_DIR/backend"
+  info "building slot-engine image"
+  local slot="$CASINO_DIR/../casino-games/slot-engine/backend"
+  sed '/ AS runtime-prebuilt$/,/^$/d' "$slot/Dockerfile" |
+    docker build -q --target runtime -t casino-local-slot -f - "$slot"
   info "building web image"
   docker build -q -t casino-local-web -f "$CASINO_DIR/localstack/web.Dockerfile" "$CASINO_DIR"
 }
@@ -44,7 +48,7 @@ start() {
 }
 
 up() {
-  docker image inspect casino-local-backend casino-local-web >/dev/null 2>&1 || build
+  docker image inspect casino-local-backend casino-local-slot casino-local-web >/dev/null 2>&1 || build
   if stranded; then
     info "network namespace was restarted; recreating containers"
     start --force-recreate
@@ -67,7 +71,12 @@ case "${1:-}" in
     compose down --remove-orphans
     up
     ;;
+  # Replaces game service keys and game DB passwords only; `secrets` and `pgdata` are not mounted.
+  rotate-keys)
+    compose run --rm --no-deps -e ROTATE=1 keys
+    start --force-recreate
+    ;;
   status) compose ps -a ;;
   logs) compose logs --tail=100 ${2:+"$2"} ;;
-  *) die "usage: $0 up|stop|redeploy|recover|status|logs [service]" ;;
+  *) die "usage: $0 up|stop|redeploy|recover|rotate-keys|status|logs [service]" ;;
 esac
