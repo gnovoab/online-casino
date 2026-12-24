@@ -49,7 +49,7 @@ function RateLimitNotice({ seconds }: { seconds: number }) {
 function BackToLobby({ variant = "secondary" }: { variant?: "primary" | "secondary" }) {
   return (
     <p>
-      <Link className={`btn btn-${variant}`} to="/">
+      <Link className={`btn btn-${variant} slot-link`} to="/">
         Back to Lobby
       </Link>
     </p>
@@ -131,6 +131,13 @@ function SlotGame({ gameId }: { gameId: string }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const retryConfig = useRetryThenFocus(config, titleRef);
   const retryBalance = useRetryThenFocus(balance, titleRef);
+  const [walletRetried, setWalletRetried] = useState(false);
+  const { retry: rereadBalance } = balance;
+  /** A read the game asks for is not announced: the outcome announcement covers it. */
+  const refetchBalance = useCallback(() => {
+    setWalletRetried(false);
+    rereadBalance();
+  }, [rereadBalance]);
   const [missing, setMissing] = useState(false);
   const onNotFound = useCallback(() => setMissing(true), []);
 
@@ -155,7 +162,8 @@ function SlotGame({ gameId }: { gameId: string }) {
         config={config.data}
         walletBalance={balance.data}
         walletLoading={balance.loading}
-        refetchBalance={balance.retry}
+        walletRetried={walletRetried}
+        refetchBalance={refetchBalance}
         refetchConfig={config.retry}
         onNotFound={onNotFound}
       />
@@ -171,7 +179,10 @@ function SlotGame({ gameId }: { gameId: string }) {
             variant="secondary"
             loading={balance.loading}
             disabled={balance.cooldown > 0}
-            onClick={retryBalance}
+            onClick={() => {
+              setWalletRetried(true);
+              retryBalance();
+            }}
           >
             Retry
           </Button>

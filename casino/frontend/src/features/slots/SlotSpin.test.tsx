@@ -197,6 +197,32 @@ describe("slot spin", () => {
     expect(balance()).toHaveTextContent("100.00 PLAY");
     expect(await spinButton()).toBeEnabled();
     expect(screen.getByRole("button", { name: "Decrease bet" })).toBeEnabled();
+    expect(live("assertive").textContent).toBe(
+      "Insufficient play-money credits. Choose a lower bet or visit your Wallet to add play-money credits.",
+    );
+    expect(screen.getByText(/^Not enough PLAY credits for this bet/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to Wallet" })).toHaveClass("slot-link");
+  });
+
+  it("names the row of every reel cell (ui-spec §3.4)", async () => {
+    await spin({ [`POST ${ROUNDS}`]: [ok(round("SETTLED"))] });
+    await text("Total win: 5.00 PLAY");
+    expect(screen.getAllByRole("cell", { name: /^Row 1: / })).toHaveLength(3);
+    expect(screen.getAllByRole("cell", { name: /^Row 3: / })).toHaveLength(3);
+    expect(screen.getByRole("link", { name: "Back to Lobby" })).toHaveClass("slot-link");
+  });
+
+  it("announces the balance a wallet retry brings back, until the next spin", async () => {
+    const { user } = await open({
+      "GET /v1/wallets/me": [down, down, down, down, ok({ balance: 100, currency: "PLAY" })],
+      [`POST ${ROUNDS}`]: [ok(round("SETTLED"))],
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await announced("Balance updated. 100.00 PLAY.");
+
+    await user.click(await spinButton());
+    await waitFor(() => expect(live("polite").textContent).toMatch(/^Win! .*Balance 104.00 PLAY/));
   });
 
   it.each([
@@ -398,7 +424,8 @@ describe("slot spin", () => {
     await announced(`Previous spin complete. ${winText}`);
     await user.click(await button("Retry"));
     await waitFor(() => expect(balance()).toHaveTextContent("100.00 PLAY"));
-    expect(live("polite").textContent).toBe(`Previous spin complete. ${winText}`);
+    // Only the balance is new (ui-spec §9.2); the round is not worded a second time.
+    expect(live("polite").textContent).toBe("Balance updated. 100.00 PLAY.");
   });
 
   it("announces spin, settling, still settling and then the payout", async () => {
@@ -442,12 +469,16 @@ describe("slot spin", () => {
   });
 
   it.each([
-    [problem(422, "INSUFFICIENT_FUNDS"), /Not enough PLAY credits/],
-    [problem(400, "VALIDATION_ERROR"), /bet isn’t available/],
-  ])("announces a bet change and clears the bet banner (%#)", async (failure, message) => {
+    [
+      problem(422, "INSUFFICIENT_FUNDS"),
+      /Not enough PLAY credits/,
+      /^Insufficient play-money credits/,
+    ],
+    [problem(400, "VALIDATION_ERROR"), /bet isn’t available/, /bet isn’t available/],
+  ])("announces a bet change and clears the bet banner (%#)", async (failure, message, spoken) => {
     const { user } = await spin({ [`POST ${ROUNDS}`]: [failure] });
     await text(message);
-    expect(live("assertive").textContent).toMatch(message);
+    expect(live("assertive").textContent).toMatch(spoken);
     await user.click(await button("Increase bet"));
 
     expect(live("polite").textContent).toBe("Total bet 2.50 PLAY.");

@@ -8,6 +8,12 @@
 .slot-controls .btn {
   min-height: var(--casino-spacing-11);
 }
+/* `min-height` has no effect on an inline link (ui-spec §3.7: 44px targets). */
+.slot-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--casino-spacing-11);
+}
 .slot-grid {
   width: 100%;
   margin-top: var(--casino-spacing-4);

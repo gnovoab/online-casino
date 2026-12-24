@@ -13,6 +13,8 @@ type Props = {
   walletBalance: string | null;
   /** A wallet read is in flight, so `walletBalance` may be out of date. */
   walletLoading: boolean;
+  /** The player retried a failed wallet read, so its answer is announced. */
+  walletRetried: boolean;
   refetchBalance: () => void;
   refetchConfig: () => void;
   onNotFound: () => void;
@@ -22,6 +24,7 @@ export function SlotCabinet({
   config,
   walletBalance,
   walletLoading,
+  walletRetried,
   refetchBalance,
   refetchConfig,
   onNotFound,
@@ -72,6 +75,8 @@ export function SlotCabinet({
   else if (pending && game.refreshing) announcement = "";
   else if (notice?.tone === "info") announcement = notice.text;
   else if (exhausted) announcement = exhaustedText;
+  else if (walletRetried && game.balance === null && balance !== null)
+    announcement = `Balance updated. ${balance}.`;
   else if (round) announcement = spoken?.round === round ? spoken.text : "";
   else if (pending) announcement = "Completing previous spin. Spin is disabled until it finishes.";
   else if (phase === "ready" && !notice) announcement = "Ready to spin.";
@@ -89,7 +94,7 @@ export function SlotCabinet({
         {announcement}
       </p>
       <p className="sr-only" aria-live="assertive">
-        {notice && notice.tone !== "info" ? notice.text : ""}
+        {notice && notice.tone !== "info" ? (notice.spoken ?? notice.text) : ""}
       </p>
       <dl className="profile-details">
         <dt>Balance</dt>
@@ -145,7 +150,11 @@ export function SlotCabinet({
               ? rateLimitText(phase === "unknown" ? "spins" : "requests", cooldown)
               : notice.text}
           </p>
-          {notice.walletLink && <Link to="/wallet">Go to Wallet</Link>}
+          {notice.walletLink && (
+            <Link className="slot-link" to="/wallet">
+              Go to Wallet
+            </Link>
+          )}
         </div>
       )}
       {phase === "unknown" && (
