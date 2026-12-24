@@ -58,14 +58,15 @@ public class HttpStubServer implements AutoCloseable {
                   headers.put(key.toLowerCase(java.util.Locale.ROOT), values.get(0)));
           String body =
               new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+          RecordedRequest recorded =
+              new RecordedRequest(
+                  exchange.getRequestMethod(),
+                  exchange.getRequestURI().getPath(),
+                  exchange.getRequestURI().getQuery(),
+                  headers,
+                  body);
           synchronized (this) {
-            requests.add(
-                new RecordedRequest(
-                    exchange.getRequestMethod(),
-                    exchange.getRequestURI().getPath(),
-                    exchange.getRequestURI().getQuery(),
-                    headers,
-                    body));
+            requests.add(recorded);
           }
           String path = exchange.getRequestURI().getPath();
           StubResponse response = staticResponses.get(path);
@@ -76,10 +77,6 @@ public class HttpStubServer implements AutoCloseable {
           }
           if (response == null) {
             ResponseFactory factory = dynamicResponses.get(path);
-            RecordedRequest recorded;
-            synchronized (this) {
-              recorded = requests.get(requests.size() - 1);
-            }
             if (factory != null) {
               response = factory.respond(recorded);
             }
