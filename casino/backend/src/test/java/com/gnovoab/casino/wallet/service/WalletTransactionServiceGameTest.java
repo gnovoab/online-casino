@@ -54,6 +54,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -842,6 +843,10 @@ class WalletTransactionServiceGameTest {
     assertThat(page.pageSize()).isEqualTo(20);
     assertThat(page.totalItems()).isEqualTo(1);
     assertThat(page.totalPages()).isEqualTo(1);
+    ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
+    verify(ledgerEntryRepository).findAll(any(Specification.class), pageable.capture());
+    assertThat(pageable.getValue().getSort())
+        .containsExactly(Sort.Order.desc("createdAt"), Sort.Order.desc("id"));
   }
 
   @Test
