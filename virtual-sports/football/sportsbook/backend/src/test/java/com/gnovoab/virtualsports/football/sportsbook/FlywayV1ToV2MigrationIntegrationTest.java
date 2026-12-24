@@ -378,6 +378,15 @@ class FlywayV1ToV2MigrationIntegrationTest {
             + " replay_lease_expires_at = now() WHERE series_id = '"
             + MATCH_ACTIVE
             + "'");
+    // Owner and expiry stay NULL together, so only the expiry/token half is violated.
+    assertSqlFails(
+        connection,
+        "23514",
+        "matches_replay_lease_all_or_none",
+        "UPDATE matches SET replay_lease_token = '12121212-1212-1212-1212-121212121212'"
+            + " WHERE series_id = '"
+            + MATCH_ACTIVE
+            + "'");
     assertSqlFails(
         connection,
         "23514",

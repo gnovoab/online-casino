@@ -277,10 +277,18 @@ class MatchClaimIsolationIntegrationTest {
   @Test
   @DisplayName("claim batch is capped at the limit and takes the earliest scheduled kickoffs first")
   void claimBatchTakesEarliestScheduledKickoffsFirstUpToTheLimit() {
-    // Insertion and series-id order both disagree with kickoff order.
+    // Insertion, series-id and kickoff_at order all run opposite to scheduled_kickoff order.
     for (String[] match : new String[][] {{"vf-a", "300"}, {"vf-b", "200"}, {"vf-c", "100"}}) {
-      Instant kickoff = NOW.plusSeconds(Long.parseLong(match[1]));
-      insertMatch(match[0], kickoff, kickoff, "SCHEDULED", NOW, null, null, null);
+      long offset = Long.parseLong(match[1]);
+      insertMatch(
+          match[0],
+          NOW.plusSeconds(offset),
+          NOW.plusSeconds(400 - offset),
+          "SCHEDULED",
+          NOW,
+          null,
+          null,
+          null);
     }
 
     List<MatchRepository.LeaseClaim> claims =
