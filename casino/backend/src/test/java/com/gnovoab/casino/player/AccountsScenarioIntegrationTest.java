@@ -112,7 +112,9 @@ class AccountsScenarioIntegrationTest {
   }
 
   @ParameterizedTest(name = "GAMSTOP answers {0}")
-  @EnumSource(value = GamstopOutcome.class, names = {"NOT_EXCLUDED", "PREVIOUSLY_EXCLUDED"})
+  @EnumSource(
+      value = GamstopOutcome.class,
+      names = {"NOT_EXCLUDED", "PREVIOUSLY_EXCLUDED"})
   @DisplayName(
       "BDD-REG-02: an eligible applicant gets an ACTIVE account, an empty wallet and an audited"
           + " GAMSTOP outcome")
