@@ -167,7 +167,7 @@ class MatchClaimIsolationIntegrationTest {
             NOW, CREATION_CUTOFF, REFRESH_CUTOFF, RESULT_CUTOFF, 10, "engine-a", leaseExpiresAt);
     assertThat(claims)
         .extracting(MatchRepository.LeaseClaim::seriesId)
-        .containsExactly(
+        .containsExactlyInAnyOrder(
             "vf-closed-due",
             "vf-live-due",
             "vf-leased-expired",
@@ -216,7 +216,7 @@ class MatchClaimIsolationIntegrationTest {
             nextNow.plusSeconds(30));
     assertThat(reclaimed)
         .extracting(MatchRepository.LeaseClaim::seriesId)
-        .containsExactly(
+        .containsExactlyInAnyOrder(
             "vf-closed-due",
             "vf-live-due",
             "vf-leased-expired",
@@ -272,6 +272,31 @@ class MatchClaimIsolationIntegrationTest {
     assertThat(second)
         .extracting(MatchRepository.LeaseClaim::seriesId)
         .containsExactly("vf-window-after");
+  }
+
+  @Test
+  @DisplayName("claim batch is capped at the limit and takes the earliest scheduled kickoffs first")
+  void claimBatchTakesEarliestScheduledKickoffsFirstUpToTheLimit() {
+    // Insertion and series-id order both disagree with kickoff order.
+    for (String[] match : new String[][] {{"vf-a", "300"}, {"vf-b", "200"}, {"vf-c", "100"}}) {
+      Instant kickoff = NOW.plusSeconds(Long.parseLong(match[1]));
+      insertMatch(match[0], kickoff, kickoff, "SCHEDULED", NOW, null, null, null);
+    }
+
+    List<MatchRepository.LeaseClaim> claims =
+        repository.claimDueMatches(
+            NOW,
+            CREATION_CUTOFF,
+            REFRESH_CUTOFF,
+            RESULT_CUTOFF,
+            2,
+            "engine-a",
+            NOW.plusSeconds(30));
+
+    assertThat(claims)
+        .extracting(MatchRepository.LeaseClaim::seriesId)
+        .containsExactlyInAnyOrder("vf-b", "vf-c");
+    assertThat(claimLease("vf-a").get("lease_owner")).isNull();
   }
 
   @Test

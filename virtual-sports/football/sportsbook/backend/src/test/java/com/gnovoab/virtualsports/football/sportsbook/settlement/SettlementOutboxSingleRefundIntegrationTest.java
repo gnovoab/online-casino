@@ -7,6 +7,7 @@ import com.gnovoab.virtualsports.football.sportsbook.walletclient.RefundReason;
 import com.gnovoab.virtualsports.football.sportsbook.walletclient.WalletCallContext;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -161,7 +162,11 @@ class SettlementOutboxSingleRefundIntegrationTest {
                 .param("key", "refund:" + betId)
                 .param("now", Timestamp.from(NOW))
                 .update())
-        .isInstanceOf(DataAccessException.class);
+        .isInstanceOf(DataAccessException.class)
+        .rootCause()
+        .isInstanceOfSatisfying(
+            SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("23514"))
+        .hasMessageContaining("\"settlement_outbox_check\"");
     assertThatThrownBy(() ->
             jdbc.sql(
                     "INSERT INTO settlement_outbox (id, bet_id, player_id, operation,"
@@ -174,7 +179,11 @@ class SettlementOutboxSingleRefundIntegrationTest {
                 .param("key", "payout:" + betId)
                 .param("now", Timestamp.from(NOW))
                 .update())
-        .isInstanceOf(DataAccessException.class);
+        .isInstanceOf(DataAccessException.class)
+        .rootCause()
+        .isInstanceOfSatisfying(
+            SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("23514"))
+        .hasMessageContaining("\"settlement_outbox_check\"");
 
     assertThat(
             service.enqueueRefund(
@@ -210,7 +219,11 @@ class SettlementOutboxSingleRefundIntegrationTest {
                 .param("key", "payout:" + betId)
                 .param("now", Timestamp.from(NOW))
                 .update())
-        .isInstanceOf(DataAccessException.class);
+        .isInstanceOf(DataAccessException.class)
+        .rootCause()
+        .isInstanceOfSatisfying(
+            SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("23505"))
+        .hasMessageContaining("\"settlement_outbox_bet_id_key\"");
     assertThat(jdbc.sql("SELECT count(*) FROM settlement_outbox").query(Integer.class).single())
         .isEqualTo(1);
   }
