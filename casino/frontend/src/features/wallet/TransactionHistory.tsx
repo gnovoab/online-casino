@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError,
   EXCLUDED_CODES,
@@ -29,6 +29,8 @@ const TYPE_OPTIONS = [
 ];
 const NO_FILTERS: TransactionQuery = { type: "", from: "", to: "", page: 0 };
 const RANGE_ERROR = "Start date must be on or before end date.";
+const INCOMPLETE_ERROR = "Enter both a date and a time, or leave the field empty.";
+const DATE_INPUTS = 'input[type="datetime-local"]';
 
 interface Result {
   query: TransactionQuery | null;
@@ -42,6 +44,9 @@ export function TransactionHistory() {
   const [query, setQuery] = useState(NO_FILTERS);
   const [result, setResult] = useState<Result>({ query: null, data: null, error: null });
   const [invalidRange, setInvalidRange] = useState(false);
+  // Ids of date inputs holding a partial entry. The browser reports their value as "".
+  const [incomplete, setIncomplete] = useState<string[]>([]);
+  const formRef = useRef<HTMLFormElement>(null);
   const loading = result.query !== query;
   const data = result.data;
   const failed = !loading && result.error === "load";
@@ -79,35 +84,57 @@ export function TransactionHistory() {
   function edit(patch: Partial<TransactionQuery>) {
     setDraft((current) => ({ ...current, ...patch }));
     setInvalidRange(false);
+    setIncomplete([]);
+  }
+
+  function dateInputs() {
+    return Array.from(formRef.current?.querySelectorAll<HTMLInputElement>(DATE_INPUTS) ?? []);
   }
 
   function apply(event: FormEvent) {
     event.preventDefault();
     const { type, from, to } = draft;
+    const partial = dateInputs().filter((input) => input.validity.badInput);
+    setIncomplete(partial.map((input) => input.id));
+    if (partial.length > 0) return;
     if (from && to && from > to) {
       setInvalidRange(true);
       return;
     }
     // Inputs are labelled UTC and have minute precision; both ends are inclusive.
-    setQuery({ type, from: from && `${from}:00Z`, to: to && `${to}:59.999Z`, page: 0 });
+    setQuery({ type, from: from && `${from}:00Z`, to: to && `${to}:59.999999Z`, page: 0 });
   }
 
   function clear() {
     setDraft(NO_FILTERS);
     setInvalidRange(false);
+    setIncomplete([]);
+    // React leaves a partial entry on screen because the controlled value is already "".
+    for (const input of dateInputs()) input.value = "";
     setQuery({ ...NO_FILTERS });
   }
 
-  const rangeProps = {
-    type: "datetime-local",
-    "aria-invalid": rangeError || undefined,
-    "aria-describedby": rangeError ? "wallet-filter-error" : undefined,
+  // aria-disabled rather than disabled, so the pressed button keeps focus.
+  function goTo(page: number) {
+    if (loading || !data || page < 0 || page >= data.totalPages) return;
+    setQuery({ ...query, page });
+  }
+
+  const dateError = incomplete.length > 0 ? INCOMPLETE_ERROR : rangeError ? RANGE_ERROR : null;
+  const dateProps = (id: string) => {
+    const invalid = incomplete.length > 0 ? incomplete.includes(id) : rangeError;
+    return {
+      id,
+      type: "datetime-local",
+      "aria-invalid": invalid || undefined,
+      "aria-describedby": invalid ? "wallet-filter-error" : undefined,
+    };
   };
 
   return (
     <section className="card" aria-labelledby="wallet-history-title">
       <h2 id="wallet-history-title">Transaction History</h2>
-      <form aria-label="Transaction history filters" onSubmit={apply} noValidate>
+      <form ref={formRef} aria-label="Transaction history filters" onSubmit={apply} noValidate>
         <Select
           id="transaction-type"
           label="Type"
@@ -116,22 +143,20 @@ export function TransactionHistory() {
           onChange={(event) => edit({ type: event.target.value as TransactionQuery["type"] })}
         />
         <Input
-          id="transaction-from"
           label="From (UTC)"
           value={draft.from}
           onChange={(event) => edit({ from: event.target.value })}
-          {...rangeProps}
+          {...dateProps("transaction-from")}
         />
         <Input
-          id="transaction-to"
           label="To (UTC)"
           value={draft.to}
           onChange={(event) => edit({ to: event.target.value })}
-          {...rangeProps}
+          {...dateProps("transaction-to")}
         />
-        {rangeError && (
+        {dateError && (
           <p id="wallet-filter-error" className="field-error" role="alert">
-            {RANGE_ERROR}
+            {dateError}
           </p>
         )}
         <div className="wallet-history-actions">
@@ -155,20 +180,23 @@ export function TransactionHistory() {
           </Button>
         </Banner>
       )}
-      {!loading && data?.totalItems === 0 && (
-        <>
+      {/* Stays mounted so that inserted empty-state text is announced. */}
+      <div role="status">
+        {!loading && data?.totalItems === 0 && (
           <p>
             {filtered
               ? "No transactions match your filters."
               : "No transactions yet. Make a simulated play-money deposit to get started."}
           </p>
-          <Button
-            type="button"
-            onClick={filtered ? clear : () => document.getElementById("deposit-amount")?.focus()}
-          >
-            {filtered ? "Clear Filters" : "Make a Deposit"}
-          </Button>
-        </>
+        )}
+      </div>
+      {!loading && data?.totalItems === 0 && (
+        <Button
+          type="button"
+          onClick={filtered ? clear : () => document.getElementById("deposit-amount")?.focus()}
+        >
+          {filtered ? "Clear Filters" : "Make a Deposit"}
+        </Button>
       )}
       {!loading && data && data.items.length > 0 && (
         <table className="wallet-history-table">
@@ -205,8 +233,8 @@ export function TransactionHistory() {
           <Button
             type="button"
             variant="secondary"
-            disabled={data.page <= 0}
-            onClick={() => setQuery({ ...query, page: data.page - 1 })}
+            aria-disabled={loading || data.page <= 0}
+            onClick={() => goTo(data.page - 1)}
           >
             Previous
           </Button>
@@ -216,8 +244,8 @@ export function TransactionHistory() {
           <Button
             type="button"
             variant="secondary"
-            disabled={data.page >= data.totalPages - 1}
-            onClick={() => setQuery({ ...query, page: data.page + 1 })}
+            aria-disabled={loading || data.page >= data.totalPages - 1}
+            onClick={() => goTo(data.page + 1)}
           >
             Next
           </Button>
