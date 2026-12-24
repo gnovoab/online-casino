@@ -12,8 +12,10 @@ if [[ "$event_name" == "pull_request" && -n "$base_sha" ]]; then
     changed=false
     reason="only_paths_unrelated_to_preview"
     while IFS= read -r -d '' path; do
+      # Markdown skips only in documentation locations: the root, casino/ itself, specs and design.
+      if [[ "$path" =~ ^(casino/((specs|design)/)?)?[^/]+\.md$ ]]; then continue; fi
       case "$path" in
-        casino-games/*|virtual-sports/*|casino/docs/*|*.md) ;;
+        casino-games/*|virtual-sports/*|casino/docs/*) ;;
         .github/workflows/football-ci.yml|.github/workflows/uat-*.yml) ;;
         *) changed=true; reason="preview_or_unknown_paths_changed"; break ;;
       esac

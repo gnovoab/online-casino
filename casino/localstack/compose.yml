@@ -1,0 +1,139 @@
+# Local containerised stack (ai-task-board#458). Operate it only through ../scripts/localstack.sh.
+# All services share the network namespace of `net` (pod pattern), so the unchanged `preview`
+# profile's loopback rules hold literally: backend and Postgres listen on 127.0.0.1 only and are
+# not reachable from any Docker network. The single published port is nginx, on host loopback.
+name: casino-local
+
+x-hardening: &hardening
+  restart: unless-stopped
+  network_mode: "service:net"
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  net:
+    image: &nginx nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    entrypoint: ["sleep", "2147483647"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:14280:8080"
+
+  # One-shot: generates local secrets once into a volume. Values never leave it and are never printed.
+  secrets:
+    image: casino-local-backend
+    pull_policy: never
+    user: "0:0"
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    volumes:
+      - secrets:/secrets
+      - pgdata:/pgdata:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cd /secrets
+        for name in DB_PASSWORD IDENTITY_HASH_PEPPER; do
+          if [ ! -s "$$name" ]; then
+            # A new password locks the database out; a new pepper silently voids self-exclusions.
+            if [ -f /pgdata/PG_VERSION ]; then
+              echo "secrets: database exists but $$name is missing; refusing to regenerate" >&2
+              exit 1
+            fi
+            head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$$name.tmp"
+            mv "$$name.tmp" "$$name"
+          fi
+          chown appuser "$$name"
+          chmod 400 "$$name"
+        done
+
+  db:
+    <<: *hardening
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "hba_file=/etc/casino/pg_hba.conf"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    configs:
+      - source: pg_hba
+        target: /etc/casino/pg_hba.conf
+        mode: 0444
+    environment:
+      POSTGRES_DB: casino
+      POSTGRES_USER: casino
+      POSTGRES_PASSWORD_FILE: /run/casino-secrets/DB_PASSWORD
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - secrets:/run/casino-secrets:ro
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "casino", "-d", "casino"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    <<: *hardening
+    image: casino-local-backend
+    pull_policy: never
+    environment:
+      SPRING_PROFILES_ACTIVE: preview
+      CASINO_PREVIEW_ENABLED: "true"
+      CASINO_ALLOWED_ORIGIN: http://127.0.0.1:14280
+      SERVER_PORT: "18080"
+      DB_URL: jdbc:postgresql://127.0.0.1:5432/casino
+      DB_USER: casino
+      # File names become property names: DB_PASSWORD, IDENTITY_HASH_PEPPER (not in `docker inspect`).
+      SPRING_CONFIG_IMPORT: "configtree:/run/casino-secrets/"
+    volumes:
+      - secrets:/run/casino-secrets:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    mem_limit: 1g
+    stop_grace_period: 35s
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 90s
+
+  web:
+    <<: *hardening
+    image: casino-local-web
+    pull_policy: never
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+# Every TCP client needs the password (the image default trusts loopback, which all services share).
+# Set by hba_file, so it also applies to an existing database. The socket is private to `db`.
+configs:
+  pg_hba:
+    content: |
+      local all all trust
+      host all all 127.0.0.1/32 scram-sha-256
+      host all all ::1/128 scram-sha-256
+
+volumes:
+  pgdata:
+  secrets:
