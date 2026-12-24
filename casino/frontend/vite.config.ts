@@ -21,6 +21,18 @@ export default defineConfig({
       },
     },
   },
+  preview: {
+    // Local-only Core Platform preview (board #199); served from immutable artefacts by preview.sh.
+    host: "127.0.0.1",
+    port: 14173,
+    strictPort: true,
+    proxy: {
+      "/v1": {
+        target: "http://127.0.0.1:18080",
+        changeOrigin: false,
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,

@@ -294,6 +294,365 @@ class WalletTransactionServiceTest {
         .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain(playerId.toString()));
   }
 
+  @Test
+  @DisplayName(
+      "AC-WAL-3: withdrawal debits wallet (balance+updatedAt), appends WITHDRAWAL ledger and marker")
+  void withdrawAppliesDebitLedgerAndMarker() throws Exception {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("100.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    when(idempotencyRecordRepository.findById(any())).thenReturn(Optional.empty());
+
+    WalletTransactionResponse actual =
+        service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00"));
+
+    assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("40.00"));
+    assertThat(wallet.getBalance().scale()).isEqualTo(2);
+    assertThat(wallet.getUpdatedAt()).isEqualTo(NOW);
+    assertThat(actual.walletId()).isEqualTo(wallet.getId());
+    assertThat(actual.type()).isEqualTo(TransactionType.WITHDRAWAL);
+    assertThat(actual.amount()).isEqualByComparingTo(new BigDecimal("60.00"));
+    assertThat(actual.balanceAfter()).isEqualByComparingTo(new BigDecimal("40.00"));
+    assertThat(actual.createdAt()).isEqualTo(NOW);
+
+    ArgumentCaptor<LedgerEntry> ledgerCaptor = ArgumentCaptor.forClass(LedgerEntry.class);
+    verify(ledgerEntryRepository).save(ledgerCaptor.capture());
+    LedgerEntry entry = ledgerCaptor.getValue();
+    assertThat(entry.getId()).isEqualTo(actual.transactionId());
+    assertThat(entry.getWalletId()).isEqualTo(wallet.getId());
+    assertThat(entry.getType()).isEqualTo(TransactionType.WITHDRAWAL);
+    assertThat(entry.getAmount()).isEqualByComparingTo(new BigDecimal("60.00"));
+    assertThat(entry.getBalanceAfter()).isEqualByComparingTo(new BigDecimal("40.00"));
+    assertThat(entry.getIdempotencyKey()).isEqualTo("withdraw-0001");
+    assertThat(entry.getCreatedAt()).isEqualTo(NOW);
+
+    ArgumentCaptor<IdempotencyRecord> markerCaptor =
+        ArgumentCaptor.forClass(IdempotencyRecord.class);
+    verify(idempotencyRecordRepository).save(markerCaptor.capture());
+    IdempotencyRecord marker = markerCaptor.getValue();
+    assertThat(marker.getRequestHash()).isEqualTo(expectedHash("WITHDRAWAL", "60.00"));
+    assertThat(marker.getExpiresAt()).isEqualTo(NOW.plus(Duration.ofHours(24)));
+    assertThat(marker.getResponseBody()).contains(actual.transactionId().toString());
+    verify(walletRepository).save(wallet);
+  }
+
+  @Test
+  @DisplayName("AC-WAL-3/BR-WAL-3: withdrawal replay returns stored response, wallet untouched")
+  void withdrawReplayReturnsStoredResponseWithoutDebit() throws Exception {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("40.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    WalletTransactionResponse stored =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            wallet.getId(),
+            TransactionType.WITHDRAWAL,
+            new BigDecimal("60.00"),
+            new BigDecimal("40.00"),
+            null,
+            null,
+            NOW.minusSeconds(60));
+    IdempotencyRecord record =
+        storedRecord(wallet.getId(), expectedHash("WITHDRAWAL", "60.00"), stored);
+    when(idempotencyRecordRepository.findById(any())).thenReturn(Optional.of(record));
+
+    WalletTransactionResponse actual =
+        service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00"));
+
+    assertThat(actual).isEqualTo(stored);
+    assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("40.00"));
+    assertThat(wallet.getUpdatedAt()).isEqualTo(Instant.EPOCH);
+    verify(ledgerEntryRepository, never()).save(any());
+    verify(idempotencyRecordRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName(
+      "BR-WAL-3: replayed withdrawal is checked before balance, so it replays 200 when balance"
+          + " is now below the original amount")
+  void withdrawReplayReturnsStoredResponseEvenWhenBalanceNowInsufficient() throws Exception {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("5.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    WalletTransactionResponse stored =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            wallet.getId(),
+            TransactionType.WITHDRAWAL,
+            new BigDecimal("80.00"),
+            new BigDecimal("20.00"),
+            null,
+            null,
+            NOW.minusSeconds(60));
+    IdempotencyRecord record =
+        storedRecord(wallet.getId(), expectedHash("WITHDRAWAL", "80.00"), stored);
+    when(idempotencyRecordRepository.findById(any())).thenReturn(Optional.of(record));
+
+    WalletTransactionResponse actual =
+        service.withdraw(playerId, "withdraw-0001", new BigDecimal("80.00"));
+
+    assertThat(actual).isEqualTo(stored);
+    assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("5.00"));
+    verify(ledgerEntryRepository, never()).save(any());
+    verify(idempotencyRecordRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName(
+      "AC-WAL-3/BR-WAL-3: same withdrawal key with different amount conflicts 409"
+          + " IDEMPOTENCY_KEY_CONFLICT")
+  void withdrawConflictingPayloadThrows409() throws Exception {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("100.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    WalletTransactionResponse stored =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            wallet.getId(),
+            TransactionType.WITHDRAWAL,
+            new BigDecimal("60.00"),
+            new BigDecimal("40.00"),
+            null,
+            null,
+            NOW.minusSeconds(60));
+    when(idempotencyRecordRepository.findById(any()))
+        .thenReturn(
+            Optional.of(storedRecord(wallet.getId(), expectedHash("WITHDRAWAL", "60.00"), stored)));
+
+    assertThatThrownBy(() -> service.withdraw(playerId, "withdraw-0001", new BigDecimal("50.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+          assertThat(ce.getErrorCode()).isEqualTo("IDEMPOTENCY_KEY_CONFLICT");
+          assertThat(ce.getTitle()).isEqualTo("Idempotency Key Conflict");
+          assertThat(ce.isClearRefreshCookie()).isFalse();
+        });
+
+    assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("100.00"));
+    verify(ledgerEntryRepository, never()).save(any());
+    verify(walletRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName(
+      "BR-WAL-3: a withdrawal key previously used for a deposit conflicts 409 (operationType)")
+  void withdrawKeyReusedFromDepositConflicts409() throws Exception {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("100.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    WalletTransactionResponse stored =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            wallet.getId(),
+            TransactionType.DEPOSIT,
+            new BigDecimal("60.00"),
+            new BigDecimal("160.00"),
+            null,
+            null,
+            NOW.minusSeconds(60));
+    when(idempotencyRecordRepository.findById(any()))
+        .thenReturn(
+            Optional.of(storedRecord(wallet.getId(), expectedHash("DEPOSIT", "60.00"), stored)));
+
+    assertThatThrownBy(() -> service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+          assertThat(ce.getErrorCode()).isEqualTo("IDEMPOTENCY_KEY_CONFLICT");
+        });
+
+    assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("100.00"));
+    verify(ledgerEntryRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Expired withdrawal marker (24h retention elapsed) applies as a new withdrawal")
+  void withdrawWithExpiredMarkerAppliesAsNew() throws Exception {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("200.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    WalletTransactionResponse stored =
+        new WalletTransactionResponse(
+            UUID.randomUUID(),
+            wallet.getId(),
+            TransactionType.WITHDRAWAL,
+            new BigDecimal("60.00"),
+            new BigDecimal("140.00"),
+            null,
+            null,
+            NOW.minus(Duration.ofDays(2)));
+    // expires_at == now is no longer "after now" and must be treated as elapsed.
+    IdempotencyRecord expired =
+        new IdempotencyRecord(
+            wallet.getId(),
+            "withdraw-0001",
+            expectedHash("WITHDRAWAL", "60.00"),
+            200,
+            newMapper().writeValueAsString(stored),
+            NOW.minus(Duration.ofHours(24)),
+            NOW);
+    when(idempotencyRecordRepository.findById(any())).thenReturn(Optional.of(expired));
+
+    WalletTransactionResponse actual =
+        service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00"));
+
+    assertThat(actual.transactionId()).isNotEqualTo(stored.transactionId());
+    assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("140.00"));
+    verify(idempotencyRecordRepository, never()).delete(any());
+    verify(idempotencyRecordRepository).save(expired);
+    assertThat(expired.getExpiresAt()).isEqualTo(NOW.plus(Duration.ofHours(24)));
+    verify(ledgerEntryRepository).save(any());
+  }
+
+  @Test
+  @DisplayName(
+      "AC-WAL-3: insufficient funds rejects 422 INSUFFICIENT_FUNDS and leaves wallet untouched")
+  void withdrawInsufficientFundsThrows422() {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("40.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    when(idempotencyRecordRepository.findById(any())).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.withdraw(playerId, "withdraw-0001", new BigDecimal("50.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+          assertThat(ce.getErrorCode()).isEqualTo("INSUFFICIENT_FUNDS");
+          assertThat(ce.getTitle()).isEqualTo("Insufficient Funds");
+          assertThat(ce.getMessage())
+              .isEqualTo("Requested withdrawal exceeds available play-money balance.");
+          assertThat(ce.isClearRefreshCookie()).isFalse();
+        });
+
+    assertThat(wallet.getBalance()).isEqualByComparingTo(new BigDecimal("40.00"));
+    assertThat(wallet.getUpdatedAt()).isEqualTo(Instant.EPOCH);
+    verify(walletRepository, never()).save(any());
+    verify(ledgerEntryRepository, never()).save(any());
+    verify(idempotencyRecordRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("AC-WAL-3: withdrawing exactly the available balance succeeds and leaves 0.00")
+  void withdrawExactBalanceDebitsToZero() {
+    UUID playerId = UUID.randomUUID();
+    Wallet wallet =
+        new Wallet(
+            UUID.randomUUID(),
+            playerId,
+            new BigDecimal("60.00"),
+            Wallet.CURRENCY_PLAY,
+            Instant.EPOCH);
+    stubLocked(playerId, PlayerStatus.ACTIVE, wallet);
+    when(idempotencyRecordRepository.findById(any())).thenReturn(Optional.empty());
+
+    WalletTransactionResponse actual =
+        service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00"));
+
+    assertThat(actual.balanceAfter()).isEqualByComparingTo(BigDecimal.ZERO.setScale(2));
+    assertThat(wallet.getBalance()).isEqualByComparingTo(BigDecimal.ZERO.setScale(2));
+    assertThat(wallet.getBalance().scale()).isEqualTo(2);
+    verify(ledgerEntryRepository).save(any());
+  }
+
+  @Test
+  @DisplayName(
+      "AC-WAL-8/AC-SE-8: SELF_EXCLUDED re-checked under player lock -> 403, wallet never locked")
+  void withdrawSelfExcludedUnderLockThrows403() {
+    UUID playerId = UUID.randomUUID();
+    when(playerRepository.findByIdForUpdate(playerId))
+        .thenReturn(Optional.of(player(playerId, PlayerStatus.SELF_EXCLUDED)));
+
+    assertThatThrownBy(() -> service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+          assertThat(ce.getErrorCode()).isEqualTo("SELF_EXCLUDED");
+          assertThat(ce.isClearRefreshCookie()).isTrue();
+        });
+
+    verify(walletRepository, never()).findByPlayerIdForUpdate(any());
+    verify(ledgerEntryRepository, never()).save(any());
+    verify(idempotencyRecordRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Withdrawal with missing player under lock fails closed 401")
+  void withdrawMissingPlayerThrows401() {
+    UUID playerId = UUID.randomUUID();
+    when(playerRepository.findByIdForUpdate(playerId)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00")))
+        .isInstanceOf(CasinoException.class)
+        .satisfies(ex -> {
+          CasinoException ce = (CasinoException) ex;
+          assertThat(ce.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+          assertThat(ce.getErrorCode()).isEqualTo("UNAUTHORIZED");
+        });
+
+    verify(walletRepository, never()).findByPlayerIdForUpdate(any());
+  }
+
+  @Test
+  @DisplayName(
+      "Withdrawal missing wallet row is invariant violation: static-message IllegalStateException")
+  void withdrawMissingWalletThrowsIllegalState() {
+    UUID playerId = UUID.randomUUID();
+    when(playerRepository.findByIdForUpdate(playerId))
+        .thenReturn(Optional.of(player(playerId, PlayerStatus.ACTIVE)));
+    when(walletRepository.findByPlayerIdForUpdate(playerId)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.withdraw(playerId, "withdraw-0001", new BigDecimal("60.00")))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Wallet invariant violated: ACTIVE player has no wallet row")
+        .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain(playerId.toString()));
+  }
+
   private static ObjectMapper newMapper() {
     return JsonMapper.builder().addModule(new JavaTimeModule()).build();
   }

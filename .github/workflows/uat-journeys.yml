@@ -1,0 +1,120 @@
+# UAT journeys (Product QA catalogue J1-J10): customer journeys against the hosted UAT frontend and, through its same-origin /v1/, the backend.
+# OWNER DIRECTIVE 2026-12-23: synthetic accounts (example.invalid), casino-uat only, never production, no real personal data, left in place, about 10 registrations per run.
+# No secret, no GitHub environment, no vendor key (same pattern as uat-smoke). Triggers: manual (dry_run defaults to true) and after a successful UAT Deploy on main.
+# There is NO schedule trigger: ADR-008 s7.2 says no scheduled workflow, and the weekly schedule is an open owner decision (ADR-008 s11 item 4).
+# workflow_run only fires from a workflow file on the default branch (main); merging this file arms it. The guard (main ref, UAT_ENABLED, UAT_EXPIRES_ON)
+# runs first in the job, so an expired or disabled UAT fails closed. dry_run=true (manual only) sends no request at all.
+# workflow_run safety: only UAT Deploy, only on main, only conclusion success, only from this repository; this workflow checks out ITS OWN commit (github.sha, the
+# default branch), never the triggering run's code, and runs nothing from the triggering run. The one thing taken from it is the data-only uat-deploy-record
+# artifact (a JSON file parsed strictly by jq, never executed): that is why the job has actions: read, the only permission beyond contents: read.
+name: UAT Journeys
+# The run name records the mode so the 24-hour run limit can tell a dry run from a real one: "(dry)" only for a manual dry run, "(real)" for everything else (fail closed).
+run-name: UAT Journeys (${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && 'dry' || 'real' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "https://<service>.onrender.com of the UAT FRONTEND (same allow-list as the smoke; no path, port or userinfo)"
+        required: true
+        type: string
+      backend_digest:
+        description: "Backend image digest under test (sha256:<64 hex>), from the uat-deploy record or the release manifest"
+        required: true
+        type: string
+      frontend_digest:
+        description: "Frontend image digest under test (sha256:<64 hex>), from the uat-deploy record or the release manifest"
+        required: true
+        type: string
+      digest_provenance:
+        description: "Where the two digests came from (for example: uat-deploy-record of run 123). Recorded in the evidence; the binding stays Proxy"
+        required: true
+        type: string
+      dry_run:
+        description: "true: guard, validate and print the plan, send NO request and create NO account (default). false: run the journeys"
+        required: true
+        type: boolean
+        default: true
+  workflow_run:
+    workflows: ["UAT Deploy"]
+    types: [completed]
+permissions:
+  contents: read
+env:
+  UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+  UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  UAT_FRONTEND_HOST: ${{ vars.UAT_FRONTEND_HOST }}
+# Its own group, not uat-hosted-ops: a journey run (up to 35 min) must not block a rollback, and a newly queued run must not cancel a pending rollback or deploy (GitHub
+# keeps one pending run per group). Trade-off: not serialised with deploy; the post-deploy run starts after the deploy ended and settles 240 s, a manual run is a process rule.
+concurrency:
+  group: uat-journeys
+  cancel-in-progress: false
+
+jobs:
+  journeys:
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    # Worst case: wake budgets 120 s + 300 s, about 40 requests of at most 20 s (REQ_S from uat-smoke.sh), three 65 s pauses between rate-limit windows, optional 240 s settle: about 28 minutes; the timeout below is 35.
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT: ${{ github.event_name }}
+      DEPLOY_RUN_ID: ${{ github.event.workflow_run.id }}
+      INPUT_BASE_URL: ${{ inputs.base_url }}
+      INPUT_BACKEND_DIGEST: ${{ inputs.backend_digest }}
+      INPUT_FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+      INPUT_PROVENANCE: ${{ inputs.digest_provenance }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ github.sha }}", persist-credentials: false }
+      - name: Guard, resolve target and digests, run the offline tests
+        id: plan
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-release.sh
+          guard
+          if [ "$EVENT" = workflow_dispatch ]; then
+            BASE_URL="$INPUT_BASE_URL"; BACKEND_DIGEST="$INPUT_BACKEND_DIGEST"; FRONTEND_DIGEST="$INPUT_FRONTEND_DIGEST"; PROV="$INPUT_PROVENANCE"
+            case "$INPUT_DRY_RUN" in true) MODE=plan ;; false) MODE=journeys ;; *) die "dry_run must be exactly true or false" ;; esac # same decision as run-name; anything else fails closed
+          else
+            [ -n "${UAT_FRONTEND_HOST:-}" ] || die "UAT_FRONTEND_HOST (repository variable) is required for post-deploy runs"
+            BASE_URL="https://$UAT_FRONTEND_HOST"; MODE=journeys
+            [[ "${DEPLOY_RUN_ID:-}" =~ ^[0-9]{1,15}$ ]] || die "triggering run id missing or not numeric"
+            # F1: an API error or an unreadable listed artifact FAILS the job; only "no uat-deploy-record listed" is a skip; a readable record that is not a real triggered deploy fails.
+            n="$(gh api "repos/$REPO/actions/runs/$DEPLOY_RUN_ID/artifacts?per_page=100&name=uat-deploy-record" --jq '[.artifacts[] | select(.name == "uat-deploy-record" and (.expired | not))] | length')" || die "artifact list API error: not treating it as no record"
+            [[ "$n" =~ ^[0-9]+$ ]] || die "artifact list answer is not a number"
+            skip=1
+            if [ "$n" != 0 ]; then
+              rm -rf rec; gh run download "$DEPLOY_RUN_ID" --repo "$REPO" --name uat-deploy-record --dir rec > /dev/null || die "uat-deploy-record is listed but could not be downloaded"
+              bash casino/scripts/uat/uat-journeys.sh rec_check rec
+              bash casino/scripts/uat/uat-journeys.sh record_digests rec/record.json > digests.env; skip=0; found="$DEPLOY_RUN_ID" # a readable record that is not a real triggered deploy FAILS (dies), it is not a skip
+            fi
+            if [ "$skip" = 1 ]; then echo "No real UAT Deploy record in the triggering run (dry runs and failed deploys have none): nothing to test, journeys skipped" | tee -a "$GITHUB_STEP_SUMMARY"; echo "mode=skip" >> "$GITHUB_OUTPUT"; exit 0; fi
+            BACKEND_DIGEST="$(sed -n 's/^backend_digest=//p' digests.env)"; FRONTEND_DIGEST="$(sed -n 's/^frontend_digest=//p' digests.env)"; PROV="uat-deploy-record artifact of UAT Deploy run $found (digests triggered, not observed)"
+          fi
+          bash casino/scripts/uat/uat-smoke.sh validate_base_url "$BASE_URL" > /dev/null
+          validate_digest "$BACKEND_DIGEST"; validate_digest "$FRONTEND_DIGEST" # S1: nothing multi-line reaches GITHUB_OUTPUT
+          [[ "$PROV" != *$'\n'* && "$PROV" != *$'\r'* && -n "$PROV" ]] || die "digest provenance must be one non-empty line"
+          bash casino/scripts/uat/uat-journeys.test.sh
+          [ "$MODE" != journeys ] || bash casino/scripts/uat/uat-journeys.sh run_limit # at most 3 real runs in 24 hours, even if the helper is bypassed; API errors fail closed
+          { echo "mode=$MODE"; echo "base_url=$BASE_URL"; echo "backend_digest=$BACKEND_DIGEST"; echo "frontend_digest=$FRONTEND_DIGEST"; echo "provenance=$PROV"; } >> "$GITHUB_OUTPUT"
+      - name: Journeys (guard again, then the plan or the journeys)
+        if: ${{ steps.plan.outputs.mode != 'skip' }}
+        timeout-minutes: 30
+        env:
+          MODE: ${{ steps.plan.outputs.mode }}
+          BASE_URL: ${{ steps.plan.outputs.base_url }}
+          BACKEND_DIGEST: ${{ steps.plan.outputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ steps.plan.outputs.frontend_digest }}
+          DIGEST_PROVENANCE: ${{ steps.plan.outputs.provenance }}
+          SETTLE_S: ${{ github.event_name == 'workflow_run' && '240' || '0' }}
+          EVIDENCE_DIR: ${{ runner.temp }}/uat-journey-evidence
+        run: bash casino/scripts/uat/uat-journeys.sh run "$MODE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() && steps.plan.outputs.mode == 'journeys' }}
+        with: { name: uat-journey-evidence, path: "${{ runner.temp }}/uat-journey-evidence", if-no-files-found: warn, retention-days: 90 }

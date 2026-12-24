@@ -29,7 +29,8 @@ class InternalSecurityPropertiesTest {
       Set<String> gameIds,
       @Nullable BigDecimal maxWager,
       @Nullable BigDecimal maxPayout) {
-    return new InternalSecurityProperties.ClientConfig(keys, gameIds, maxWager, maxPayout);
+    return new InternalSecurityProperties.ClientConfig(
+        true, keys, gameIds, maxWager, maxPayout, null, null, null, null, null);
   }
 
   private static InternalSecurityProperties properties(
@@ -121,6 +122,26 @@ class InternalSecurityPropertiesTest {
   }
 
   @Test
+  @DisplayName("Disabled internal services skip unused client key validation (preview denyAll)")
+  void disabledConfigurationSkipsClientKeyValidation() {
+    assertThatCode(() ->
+            properties(
+                    false,
+                    true,
+                    300,
+                    30,
+                    Map.of(
+                        "slot-engine",
+                        client(
+                            Map.of("slot-engine-2026-01", ""),
+                            Set.of("classic-3reel"),
+                            null,
+                            null)))
+                .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
   @DisplayName("When enabled and require-configured-clients=true, clients must be non-empty")
   void clientsRequiredWhenEnabled() {
     assertThatThrownBy(() ->
@@ -164,19 +185,8 @@ class InternalSecurityPropertiesTest {
   }
 
   @Test
-  @DisplayName("Each client requires non-empty keys and allowedGameIds matching the strict regex")
+  @DisplayName("Each enabled client requires allowedGameIds matching the strict regex")
   void clientKeysAndGameIdsValidated() {
-    assertThatThrownBy(() ->
-            properties(
-                    true,
-                    true,
-                    300,
-                    30,
-                    Map.of("slot-engine", client(Map.of(), Set.of("classic-3reel"), null, null)))
-                .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("keys must be non-empty");
-
     assertThatThrownBy(() ->
             properties(
                     true,
@@ -353,5 +363,279 @@ class InternalSecurityPropertiesTest {
                             new BigDecimal("250000.00"))))
                 .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
         .doesNotThrowAnyException();
+  }
+
+  private static InternalSecurityProperties.ClientConfig clientWith(
+      boolean enabled,
+      Map<String, String> keys,
+      Set<String> gameIds,
+      @Nullable Set<String> allowedOperations,
+      @Nullable Integer wagerRate,
+      @Nullable Integer payoutRate,
+      @Nullable Integer lookupRate,
+      @Nullable Integer refundRate) {
+    return new InternalSecurityProperties.ClientConfig(
+        enabled,
+        keys,
+        gameIds,
+        null,
+        null,
+        allowedOperations,
+        wagerRate,
+        payoutRate,
+        lookupRate,
+        refundRate);
+  }
+
+  @Test
+  @DisplayName(
+      "allowedOperations is optional legacy-null or a non-empty subset of known operations")
+  void allowedOperationsValidated() {
+    assertThatCode(() ->
+            properties(
+                    true,
+                    true,
+                    300,
+                    30,
+                    Map.of(
+                        "slot-engine",
+                        clientWith(
+                            true,
+                            Map.of("kid-1", PEM),
+                            Set.of("classic-3reel"),
+                            Set.of("wagers", "payouts", "ledger-entries"),
+                            null,
+                            null,
+                            null,
+                            null)))
+                .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .doesNotThrowAnyException();
+    for (Set<String> bad : new Set[] {Set.of(), Set.of("wagers", "unknown-op"), Set.of("refund")}) {
+      assertThatThrownBy(() ->
+              properties(
+                      true,
+                      true,
+                      300,
+                      30,
+                      Map.of(
+                          "slot-engine",
+                          clientWith(
+                              true,
+                              Map.of("kid-1", PEM),
+                              Set.of("classic-3reel"),
+                              bad,
+                              null,
+                              null,
+                              null,
+                              null)))
+                  .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("allowed-operations");
+    }
+  }
+
+  @Test
+  @DisplayName("Per-client rate limits are optional and must be positive and <= global ceilings")
+  void perClientRateLimitsValidated() {
+    assertThatCode(() ->
+            properties(
+                    true,
+                    true,
+                    300,
+                    30,
+                    Map.of(
+                        "slot-engine",
+                        clientWith(
+                            true,
+                            Map.of("kid-1", PEM),
+                            Set.of("classic-3reel"),
+                            null,
+                            60,
+                            60,
+                            60,
+                            60)))
+                .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .doesNotThrowAnyException();
+    for (int[] badRates :
+        new int[][] {
+          {0, 60, 60, 60},
+          {601, 60, 60, 60},
+          {60, 0, 60, 60},
+          {60, 601, 60, 60},
+          {60, 60, 0, 60},
+          {60, 60, 601, 60},
+          {60, 60, 60, 0},
+          {60, 60, 60, 601}
+        }) {
+      assertThatThrownBy(() ->
+              properties(
+                      true,
+                      true,
+                      300,
+                      30,
+                      Map.of(
+                          "slot-engine",
+                          clientWith(
+                              true,
+                              Map.of("kid-1", PEM),
+                              Set.of("classic-3reel"),
+                              null,
+                              badRates[0],
+                              badRates[1],
+                              badRates[2],
+                              badRates[3])))
+                  .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("rate-limit-per-minute");
+    }
+  }
+
+  @Test
+  @DisplayName("Enabled clients must not share an RSA modulus with each other")
+  void sharedClientKeyModulusRejected() {
+    InternalSecurityProperties props =
+        properties(
+            true,
+            true,
+            300,
+            30,
+            Map.of(
+                "slot-engine",
+                clientWith(
+                    true,
+                    Map.of("slot-engine-2026-01", PEM),
+                    Set.of("classic-3reel"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null),
+                "virtual-football",
+                clientWith(
+                    true,
+                    Map.of("virtual-football-2026-01", PEM),
+                    Set.of("virtual-football"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
+    assertThatThrownBy(() -> props.validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("must not reuse another enabled client's RSA modulus");
+  }
+
+  @Test
+  @DisplayName(
+      "Disabled client keys are skipped and do not claim gameIds or trigger modulus checks")
+  void disabledClientSkippedEntirely() {
+    InternalSecurityProperties props =
+        properties(
+            true,
+            true,
+            300,
+            30,
+            Map.of(
+                "slot-engine",
+                clientWith(
+                    true,
+                    Map.of("kid-1", PEM),
+                    Set.of("classic-3reel"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null),
+                "disabled-service",
+                clientWith(
+                    false,
+                    Map.of("kid-x", ""),
+                    Set.of("classic-3reel"),
+                    Set.of(),
+                    -1,
+                    -1,
+                    -1,
+                    -1)));
+    assertThatCode(() -> props.validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .doesNotThrowAnyException();
+    org.assertj.core.api.Assertions.assertThat(props.allAllowedGameIds())
+        .containsExactly("classic-3reel");
+  }
+
+  @Test
+  @DisplayName(
+      "Missing or blank keys classify an enabled client as UNAVAILABLE without startup failure")
+  void missingOrBlankKeyClassifiesUnavailable() {
+    InternalSecurityProperties props =
+        properties(
+            true,
+            true,
+            300,
+            30,
+            Map.of(
+                "slot-engine",
+                clientWith(
+                    true,
+                    Map.of("kid-1", PEM),
+                    Set.of("classic-3reel"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null),
+                "virtual-football",
+                clientWith(
+                    true,
+                    Map.of("virtual-football-2026-01", ""),
+                    Set.of("virtual-football"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null)));
+    assertThatCode(() -> props.validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .doesNotThrowAnyException();
+    assertThatCode(() ->
+            properties(
+                    true,
+                    true,
+                    300,
+                    30,
+                    Map.of(
+                        "virtual-football",
+                        clientWith(
+                            true,
+                            Map.of(),
+                            Set.of("virtual-football"),
+                            null,
+                            null,
+                            null,
+                            null,
+                            null)))
+                .validate(PLAYER_MODULUS, GLOBAL_WAGER, GLOBAL_PAYOUT))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("ClientStatus reports ACTIVE, DISABLED, and UNAVAILABLE correctly")
+  void clientStatusClassification() {
+    InternalSecurityProperties.ClientConfig active =
+        clientWith(
+            true, Map.of("kid-1", PEM), Set.of("classic-3reel"), null, null, null, null, null);
+    InternalSecurityProperties.ClientConfig blankKey =
+        clientWith(
+            true, Map.of("kid-1", " "), Set.of("classic-3reel"), null, null, null, null, null);
+    InternalSecurityProperties.ClientConfig missingKey =
+        clientWith(true, Map.of(), Set.of("classic-3reel"), null, null, null, null, null);
+    InternalSecurityProperties.ClientConfig disabled =
+        clientWith(false, Map.of(), Set.of("classic-3reel"), null, null, null, null, null);
+    org.assertj.core.api.Assertions.assertThat(InternalSecurityProperties.clientStatus(active))
+        .isEqualTo(InternalSecurityProperties.ClientStatus.ACTIVE);
+    org.assertj.core.api.Assertions.assertThat(InternalSecurityProperties.clientStatus(blankKey))
+        .isEqualTo(InternalSecurityProperties.ClientStatus.UNAVAILABLE);
+    org.assertj.core.api.Assertions.assertThat(InternalSecurityProperties.clientStatus(missingKey))
+        .isEqualTo(InternalSecurityProperties.ClientStatus.UNAVAILABLE);
+    org.assertj.core.api.Assertions.assertThat(InternalSecurityProperties.clientStatus(disabled))
+        .isEqualTo(InternalSecurityProperties.ClientStatus.DISABLED);
   }
 }

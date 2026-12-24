@@ -2,6 +2,7 @@ import { broadcastAuthEvent } from "../auth/authSessionChannel";
 import {
   getAuthGeneration,
   getStoredSession,
+  getTokenSubject,
   setStoredSession,
   wipeSession,
 } from "../auth/sessionStore";
@@ -24,6 +25,8 @@ export class ApiError extends Error {
     readonly errorCode: string,
     readonly fieldErrors: FieldError[] = [],
     readonly retryAfterSeconds?: number,
+    /** slot-engine `409 ROUND_IN_PROGRESS` only: the round to poll. */
+    readonly roundId?: string,
   ) {
     super(`${status} ${errorCode}`);
   }
@@ -37,6 +40,8 @@ export interface RequestOptions {
   idempotencyKey?: string;
   headers?: Record<string, string>;
   auth?: boolean;
+  /** Honoured for GET only: aborting a mutation would hide whether it was applied. */
+  signal?: AbortSignal;
 }
 
 export function createIdempotencyKey(): string {
@@ -49,16 +54,26 @@ async function send(method: string, path: string, options: RequestOptions): Prom
   if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
   const token = options.auth === false ? null : getStoredSession()?.accessToken;
   if (token) headers.Authorization = `Bearer ${token}`;
+  const signal = method === "GET" ? options.signal : undefined;
   try {
     return await fetch(path, {
       method,
       credentials: "include",
       headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      ...(signal ? { signal } : {}),
     });
-  } catch {
+  } catch (error) {
+    // A caller's own abort is not a network failure: surface it unchanged.
+    if (signal?.aborted) throw error;
     throw new ApiError(0, "NETWORK_ERROR");
   }
+}
+
+/** `Retry-After` in whole seconds, capped at an hour; anything else is ignored. */
+function retryAfterSecondsOf(res: Response): number | undefined {
+  const seconds = Number(res.headers.get("Retry-After"));
+  return Number.isInteger(seconds) && seconds > 0 ? Math.min(seconds, 3600) : undefined;
 }
 
 async function toApiError(res: Response): Promise<ApiError> {
@@ -68,13 +83,13 @@ async function toApiError(res: Response): Promise<ApiError> {
   } catch {
     /* non-JSON error body: fall back to status-only mapping */
   }
-  const retryAfter = Number(res.headers.get("Retry-After"));
-  const validRetryAfter = Number.isInteger(retryAfter) && retryAfter > 0;
+  const { roundId } = problem as { roundId?: unknown };
   return new ApiError(
     res.status,
     typeof problem.errorCode === "string" ? problem.errorCode : "UNKNOWN",
     Array.isArray(problem.fieldErrors) ? problem.fieldErrors : [],
-    validRetryAfter ? Math.min(retryAfter, 3600) : undefined,
+    retryAfterSecondsOf(res),
+    typeof roundId === "string" ? roundId : undefined,
   );
 }
 
@@ -111,13 +126,25 @@ export function refreshSession(): Promise<AuthTokenResponse> {
 
 let inFlightRetryRefresh: Promise<boolean> | null = null;
 
-function refreshForRetry(generationAtSend: number): Promise<boolean> {
+/**
+ * Shared by every request that 401s while it is in flight. `true` only says the
+ * refreshed token was adopted: each caller must still check its own generation.
+ */
+function refreshForRetry(): Promise<boolean> {
   if (!inFlightRetryRefresh) {
+    const generationAtRefresh = getAuthGeneration();
     inFlightRetryRefresh = refreshSession()
       .then((res) => {
         // A logout/login during the first flight bumped the generation: drop the
         // refreshed token instead of resurrecting a session the user just ended.
-        if (getAuthGeneration() !== generationAtSend) return false;
+        if (getAuthGeneration() !== generationAtRefresh) return false;
+        // The refresh cookie is shared across tabs: a different subject means
+        // another player signed in, so end this tab's session and replay nothing.
+        const held = getStoredSession()?.accessToken;
+        if (getTokenSubject(res.accessToken) !== getTokenSubject(held)) {
+          wipeSession(false);
+          return false;
+        }
         setStoredSession({
           accessToken: res.accessToken,
           expiresAt: Date.now() + res.expiresInSeconds * 1000,
@@ -130,7 +157,7 @@ function refreshForRetry(generationAtSend: number): Promise<boolean> {
         // (status 0) is not proof of revocation, and a stale generation must never
         // wipe a newer session installed after logout.
         if (
-          getAuthGeneration() === generationAtSend &&
+          getAuthGeneration() === generationAtRefresh &&
           error instanceof ApiError &&
           error.status === 401
         )
@@ -147,6 +174,8 @@ function refreshForRetry(generationAtSend: number): Promise<boolean> {
 export interface ApiResult<TResponse> {
   status: number;
   data: TResponse;
+  /** Set when a successful reply carries `Retry-After`, such as a `202`. */
+  retryAfterSeconds?: number;
 }
 
 /** Like {@link apiRequest} but keeps the HTTP status so callers can branch on 200/201/202. */
@@ -159,33 +188,32 @@ export async function apiRequestDetailed<TResponse>(
   // Captured before the first flight so a logout that lands while this request is
   // in flight (before its 401 arrives) still invalidates the refresh/replay below.
   const generationAtSend = getAuthGeneration();
+  const sameSession = () => getAuthGeneration() === generationAtSend;
+  // A request sent without a token belongs to no player and is never replayed.
+  const sentWithToken = authenticated && Boolean(getStoredSession()?.accessToken);
   let res = await send(method, path, options);
   let parsedError: ApiError | null = null;
-  if (res.status === 401 && authenticated) {
-    const refreshed = await refreshForRetry(generationAtSend);
-    if (refreshed) {
+  if (res.status === 401 && sentWithToken && sameSession()) {
+    // No `await` may separate the second check from the replay in `send`.
+    if ((await refreshForRetry()) && sameSession()) {
       res = await send(method, path, options);
       if (res.status === 401) {
         parsedError = await toApiError(res);
         // INVALID_CREDENTIALS on the replay is an endpoint credential check
         // (e.g. wrong current password), not a dead session: the refresh just
         // succeeded, so keep the session and let the caller surface the error.
-        if (
-          parsedError.errorCode !== "INVALID_CREDENTIALS" &&
-          getAuthGeneration() === generationAtSend
-        )
-          wipeSession(false);
+        if (parsedError.errorCode !== "INVALID_CREDENTIALS" && sameSession()) wipeSession(false);
       }
     }
   }
   if (res.status === 204) return { status: 204, data: undefined as TResponse };
-  if (res.ok) return { status: res.status, data: (await res.json()) as TResponse };
+  if (res.ok) {
+    const data = (await res.json()) as TResponse;
+    const retryAfterSeconds = retryAfterSecondsOf(res);
+    return { status: res.status, data, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) };
+  }
   const error = parsedError ?? (await toApiError(res));
-  if (
-    error.status === 403 &&
-    EXCLUDED_CODES.has(error.errorCode) &&
-    getAuthGeneration() === generationAtSend
-  ) {
+  if (error.status === 403 && EXCLUDED_CODES.has(error.errorCode) && sameSession()) {
     wipeSession(true);
     broadcastAuthEvent("self-excluded");
   }

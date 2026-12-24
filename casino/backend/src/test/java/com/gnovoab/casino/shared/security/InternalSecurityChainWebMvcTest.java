@@ -89,6 +89,30 @@ class InternalSecurityChainWebMvcTest {
   }
 
   @Test
+  @DisplayName("Known disabled client returns 503 SERVICE_UNAVAILABLE with no-store and no CORS")
+  void disabledClientTokenReturns503() throws Exception {
+    String token =
+        InternalSecurityTestTokens.tokenFor(
+            InternalSecurityTestTokens.SERVICE_KEY, "virtual-football-2026-01", "virtual-football");
+    mockMvc
+        .perform(
+            post("/v1/internal/wallets/" + UUID.randomUUID() + "/wagers")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .header("Idempotency-Key", "wager:disabled-client")
+                .header(HttpHeaders.ORIGIN, CorsProperties.DEFAULT_ALLOWED_ORIGIN)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"amount\":2.50,\"gameId\":\"virtual-football\",\"externalReferenceId\":\"round-001\"}"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
+        .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS))
+        .andExpect(jsonPath("$.status").value(503))
+        .andExpect(jsonPath("$.errorCode").value("SERVICE_UNAVAILABLE"));
+  }
+
+  @Test
   @DisplayName("Service JWT is rejected on player route /v1/wallets/me with 401")
   void serviceJwtRejectedOnPlayerChain() throws Exception {
     mockMvc

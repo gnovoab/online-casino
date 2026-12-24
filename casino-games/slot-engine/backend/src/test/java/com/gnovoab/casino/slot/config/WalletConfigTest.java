@@ -216,6 +216,28 @@ class WalletConfigTest {
   }
 
   @Test
+  @DisplayName("Production wiring cannot construct a plain-HTTP client, even for loopback")
+  void productionWiringRejectsPlainHttp() {
+    assertThatThrownBy(
+            () -> {
+              try (AnnotationConfigApplicationContext context =
+                  contextWith(
+                      Map.of(
+                          "slot.wallet.enabled", "true",
+                          "slot.sweeper.enabled", "true",
+                          "slot.wallet.base-url", "http://localhost:8080",
+                          "slot.wallet.signing-private-key-pem", privatePem()),
+                      "prod")) {
+                context.refresh();
+              }
+            })
+        .satisfies(ex ->
+            assertThat(rootCause(ex))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("https"));
+  }
+
+  @Test
   @DisplayName("Composition methods build a real client and symmetric guard checks both flags")
   void compositionMethods() {
     WalletConfig config = new WalletConfig();

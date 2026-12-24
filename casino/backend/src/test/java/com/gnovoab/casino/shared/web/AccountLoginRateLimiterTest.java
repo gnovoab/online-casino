@@ -23,7 +23,7 @@ class AccountLoginRateLimiterTest {
 
   private static AccountLoginRateLimiter limiter(boolean enabled, Clock clock) {
     return new AccountLoginRateLimiter(
-        new RateLimitProperties(enabled, 5, 5, 20, 20, 60, 5), clock);
+        new RateLimitProperties(enabled, 5, 5, 20, 20, 60, 5, 30, 5), clock);
   }
 
   @Test

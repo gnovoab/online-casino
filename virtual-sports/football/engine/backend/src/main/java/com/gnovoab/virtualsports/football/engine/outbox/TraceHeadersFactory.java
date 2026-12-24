@@ -1,5 +1,6 @@
 package com.gnovoab.virtualsports.football.engine.outbox;
 
+import com.gnovoab.virtualsports.football.engine.shared.TraceHeaderValidator;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.TraceContext;
 import io.micrometer.tracing.Tracer;
@@ -18,7 +19,6 @@ import org.slf4j.MDC;
 public final class TraceHeadersFactory {
 
   private static final String MDC_CORRELATION_KEY = "correlationId";
-  private static final Pattern CORRELATION_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
   private static final Pattern HEX_32 = Pattern.compile("^[0-9a-f]{32}$");
   private static final Pattern HEX_16 = Pattern.compile("^[0-9a-f]{16}$");
   private static final String ZERO_TRACE = "0".repeat(32);
@@ -73,11 +73,8 @@ public final class TraceHeadersFactory {
   }
 
   private String currentCorrelationId() {
-    String mdc = MDC.get(MDC_CORRELATION_KEY);
-    if (mdc != null && CORRELATION_PATTERN.matcher(mdc).matches()) {
-      return mdc;
-    }
-    return UUID.randomUUID().toString();
+    String valid = TraceHeaderValidator.validCorrelationId(MDC.get(MDC_CORRELATION_KEY));
+    return valid != null ? valid : UUID.randomUUID().toString();
   }
 
   private static @Nullable String normalizeHex(

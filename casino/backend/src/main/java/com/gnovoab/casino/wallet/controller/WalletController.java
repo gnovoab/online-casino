@@ -83,6 +83,9 @@ public class WalletController {
         responseCode = "409",
         description = "Idempotency-Key reused with different payload"),
     @ApiResponse(
+        responseCode = "429",
+        description = "Rate limit exceeded (30 req/min per player; RATE_LIMIT_EXCEEDED)"),
+    @ApiResponse(
         responseCode = "503",
         description =
             "Retryable lock failure (lock timeout/deadlock): nothing was applied; retry with"
@@ -97,6 +100,54 @@ public class WalletController {
       @Valid @RequestBody WalletMutationRequest request) {
     return ResponseEntity.ok(
         walletService.deposit(
+            principal != null ? principal.playerId() : null, idempotencyKey, request.amount()));
+  }
+
+  @PostMapping("/withdrawals")
+  @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH_SCHEME)
+  @Operation(
+      operationId = "withdrawFunds",
+      summary = "Withdraw play-money from wallet",
+      description =
+          "Debits play-money from the authenticated player's wallet under players->wallets locks"
+              + " (ADR-002). Requires an Idempotency-Key header (8-128 chars) and sufficient"
+              + " balance: replay with the same key+payload within 24h returns the original 200"
+              + " response; same key with a different payload returns 409"
+              + " IDEMPOTENCY_KEY_CONFLICT (AC-WAL-3/4/8/9, AC-SE-8). Insufficient funds returns"
+              + " 422 INSUFFICIENT_FUNDS and leaves the balance unchanged.")
+  @ApiResponses({
+    @ApiResponse(
+        responseCode = "200",
+        description = "Withdrawal applied (or replayed idempotently)"),
+    @ApiResponse(
+        responseCode = "400",
+        description = "Validation error (amount or Idempotency-Key)"),
+    @ApiResponse(responseCode = "401", description = "Missing, invalid, or expired credentials"),
+    @ApiResponse(responseCode = "403", description = "Account is blocked due to self-exclusion"),
+    @ApiResponse(
+        responseCode = "409",
+        description = "Idempotency-Key reused with different payload"),
+    @ApiResponse(
+        responseCode = "422",
+        description = "INSUFFICIENT_FUNDS: requested withdrawal exceeds available balance"),
+    @ApiResponse(
+        responseCode = "429",
+        description = "Rate limit exceeded (30 req/min per player; RATE_LIMIT_EXCEEDED)"),
+    @ApiResponse(
+        responseCode = "503",
+        description =
+            "Retryable lock failure (lock timeout/deadlock): nothing was applied; retry with"
+                + " the same Idempotency-Key"),
+    @ApiResponse(
+        responseCode = "500",
+        description = "Internal server error (wallet invariant violated)")
+  })
+  public ResponseEntity<WalletTransactionResponse> withdraw(
+      @AuthenticationPrincipal @Nullable AuthenticatedPlayer principal,
+      @RequestHeader(value = "Idempotency-Key", required = false) @Nullable String idempotencyKey,
+      @Valid @RequestBody WalletMutationRequest request) {
+    return ResponseEntity.ok(
+        walletService.withdraw(
             principal != null ? principal.playerId() : null, idempotencyKey, request.amount()));
   }
 

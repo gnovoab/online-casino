@@ -1,0 +1,251 @@
+# ai-task-board#240 step 2 (ADR-008 s6): build once from a CI-verified sha on main, push by digest, scan, attest, then tag
+# and write the manifest. DEPLOYS NOTHING (no Render or Neon, no secret but the built-in token; step 3 is a separate PR).
+# Each job holds only its own write scopes and re-checks the window and main ref (re-runs, delayed approval).
+name: UAT Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_sha:
+        description: "Exact 40-hex commit on main to release (its casino-ci push run must be green)"
+        required: true
+        type: string
+      dry_run:
+        description: "true: verify and build locally, push and attest nothing (default). false: publish"
+        required: true
+        type: boolean
+        default: true
+permissions:
+  contents: read
+env:
+  UAT_ENABLED: ${{ vars.UAT_ENABLED }}
+  UAT_EXPIRES_ON: ${{ vars.UAT_EXPIRES_ON }}
+  REGISTRY_OWNER: ${{ github.repository_owner }}
+concurrency:
+  group: uat-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pre.outputs.sha }}
+      gates: ${{ steps.ci.outputs.gates }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
+      - name: Preflight (ref, input shape, kill switch and expiry, on main, digest-pinned bases)
+        id: pre
+        env:
+          INPUT_SHA: ${{ inputs.git_sha }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-release.sh
+          guard
+          validate_sha "$INPUT_SHA"
+          git cat-file -e "${INPUT_SHA}^{commit}" || die "sha is not a commit in this repository"
+          git merge-base --is-ancestor "$INPUT_SHA" origin/main || die "sha is not on main"
+          for pair in backend:2 frontend:2; do
+            git show "${INPUT_SHA}:casino/${pair%%:*}/Dockerfile" > "$RUNNER_TEMP/Dockerfile.${pair%%:*}"
+            check_pins "$RUNNER_TEMP/Dockerfile.${pair%%:*}" "${pair##*:}"
+          done
+          echo "sha=$INPUT_SHA" >> "$GITHUB_OUTPUT"
+      - name: Verify the required CI checks concluded success for that exact sha
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pre.outputs.sha }}
+        run: |
+          set -euo pipefail
+          . casino/scripts/uat/uat-release.sh
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$CI_WORKFLOW/runs?head_sha=$SHA&event=push&branch=main&status=completed&per_page=30" > "$RUNNER_TEMP/runs.json"
+          run_id="$(select_run "$RUNNER_TEMP/runs.json" "$SHA")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          backend_job="$(jq -r '[.jobs[] | select(.name == "backend")][0].id // empty' "$RUNNER_TEMP/jobs.json")"
+          : > "$RUNNER_TEMP/backend.log"
+          [[ "$backend_job" =~ ^[0-9]+$ ]] && gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$backend_job/logs" > "$RUNNER_TEMP/backend.log" 2> /dev/null || { : > "$RUNNER_TEMP/backend.log"; echo "backend log unavailable; not-recorded"; }
+          gates "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/jobs.json" "$SHA" "$RUNNER_TEMP/backend.log" > "$RUNNER_TEMP/gates.json"
+          echo "gates=$(jq -c . "$RUNNER_TEMP/gates.json")" >> "$GITHUB_OUTPUT"
+  # Default path: local build only (no login, push or attestation).
+  dry-run:
+    needs: verify
+    if: ${{ inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SHA: ${{ needs.verify.outputs.sha }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", path: tools, persist-credentials: false }
+      - name: Re-check window and main ref
+        run: . tools/casino/scripts/uat/uat-release.sh && guard
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ needs.verify.outputs.sha }}", path: src, persist-credentials: false }
+      - name: Build both images locally (no login, no push, no attestation) and write the manifest
+        env:
+          GATES_JSON: ${{ needs.verify.outputs.gates }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          DRY_RUN: "true"
+        run: |
+          set -euo pipefail
+          . tools/casino/scripts/uat/uat-release.sh
+          export OUT_DIR="$RUNNER_TEMP/out"; mkdir -p "$OUT_DIR"
+          check_pins src/casino/backend/Dockerfile 2
+          check_pins src/casino/frontend/Dockerfile 2
+          docker buildx create --name uat --driver docker-container --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --use
+          build backend src/casino/backend local
+          build frontend src/casino/frontend local
+          NOW="$(date -u +%FT%TZ)" manifest > "$RUNNER_TEMP/manifest.json"
+          { echo '### UAT release manifest (dry run, nothing pushed)'; echo '```json'; cat "$RUNNER_TEMP/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: uat-release-manifest-dry-run, path: "${{ runner.temp }}/manifest.json", if-no-files-found: error, retention-days: 7 }
+  # Publish 1/4: approval before any write ONLY once the owner configures required reviewers on uat-release (GitHub auto-creates
+  # a missing environment unprotected). Pushes by digest only, nothing tagged.
+  push:
+    needs: verify
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: uat-release
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SHA: ${{ needs.verify.outputs.sha }}
+      RUN_ID: ${{ github.run_id }}
+    outputs:
+      backend_digest: ${{ steps.img.outputs.backend_digest }}
+      frontend_digest: ${{ steps.img.outputs.frontend_digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", path: tools, persist-credentials: false }
+      - name: Re-check window and main ref
+        run: . tools/casino/scripts/uat/uat-release.sh && guard
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ needs.verify.outputs.sha }}", path: src, persist-credentials: false }
+      - name: Build and push both images by digest only (no tag), capture the digests
+        id: img
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          . tools/casino/scripts/uat/uat-release.sh
+          export OUT_DIR="$RUNNER_TEMP/out"; mkdir -p "$OUT_DIR"
+          check_pins src/casino/backend/Dockerfile 2
+          check_pins src/casino/frontend/Dockerfile 2
+          docker buildx create --name uat --driver docker-container --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --use
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          assert_tag_free
+          build backend src/casino/backend push
+          build frontend src/casino/frontend push
+          for n in backend frontend; do echo "${n}_digest=$(cat "$OUT_DIR/$n.digest")" >> "$GITHUB_OUTPUT"; done
+  # Publish 2/4: read-only; third-party Trivy runs only here. Same bar as CI (no ignore-unfixed).
+  scan:
+    needs: [verify, push]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BACKEND_DIGEST: ${{ needs.push.outputs.backend_digest }}
+      FRONTEND_DIGEST: ${{ needs.push.outputs.frontend_digest }}
+      TRIVY_USERNAME: ${{ github.actor }}
+      TRIVY_PASSWORD: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", path: tools, persist-credentials: false }
+      - name: Re-check window and main ref, resolve the digest refs
+        id: sub
+        run: . tools/casino/scripts/uat/uat-release.sh && guard && resolve
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with: { image-ref: "${{ steps.sub.outputs.backend_ref }}", severity: "CRITICAL,HIGH", exit-code: "1", version: "v0.70.0" }
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with: { image-ref: "${{ steps.sub.outputs.frontend_ref }}", severity: "CRITICAL,HIGH", exit-code: "1", version: "v0.70.0" }
+  # Publish 3/4: first-party attest action only; logs in for the attestation push, logs out in always().
+  attest:
+    needs: [verify, push, scan]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      packages: write
+    env:
+      BACKEND_DIGEST: ${{ needs.push.outputs.backend_digest }}
+      FRONTEND_DIGEST: ${{ needs.push.outputs.frontend_digest }}
+    outputs:
+      backend_attestation: ${{ steps.att_backend.outputs.attestation-id }}
+      frontend_attestation: ${{ steps.att_frontend.outputs.attestation-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", path: tools, persist-credentials: false }
+      - name: Re-check window and main ref, resolve the digest refs
+        id: sub
+        run: . tools/casino/scripts/uat/uat-release.sh && guard && resolve
+      - name: Log in to GHCR for the attestation push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - id: att_backend
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-name: "${{ steps.sub.outputs.backend_name }}", subject-digest: "${{ steps.sub.outputs.backend_digest }}", push-to-registry: true, create-storage-record: false }
+      - id: att_frontend
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-name: "${{ steps.sub.outputs.frontend_name }}", subject-digest: "${{ steps.sub.outputs.frontend_digest }}", push-to-registry: true, create-storage-record: false }
+      - name: Log out of GHCR
+        if: ${{ always() }}
+        run: docker logout ghcr.io
+  # Publish 4/4: sha tag on the attested digests LAST, then the manifest.
+  tag-and-manifest:
+    needs: [verify, push, scan, attest]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SHA: ${{ needs.verify.outputs.sha }}
+      RUN_ID: ${{ github.run_id }}
+      BACKEND_DIGEST: ${{ needs.push.outputs.backend_digest }}
+      FRONTEND_DIGEST: ${{ needs.push.outputs.frontend_digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ github.sha }}", path: tools, persist-credentials: false }
+      - name: Re-check window and main ref
+        run: . tools/casino/scripts/uat/uat-release.sh && guard
+      - name: Add the sha tag to each attested digest (last write), write the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          GATES_JSON: ${{ needs.verify.outputs.gates }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          DRY_RUN: "false"
+          BACKEND_ATTESTATION: ${{ needs.attest.outputs.backend_attestation }}
+          FRONTEND_ATTESTATION: ${{ needs.attest.outputs.frontend_attestation }}
+        run: |
+          set -euo pipefail
+          . tools/casino/scripts/uat/uat-release.sh
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          require_attestations
+          tag_image backend "$BACKEND_DIGEST"
+          tag_image frontend "$FRONTEND_DIGEST"
+          NOW="$(date -u +%FT%TZ)" manifest > "$RUNNER_TEMP/manifest.json"
+          { echo '### UAT release manifest'; echo '```json'; cat "$RUNNER_TEMP/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: uat-release-manifest, path: "${{ runner.temp }}/manifest.json", if-no-files-found: error, retention-days: 90 }

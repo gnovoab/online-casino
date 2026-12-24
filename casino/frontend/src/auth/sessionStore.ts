@@ -19,16 +19,29 @@ export function getStoredSession(): Session | null {
  * never sent anywhere, never stored separately; malformed/opaque tokens yield null.
  */
 export function getSessionUsername(): string | null {
+  return tokenClaim(current?.accessToken, "username");
+}
+
+/**
+ * The token's `sub` claim (the player id), used only to stop a request from being
+ * replayed under another player's token. Never trusted for authorization.
+ */
+export function getTokenSubject(token: string | undefined): string | null {
+  return tokenClaim(token, "sub");
+}
+
+function tokenClaim(token: string | undefined, name: "username" | "sub"): string | null {
   try {
-    const token = current?.accessToken;
     if (typeof token !== "string") return null;
     const payload = token.split(".")[1];
     if (!payload) return null;
     const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
-    const claims = JSON.parse(atob(padded.replace(/-/g, "+").replace(/_/g, "/"))) as {
-      username?: unknown;
-    };
-    return typeof claims.username === "string" && claims.username ? claims.username : null;
+    const claims = JSON.parse(atob(padded.replace(/-/g, "+").replace(/_/g, "/"))) as Record<
+      string,
+      unknown
+    >;
+    const value = claims[name];
+    return typeof value === "string" && value ? value : null;
   } catch {
     return null;
   }

@@ -1,6 +1,7 @@
 package com.gnovoab.virtualsports.football.sportsbook.web;
 
 import com.gnovoab.virtualsports.football.sportsbook.shared.ProblemWriter;
+import com.gnovoab.virtualsports.football.sportsbook.shared.RequestPaths;
 import com.gnovoab.virtualsports.football.sportsbook.shared.TraceHeaderValidator;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -12,7 +13,6 @@ import org.slf4j.MDC;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.util.ServletRequestPathUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -47,10 +47,8 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     }
     request.setAttribute(CORRELATION_ATTRIBUTE, correlationId);
     response.setHeader(CORRELATION_HEADER, correlationId);
-    String path;
-    try {
-      path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication().value();
-    } catch (IllegalArgumentException ex) {
+    String path = RequestPaths.pathValue(request);
+    if (path == null) {
       ProblemWriter.write(
           response,
           jsonMapper,
