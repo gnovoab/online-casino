@@ -301,6 +301,16 @@ export function depositFunds(
   });
 }
 
+export function withdrawFunds(
+  amount: number,
+  idempotencyKey: string,
+): Promise<WalletTransactionResponse> {
+  return apiRequest<WalletTransactionResponse>("POST", "/v1/wallets/me/withdrawals", {
+    body: { amount } satisfies WalletMutationRequest,
+    idempotencyKey,
+  });
+}
+
 export interface TransactionQuery {
   type: TransactionType | "";
   from: string;

@@ -88,8 +88,10 @@ function deferred() {
   return { reply: () => promise, resolve, reject };
 }
 
-/** Add the withdrawal here when its form exists. */
-const OPERATIONS = [{ name: "deposit", title: "Simulated Deposit", submit: "Deposit Play-Money" }];
+const OPERATIONS = [
+  { name: "deposit", title: "Simulated Deposit", submit: "Deposit Play-Money" },
+  { name: "withdrawal", title: "Simulated Withdrawal", submit: "Withdraw Play-Money" },
+];
 
 describe.each(OPERATIONS)("WalletPage unresolved $name", ({ name, title, submit }) => {
   const user = userEvent.setup();
