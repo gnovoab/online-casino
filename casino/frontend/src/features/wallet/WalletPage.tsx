@@ -5,6 +5,7 @@ import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { Skeleton } from "../../components/Skeleton";
 import { DepositForm } from "./DepositForm";
+import { TransactionHistory } from "./TransactionHistory";
 import { formatLocalTime, formatPlay, formatUtcTime, isWalletResponse } from "./wallet";
 import "./wallet.css";
 
@@ -114,6 +115,7 @@ export function WalletPage() {
         ) : null}
       </section>
       <DepositForm onApplied={handleDeposited} />
+      <TransactionHistory />
     </div>
   );
 }
