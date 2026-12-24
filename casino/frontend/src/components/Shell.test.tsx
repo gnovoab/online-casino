@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { replaceStoredSession, setStoredSession } from "../auth/sessionStore";
 import { renderRouter } from "../test/renderRouter";
@@ -138,6 +138,7 @@ describe("Shell live balance badge (#90)", () => {
     return fetchMock;
   }
 
+  const header = () => within(screen.getByRole("banner"));
   const walletCallCount = (fetchMock: ReturnType<typeof vi.fn>) =>
     fetchMock.mock.calls.filter(([path]) => path === "/v1/wallets/me").length;
 
@@ -197,7 +198,7 @@ describe("Shell live balance badge (#90)", () => {
     stubAuthedFetch(() => Promise.resolve(json(walletBody(250))));
 
     renderRouter("/wallet");
-    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
+    expect(await header().findByText("250.00 PLAY")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Log Out" }));
     // Synchronous hide: the wipe lands before the logout POST settles.
@@ -263,10 +264,17 @@ describe("Shell live balance badge (#90)", () => {
 
     renderRouter("/wallet");
 
-    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
-    const walletAuths = mockWalletAuth(fetchMock);
-    expect(walletAuths[0]).toBe("Bearer jwt-old");
-    expect(new Set(walletAuths.slice(1))).toEqual(new Set(["Bearer jwt-new"]));
+    expect(await header().findByText("250.00 PLAY")).toBeInTheDocument();
+    // One request goes out with the old token and gets the 401. The header's replay,
+    // its refetch for the new token and the wallet page's fetch all use the new one.
+    await waitFor(() =>
+      expect(mockWalletAuth(fetchMock)).toEqual([
+        "Bearer jwt-old",
+        "Bearer jwt-new",
+        "Bearer jwt-new",
+        "Bearer jwt-new",
+      ]),
+    );
     expect(refreshCalls).toBe(2);
   });
 
@@ -291,31 +299,34 @@ describe("Shell live balance badge (#90)", () => {
     expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
     expect(walletCallCount(fetchMock)).toBe(2);
 
-    fireEvent.click(screen.getByText("250.00 PLAY"));
+    fireEvent.click(header().getByText("250.00 PLAY"));
     await waitFor(() => expect(router.state.location.pathname).toBe("/wallet"));
-    expect(await screen.findByText("375.00 PLAY")).toBeInTheDocument();
-    expect(walletCallCount(fetchMock)).toBe(3);
+    expect(await header().findByText("375.00 PLAY")).toBeInTheDocument();
+    // Three header fetches plus the wallet page's own live balance fetch on /wallet.
+    expect(walletCallCount(fetchMock)).toBe(4);
   });
 
   it("refetches on entering /wallet and on the balance-changed mutation event", async () => {
-    const balances = [100, 250, 375];
+    const balances = [100, 250, 250, 375];
     let index = 0;
     const fetchMock = stubAuthedFetch(() =>
       Promise.resolve(json(walletBody(balances[Math.min(index++, balances.length - 1)]))),
     );
 
     renderRouter("/");
-    expect(await screen.findByText("100.00 PLAY")).toBeInTheDocument();
+    expect(await header().findByText("100.00 PLAY")).toBeInTheDocument();
     expect(walletCallCount(fetchMock)).toBe(1);
 
     fireEvent.click(screen.getByRole("link", { name: "Wallet" }));
-    expect(await screen.findByText("250.00 PLAY")).toBeInTheDocument();
-    expect(walletCallCount(fetchMock)).toBe(2);
+    expect(await header().findByText("250.00 PLAY")).toBeInTheDocument();
+    // Header + wallet page both fetch on entering /wallet.
+    expect(walletCallCount(fetchMock)).toBe(3);
 
     act(() => {
       window.dispatchEvent(new Event("casino:balance-changed"));
     });
-    expect(await screen.findByText("375.00 PLAY")).toBeInTheDocument();
-    expect(walletCallCount(fetchMock)).toBe(3);
+    expect(await header().findByText("375.00 PLAY")).toBeInTheDocument();
+    // Header + wallet page both refetch on the event.
+    expect(walletCallCount(fetchMock)).toBe(5);
   });
 });
