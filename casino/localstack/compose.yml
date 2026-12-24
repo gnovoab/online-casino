@@ -1,0 +1,261 @@
+# Local containerised stack (ai-task-board#458). Operate it only through ../scripts/localstack.sh.
+# All services share the network namespace of `net` (pod pattern), so the unchanged `preview`
+# profile's loopback rules hold literally: backend and Postgres listen on 127.0.0.1 only and are
+# not reachable from any Docker network. The single published port is nginx, on host loopback.
+name: casino-local
+
+x-hardening: &hardening
+  restart: unless-stopped
+  network_mode: "service:net"
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  net:
+    image: &nginx nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    entrypoint: ["sleep", "2147483647"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:14280:8080"
+
+  # One-shot: generates local secrets once into a volume. Values never leave it and are never printed.
+  secrets:
+    image: casino-local-backend
+    pull_policy: never
+    user: "0:0"
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    volumes:
+      - secrets:/secrets
+      - pgdata:/pgdata:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cd /secrets
+        for name in DB_PASSWORD IDENTITY_HASH_PEPPER; do
+          if [ ! -s "$$name" ]; then
+            # A new password locks the database out; a new pepper silently voids self-exclusions.
+            if [ -f /pgdata/PG_VERSION ]; then
+              echo "secrets: database exists but $$name is missing; refusing to regenerate" >&2
+              exit 1
+            fi
+            head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$$name.tmp"
+            mv "$$name.tmp" "$$name"
+          fi
+          chown appuser "$$name"
+          chmod 400 "$$name"
+        done
+
+  # One-shot: everything rotatable (game service keys, game DB passwords) lives in its own volumes,
+  # never in `secrets`. ROTATE=1 replaces them (`localstack.sh rotate-keys`).
+  keys:
+    image: casino-local-backend
+    pull_policy: never
+    user: "0:0"
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    volumes:
+      - slot_secrets:/slot
+      - wallet_public:/public
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ "$${ROTATE:-}" = 1 ]; then rm -f /slot/* /public/*; fi
+        cd /slot
+        for name in DB_PASSWORD FLYWAY_DB_PASSWORD; do
+          if [ ! -s "$$name" ]; then
+            head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$$name.tmp"
+            mv "$$name.tmp" "$$name"
+          fi
+        done
+        key=SLOT_WALLET_SIGNING_PRIVATE_KEY_PEM
+        if [ ! -s "$$key" ]; then
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$$key.tmp" 2>/dev/null
+          mv "$$key.tmp" "$$key"
+        fi
+        openssl pkey -in "$$key" -pubout -out /public/LOCAL_WALLET_SLOT_ENGINE_PUBLIC_KEY_PEM
+        chown appuser DB_PASSWORD FLYWAY_DB_PASSWORD "$$key"
+        chmod 400 DB_PASSWORD FLYWAY_DB_PASSWORD "$$key"
+        chmod 444 /public/*
+
+  db:
+    <<: *hardening
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "hba_file=/etc/casino/pg_hba.conf"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    configs:
+      - source: pg_hba
+        target: /etc/casino/pg_hba.conf
+        mode: 0444
+    environment:
+      POSTGRES_DB: casino
+      POSTGRES_USER: casino
+      POSTGRES_PASSWORD_FILE: /run/casino-secrets/DB_PASSWORD
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - secrets:/run/casino-secrets:ro
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "casino", "-d", "casino"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # One-shot: slot-engine's own database and roles, also on an already initialised volume. It only
+  # creates and alters its own objects and closes PUBLIC access to the other databases.
+  slot-db:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    network_mode: "service:net"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    volumes:
+      - secrets:/run/casino-secrets:ro
+      - slot_secrets:/run/slot:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        PGPASSWORD="$$(cat /run/casino-secrets/DB_PASSWORD)"
+        export PGPASSWORD
+        psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U casino -d casino <<'SQL'
+        -- Keep statements that carry passwords out of the server log.
+        SET log_statement = 'none';
+        SET log_min_error_statement = 'panic';
+        \set flyway_pw `cat /run/slot/FLYWAY_DB_PASSWORD`
+        \set app_pw `cat /run/slot/DB_PASSWORD`
+        SELECT format('CREATE ROLE %I LOGIN', r) FROM unnest(ARRAY['slot_engine_flyway','slot_engine_app']) r
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r) \gexec
+        ALTER ROLE slot_engine_flyway PASSWORD :'flyway_pw';
+        ALTER ROLE slot_engine_app PASSWORD :'app_pw';
+        SELECT 'CREATE DATABASE slot_engine OWNER slot_engine_flyway'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'slot_engine') \gexec
+        REVOKE ALL ON DATABASE casino, postgres, slot_engine FROM PUBLIC;
+        GRANT CONNECT ON DATABASE slot_engine TO slot_engine_flyway, slot_engine_app;
+        \connect slot_engine
+        REVOKE ALL ON SCHEMA public FROM PUBLIC;
+        ALTER SCHEMA public OWNER TO slot_engine_flyway;
+        GRANT USAGE ON SCHEMA public TO slot_engine_app;
+        SQL
+
+  backend:
+    <<: *hardening
+    image: casino-local-backend
+    pull_policy: never
+    environment:
+      # `local-wallet` opens /v1/internal/** to slot-engine on loopback (casino backend profile).
+      SPRING_PROFILES_ACTIVE: preview,local-wallet
+      CASINO_LOCAL_WALLET_PUBLIC_KEY_DIR: /run/wallet-public
+      CASINO_LOCAL_WALLET_SLOT_ENGINE_ENABLED: "true"
+      CASINO_PREVIEW_ENABLED: "true"
+      CASINO_ALLOWED_ORIGIN: http://127.0.0.1:14280
+      SERVER_PORT: "18080"
+      DB_URL: jdbc:postgresql://127.0.0.1:5432/casino
+      DB_USER: casino
+      # File names become property names: DB_PASSWORD, IDENTITY_HASH_PEPPER (not in `docker inspect`).
+      SPRING_CONFIG_IMPORT: "configtree:/run/casino-secrets/"
+    volumes:
+      - secrets:/run/casino-secrets:ro
+      - wallet_public:/run/wallet-public:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    mem_limit: 1g
+    stop_grace_period: 35s
+    depends_on:
+      db:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 90s
+
+  slot:
+    <<: *hardening
+    image: casino-local-slot
+    pull_policy: never
+    environment:
+      # `test` only allows plain HTTP to loopback; unlike `dev` it opens no docs or debug routes.
+      SPRING_PROFILES_ACTIVE: test
+      SERVER_ADDRESS: 127.0.0.1
+      PORT: "18083"
+      DB_URL: jdbc:postgresql://127.0.0.1:5432/slot_engine
+      DB_USER: slot_engine_app
+      FLYWAY_DB_USER: slot_engine_flyway
+      # DB_PASSWORD, FLYWAY_DB_PASSWORD and the signing key, by file name.
+      SPRING_CONFIG_IMPORT: "configtree:/run/slot/"
+      SLOT_JWKS_URL: http://127.0.0.1:18080/.well-known/jwks.json
+      SLOT_WALLET_BASE_URL: http://127.0.0.1:18080
+      SLOT_WALLET_ENABLED: "true"
+      SLOT_SWEEPER_ENABLED: "true"
+    volumes:
+      - slot_secrets:/run/slot:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    mem_limit: 1g
+    stop_grace_period: 35s
+    depends_on:
+      slot-db:
+        condition: service_completed_successfully
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18083/actuator/health/readiness"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 90s
+
+  web:
+    <<: *hardening
+    image: casino-local-web
+    pull_policy: never
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    depends_on:
+      backend:
+        condition: service_healthy
+      slot:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+# Every TCP client needs the password (the image default trusts loopback, which all services share).
+# Set by hba_file, so it also applies to an existing database. The socket is private to `db`.
+configs:
+  pg_hba:
+    content: |
+      local all all trust
+      host all all 127.0.0.1/32 scram-sha-256
+      host all all ::1/128 scram-sha-256
+
+volumes:
+  pgdata:
+  secrets:
+  slot_secrets:
+  wallet_public:

@@ -79,6 +79,7 @@ public final class CasinoWalletClient implements WalletPort {
   private static final String PROBLEM_IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_KEY_CONFLICT";
   private static final String PROBLEM_EXTERNAL_REF_CONFLICT = "EXTERNAL_REFERENCE_CONFLICT";
   private static final String PROBLEM_GAME_MISMATCH = "GAME_MISMATCH";
+  private static final String PROBLEM_SETTLEMENT_CONFLICT = "SETTLEMENT_CONFLICT";
   private static final String PROBLEM_PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE";
   private static final String PROBLEM_WAGER_NOT_FOUND = "WAGER_NOT_FOUND";
   private static final String PROBLEM_PAYOUT_WINDOW_EXPIRED = "PAYOUT_WINDOW_EXPIRED";
@@ -101,7 +102,12 @@ public final class CasinoWalletClient implements WalletPort {
           401, Set.of(PROBLEM_UNAUTHORIZED),
           403, Set.of(PROBLEM_GAME_ACCESS_DENIED, PROBLEM_FORBIDDEN),
           404, Set.of(PROBLEM_PLAYER_NOT_FOUND),
-          409, Set.of(PROBLEM_GAME_MISMATCH, PROBLEM_EXTERNAL_REF_CONFLICT),
+          409,
+              Set.of(
+                  PROBLEM_GAME_MISMATCH,
+                  PROBLEM_EXTERNAL_REF_CONFLICT,
+                  PROBLEM_IDEMPOTENCY_CONFLICT,
+                  PROBLEM_SETTLEMENT_CONFLICT),
           413, Set.of(PROBLEM_PAYLOAD_TOO_LARGE),
           422, Set.of(PROBLEM_WAGER_NOT_FOUND, PROBLEM_PAYOUT_WINDOW_EXPIRED));
 

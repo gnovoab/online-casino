@@ -1,0 +1,13 @@
+/* Wallet-only styles (ui-spec §5.4). Token custom properties only. */
+.wallet-balance {
+  margin: var(--casino-spacing-2) 0;
+  font-size: var(--casino-text-3xl);
+  line-height: 2.375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.wallet-updated {
+  margin: 0 0 var(--casino-spacing-4);
+  color: var(--casino-color-text-secondary);
+  font-size: var(--casino-text-sm);
+}

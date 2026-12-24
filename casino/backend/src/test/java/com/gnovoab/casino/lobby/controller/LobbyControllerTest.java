@@ -40,7 +40,15 @@ class LobbyControllerTest {
                     "Hi-Lo Card Game",
                     GameCategory.CASINO_GAME,
                     GameAvailabilityStatus.COMING_SOON,
-                    "Guess whether the next card is higher or lower than the current card.")));
+                    "Guess whether the next card is higher or lower than the current card.",
+                    null),
+                new GameCatalogItem(
+                    "classic-3reel",
+                    "Classic 3-Reel",
+                    GameCategory.CASINO_GAME,
+                    GameAvailabilityStatus.AVAILABLE,
+                    "Classic 3-reel fruit slot with 5 fixed paylines. For-fun PLAY credits only.",
+                    "/games/slots/classic-3reel")));
     when(lobbyService.listGames(null)).thenReturn(expected);
 
     ResponseEntity<GameCatalogResponse> response = controller.listGames(null);
