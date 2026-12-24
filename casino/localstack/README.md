@@ -22,7 +22,10 @@ site: there are no seeded accounts.
 - The backend runs the unchanged `preview` profile, so all of its startup checks apply.
 - Volumes `casino-local_pgdata` and `casino-local_secrets` survive `stop`, `redeploy` and `recover`.
   Secrets are generated on first start and never leave the volume. To discard all data (destroys
-  every account), stop the stack and remove both volumes together.
+  every account), stop the stack and remove both volumes together. If a secret is missing while
+  the database exists, start fails rather than generating a new one.
+- Postgres requires the password on every TCP connection. The socket inside `db` is trusted, so
+  anyone who can `docker exec` there has full access.
 - No bind mounts; build contexts are sent to the daemon.
 
 ## Known limits
@@ -39,6 +42,7 @@ site: there are no seeded accounts.
 - All requests reach the backend from 127.0.0.1, so per-IP rate limits are shared (5 registrations
   and 5 logins per minute).
 - Slot and football routes are not part of this stack and their pages will show errors.
+- The backend log shows a Spring-generated default password (existing app behaviour).
 - Restart after a VM or Mac reboot is not verified; run `up` if the URL does not answer.
 
 ## Adding slot engine, football, sportsbook and Kafka

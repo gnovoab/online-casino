@@ -28,6 +28,9 @@ services:
     pull_policy: never
     user: "0:0"
     network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     volumes:
       - secrets:/secrets
       - pgdata:/pgdata:ro
@@ -35,12 +38,13 @@ services:
     command:
       - |
         cd /secrets
-        if [ -f /pgdata/PG_VERSION ] && [ ! -s DB_PASSWORD ]; then
-          echo "secrets: database exists but its password is missing; refusing to rotate" >&2
-          exit 1
-        fi
         for name in DB_PASSWORD IDENTITY_HASH_PEPPER; do
           if [ ! -s "$$name" ]; then
+            # A new password locks the database out; a new pepper silently voids self-exclusions.
+            if [ -f /pgdata/PG_VERSION ]; then
+              echo "secrets: database exists but $$name is missing; refusing to regenerate" >&2
+              exit 1
+            fi
             head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$$name.tmp"
             mv "$$name.tmp" "$$name"
           fi
@@ -51,7 +55,13 @@ services:
   db:
     <<: *hardening
     image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
-    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "hba_file=/etc/casino/pg_hba.conf"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    configs:
+      - source: pg_hba
+        target: /etc/casino/pg_hba.conf
+        mode: 0444
     environment:
       POSTGRES_DB: casino
       POSTGRES_USER: casino
@@ -114,6 +124,15 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+
+# Every TCP client needs the password (the image default trusts loopback, which all services share).
+# Set by hba_file, so it also applies to an existing database. The socket is private to `db`.
+configs:
+  pg_hba:
+    content: |
+      local all all trust
+      host all all 127.0.0.1/32 scram-sha-256
+      host all all ::1/128 scram-sha-256
 
 volumes:
   pgdata:

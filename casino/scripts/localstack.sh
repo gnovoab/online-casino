@@ -4,7 +4,7 @@
 set -euo pipefail
 CASINO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 URL="http://127.0.0.1:14280"
-compose() { docker compose -f "$CASINO_DIR/localstack/compose.yml" "$@"; }
+compose() { docker compose -p casino-local -f "$CASINO_DIR/localstack/compose.yml" "$@"; }
 info() { printf '[localstack] %s\n' "$*"; }
 die() { printf '[localstack] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -25,7 +25,8 @@ stranded() {
   id="$(compose ps -q net)"
   [ -n "$id" ] || return 1
   net="$(docker inspect -f '{{.State.StartedAt}}' "$id")"
-  for service in db backend web; do
+  for service in $(compose ps --services); do
+    [ "$service" != net ] || continue
     id="$(compose ps -q "$service")"
     [ -n "$id" ] || continue
     started="$(docker inspect -f '{{.State.StartedAt}}' "$id")"
@@ -36,8 +37,9 @@ stranded() {
 
 start() {
   compose up -d --wait --wait-timeout 300 "$@" || die "stack did not become healthy; see '$0 logs'"
-  compose exec -T web wget -q -O /dev/null http://127.0.0.1:8080/v1/lobby/games ||
-    die "web cannot reach the backend; run '$0 recover'"
+  # Probed from `net`, the namespace that holds the published port.
+  compose exec -T net wget -q -O /dev/null http://127.0.0.1:8080/v1/lobby/games ||
+    die "the published port does not reach the backend; run '$0 recover'"
   info "healthy: $URL"
 }
 
@@ -56,8 +58,15 @@ docker info >/dev/null 2>&1 || die "Docker daemon not reachable (check DOCKER_HO
 case "${1:-}" in
   up) up ;;
   stop) compose stop ;;
-  redeploy) build && start --force-recreate ;;
-  recover) compose down --remove-orphans && up ;;
+  # Not `build && start`: that turns errexit off inside build and deploys the old image.
+  redeploy)
+    build
+    start --force-recreate
+    ;;
+  recover)
+    compose down --remove-orphans
+    up
+    ;;
   status) compose ps -a ;;
   logs) compose logs --tail=100 ${2:+"$2"} ;;
   *) die "usage: $0 up|stop|redeploy|recover|status|logs [service]" ;;
