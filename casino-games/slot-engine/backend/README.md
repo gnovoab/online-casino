@@ -57,6 +57,20 @@ and separate least-privilege roles (ADR-SL-01):
 - `V1__create_game_rounds.sql` creates the single owned table `game_rounds` and grants DML on that
   table only to `slot_engine_app`. Deployed environments must provision the equivalent roles before
   the first migration.
+- **Exception, hosted UAT only: a single role.** `slot_engine_app` owns the `slot_engine` database and
+  runs both Flyway and the application, so the runtime pool does hold DDL rights there. This is covered
+  by the owner waiver ai-task-board#245, renewed to 2027-01-05 for the casino and Slots databases.
+  Create the role **by SQL**, not through the Neon console or API (those add it to `neon_superuser`):
+  ```sql
+  CREATE ROLE slot_engine_app LOGIN PASSWORD '<secret>';
+  GRANT slot_engine_app TO CURRENT_USER; -- needed to assign ownership to it
+  CREATE DATABASE slot_engine OWNER slot_engine_app;
+  REVOKE ALL ON DATABASE slot_engine FROM PUBLIC;
+  -- connected to slot_engine:
+  REVOKE ALL ON SCHEMA public FROM PUBLIC;
+  ```
+  Also revoke `PUBLIC` `CONNECT`/`TEMP` on every other database on the same server, after confirming
+  that each role which needs one of them (including casino's) has its own explicit grant.
 - The local compose stack runs a dedicated PostgreSQL instance/port and never creates or references
   a `casino` database, tables, or credentials, so there is no casino database to reach from it.
 - **Shared-server precondition:** PostgreSQL grants `PUBLIC` `CONNECT`/`TEMP` on newly created
@@ -157,10 +171,21 @@ columns/constraints/indexes, check-constraint rejection paths, and bootstrap ide
 flags differ (`wallet=true, sweeper=false` or `sweeper=true, wallet=false`); enabling both is
 deployment configuration that requires validated production config and release approval. Disabled
 (or rolled back) mode returns fail-closed `UnconfiguredWalletPort` and requires no secrets; the
-scheduler is not registered and `@EnableScheduling` is not activated. Rollback via the flags does
-**not** immediately unblock in-flight spins: unresolved `INITIATED`/`WAGER_UNKNOWN`/`PAYOUT_PENDING`
-rows persist and continue holding the active-round guard until the service is recovered/re-enabled
-and the sweeper reconciles them (or they reach the 20h halt).
+scheduler is not registered and `@EnableScheduling` is not activated.
+
+**Drain before switching the wallet off.** Turning the flags off does not release in-flight spins.
+Unresolved `INITIATED`/`WAGER_UNKNOWN`/`PAYOUT_PENDING` rows keep holding the player's active-round
+guard for as long as the sweeper is off: the 20h halt is applied by the sweeper, so it does not run
+either. First stop players spinning, leave wallet and sweeper on until this returns `0`, then switch
+both off:
+
+```sql
+SELECT count(*) FROM game_rounds
+ WHERE status IN ('INITIATED', 'WAGER_UNKNOWN', 'PAYOUT_PENDING');
+```
+
+If rows are already stuck, re-enable both so the sweeper can reconcile them; rows older than 20h go to
+`RECONCILIATION_REQUIRED` for manual follow-up.
 
 **Sweeper runbook notes:** the sweeper reads due `WAGER_UNKNOWN`/`PAYOUT_PENDING` rows and stale
 `INITIATED` rows (`FOR UPDATE SKIP LOCKED`, deterministic due-time/id order, fresh DB
@@ -220,6 +245,18 @@ Base package: `com.gnovoab.casino.slot` (architecture blueprint §3).
    violation.
 
 ## Profiles, Endpoints & Configuration
+
+**Hosted UAT (`SPRING_PROFILES_ACTIVE=uat`, `application-uat.yml`).** `SlotUatStartupValidator`
+refuses to start on a missing or unsafe value. Required variables: `DB_URL` (direct Neon host,
+database `slot_engine`, `sslmode=verify-full`,
+`sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`), `DB_USER` and `FLYWAY_DB_USER` (both
+`slot_engine_app`), `DB_PASSWORD` and `FLYWAY_DB_PASSWORD` (same secret), `SLOT_AUTH_ISSUER`,
+`SLOT_AUTH_AUDIENCE`, `SLOT_JWKS_URL`, `SLOT_WALLET_BASE_URL`. `PORT` defaults to `8080`.
+
+**The wallet and sweeper are locked off in hosted UAT** (owner condition: the switches stay off until
+the controls are built and reviewed). Startup is refused unless `slot.wallet.enabled` and
+`slot.sweeper.enabled` are `false`, or if either signing key PEM is supplied. A later, reviewed pull
+request lifts this pin; no environment variable does.
 
 | Endpoint | Auth | Response contract (`dev` and prod) |
 | --- | --- | --- |

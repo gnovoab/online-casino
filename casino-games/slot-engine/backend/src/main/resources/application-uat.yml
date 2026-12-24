@@ -1,0 +1,43 @@
+# Hosted UAT profile (ADR-008 section 12, ai-task-board#451): overlay on application.yml.
+# Activated alone via SPRING_PROFILES_ACTIVE=uat; SlotUatStartupValidator refuses to start on any
+# missing or unsafe value. No secrets here: environment-specific values come from env variables.
+server:
+  port: ${PORT:8080}
+spring:
+  datasource:
+    hikari:
+      # Free-tier Neon cold start: the runtime pool waits up to 90 s to initialise and 30 s per
+      # checkout. Flyway connects first, outside this pool, and has its own retries (FlywayConfig).
+      initialization-fail-timeout: 90000
+      connection-timeout: 30000
+      maximum-pool-size: 5
+      minimum-idle: 0
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+slot:
+  auth:
+    # Empty fallbacks replace the base defaults, so a missing value fails closed at startup.
+    issuer: ${SLOT_AUTH_ISSUER:}
+    audience: ${SLOT_AUTH_AUDIENCE:}
+    jwks-url: ${SLOT_JWKS_URL:}
+  # Wallet and sweeper are locked off in uat: SlotUatStartupValidator refuses anything but false.
+  sweeper:
+    enabled: ${SLOT_WALLET_ENABLED:false}
+  wallet:
+    enabled: ${SLOT_WALLET_ENABLED:false}
+    base-url: ${SLOT_WALLET_BASE_URL:}
+    issuer: slot-engine
+    audience: casino-wallet-internal
+    signing-key-id: slot-engine-2026-01
+    jwt-ttl-seconds: 60
