@@ -13,4 +13,9 @@ export const slotConfig = {
   ],
   coinValuesMinorUnits: [10, 20, 50],
   defaultCoinValueMinorUnits: 20,
+  mathVersion: "1.0.0",
+  mechanicType: "FIXED_PAYLINES",
+  targetRtpBps: 9600,
+  maxWinMultiplier: 100,
+  paytable: [{ symbolId: "CHERRY", matchCount: 3, scope: "PAYLINE" as const, payInCredits: 10 }],
 };

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import type { SlotGameConfig, SlotRound } from "../../api/slots";
 import { Button } from "../../components/Button";
 import { formatPlay } from "./formatPlay";
+import { PaytableDialog } from "./PaytableDialog";
 import { ReelResult } from "./ReelResult";
 import { rateLimitText, useSpin } from "./useSpin";
 import { winLines } from "./winLines";
@@ -100,6 +101,7 @@ export function SlotCabinet({
       <p>
         {formatPlay(coin / 100)} coin × {config.costInCredits} fixed lines
       </p>
+      <PaytableDialog config={config} coin={coin} />
       <div className="slot-controls">
         <Button
           type="button"
