@@ -1,0 +1,51 @@
+/* Transaction history (ui-spec §5.4). Token custom properties only. */
+.wallet-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--casino-spacing-3);
+  margin: var(--casino-spacing-4) 0;
+}
+.wallet-history-actions .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.wallet-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--casino-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.wallet-history-table th,
+.wallet-history-table td {
+  padding: var(--casino-spacing-2);
+  border-bottom: 1px solid var(--casino-color-border-subtle);
+  text-align: left;
+}
+/* Below breakpoints.sm each row stacks into a labelled card (no page scroll at 320px). */
+@media (max-width: 639px) {
+  .wallet-history-table,
+  .wallet-history-table tbody,
+  .wallet-history-table tr {
+    display: block;
+  }
+  .wallet-history-table thead {
+    display: none;
+  }
+  .wallet-history-table tr {
+    margin-bottom: var(--casino-spacing-3);
+    border: 1px solid var(--casino-color-border-subtle);
+    border-radius: var(--casino-radius-md);
+  }
+  .wallet-history-table td {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--casino-spacing-2);
+    border-bottom: 0;
+  }
+  .wallet-history-table td::before {
+    content: attr(data-label);
+    font-weight: 600;
+  }
+}

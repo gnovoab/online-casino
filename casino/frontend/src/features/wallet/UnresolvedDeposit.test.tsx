@@ -46,6 +46,8 @@ function stubServer(...replies: Reply[]) {
         sent.push({ key: (init.headers as Record<string, string>)["Idempotency-Key"], amount });
         return Promise.resolve(replies[Math.min(sent.length, replies.length) - 1]());
       }
+      if (url.startsWith("/v1/wallets/me/transactions"))
+        return Promise.resolve(json({ items: [], page: 0, totalPages: 0, totalItems: 0 }));
       if (url !== "/v1/wallets/me") return Promise.resolve(problem(401, "UNAUTHORIZED"));
       reads.balance += 1;
       return Promise.resolve(

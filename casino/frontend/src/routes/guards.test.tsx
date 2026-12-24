@@ -221,6 +221,10 @@ describe("route guards", () => {
         "fetch",
         vi.fn((path: string) => {
           if (path === "/v1/auth/refresh") return Promise.resolve(refreshOk());
+          if (path.startsWith("/v1/wallets/me/transactions")) {
+            const empty = { items: [], page: 0, pageSize: 20, totalItems: 0, totalPages: 0 };
+            return Promise.resolve(new Response(JSON.stringify(empty), { status: 200 }));
+          }
           if (path === "/v1/wallets/me") {
             return Promise.resolve(
               new Response(
