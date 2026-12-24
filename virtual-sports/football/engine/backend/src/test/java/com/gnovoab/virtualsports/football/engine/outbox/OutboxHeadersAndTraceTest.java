@@ -58,6 +58,39 @@ class OutboxHeadersAndTraceTest {
   }
 
   @Test
+  @DisplayName("OutboxHeaders applies the shared W3C traceparent and tracestate rules")
+  void headersApplySharedW3cRules() {
+    String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    String spanId = "00f067aa0ba902b7";
+    for (String traceparent :
+        new String[] {
+          "00-" + "0".repeat(32) + "-" + spanId + "-01",
+          "00-" + traceId + "-" + "0".repeat(16) + "-01",
+          "ff-" + traceId + "-" + spanId + "-01",
+          "00-" + traceId + "-" + spanId + "-0g",
+          "00-" + traceId + "-" + spanId + "-1"
+        }) {
+      assertThatThrownBy(() -> new OutboxHeaders(traceparent, null, null))
+          .as(traceparent)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    for (String tracestate : new String[] {"x", "Bad=x", "a=1,a=2", "a=1;b=2"}) {
+      assertThatThrownBy(() -> new OutboxHeaders(TRACEPARENT, tracestate, null))
+          .as(tracestate)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  @DisplayName("OutboxHeaders.fromMap drops an invalid persisted tracestate")
+  void fromMapDropsInvalidTracestate() {
+    OutboxHeaders headers =
+        OutboxHeaders.fromMap(Map.of("traceparent", TRACEPARENT, "tracestate", "Bad=x"));
+
+    assertThat(headers).isEqualTo(new OutboxHeaders(TRACEPARENT, null, null));
+  }
+
+  @Test
   @DisplayName("MessageIds are deterministic, unique per series/sequence/type, and validate inputs")
   void messageIdsAreDeterministic() {
     UUID first = MessageIds.forEvent("vf-20261217-001", 1, OutboxEventType.FIXTURE);
@@ -153,6 +186,20 @@ class OutboxHeadersAndTraceTest {
     assertThat(unsampledHeaders.traceparent())
         .isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00");
     assertThat(unsampledHeaders.tracestate()).isNull();
+  }
+
+  @Test
+  @DisplayName("TraceHeadersFactory drops a tracestate the shared rules reject")
+  void traceHeadersFactoryDropsInvalidTracestate() {
+    // OpenTelemetry accepts a digit-first simple key; the shared W3C Level 1 grammar does not.
+    SpanContext context =
+        SpanContext.create(
+            "4bf92f3577b34da6a3ce929d0e0e4736",
+            "00f067aa0ba902b7",
+            TraceFlags.getSampled(),
+            TraceState.builder().put("1vendor", "engine").build());
+
+    assertThat(headersFor(OtelTraceContext.fromOtel(context)).tracestate()).isNull();
   }
 
   private static OutboxHeaders headersFor(TraceContext context) {

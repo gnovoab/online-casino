@@ -23,7 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
  * fail-closed: <=4096 bytes, no whitespace/control chars, strict duplicate-detecting JSON, RS256,
  * typ JWT/service+jwt, required kid mapped to a configured >=2048-bit RSA public key, no crit,
  * iss=sub reader id, single-string aud, integer iat/exp/nbf, exp>iat, exp-iat<=max TTL, UUID jti,
- * and SNAPSHOT_READER scope/role.
+ * and SNAPSHOT_READER in the {@code scope} or {@code roles} claim.
  */
 public final class SnapshotReaderVerifier {
 
@@ -95,9 +95,6 @@ public final class SnapshotReaderVerifier {
     if (reader == null) {
       return VerificationResult.unauthorized();
     }
-    if (!reader.enabled()) {
-      return VerificationResult.forbidden();
-    }
     RSAPublicKey key = reader.publicKeys().get(jwsHeader.kid());
     if (key == null) {
       return VerificationResult.unauthorized();
@@ -108,6 +105,10 @@ public final class SnapshotReaderVerifier {
     }
     if (!validateClaims(claims, issuer)) {
       return VerificationResult.unauthorized();
+    }
+    // Checked only after authentication so that reader state is not observable without the key.
+    if (!reader.enabled()) {
+      return VerificationResult.forbidden();
     }
     if (!hasSnapshotReaderScope(claims)) {
       return VerificationResult.forbidden();
@@ -226,9 +227,7 @@ public final class SnapshotReaderVerifier {
   }
 
   private static boolean hasSnapshotReaderScope(JsonNode claims) {
-    return containsScope(claims.get("scope"))
-        || containsScope(claims.get("roles"))
-        || containsScope(claims.get("role"));
+    return containsScope(claims.get("scope")) || containsScope(claims.get("roles"));
   }
 
   private static boolean containsScope(@Nullable JsonNode claim) {

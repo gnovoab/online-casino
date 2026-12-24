@@ -68,8 +68,7 @@ public final class TraceHeadersFactory {
       }
       serialized.append(key).append('=').append(value);
     });
-    String value = serialized.toString();
-    return value.isBlank() || value.length() > 512 ? null : value;
+    return TraceHeaderValidator.validTraceState(serialized.toString());
   }
 
   private String currentCorrelationId() {

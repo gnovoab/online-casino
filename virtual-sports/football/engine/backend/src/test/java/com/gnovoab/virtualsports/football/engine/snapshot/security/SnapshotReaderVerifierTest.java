@@ -104,7 +104,8 @@ class SnapshotReaderVerifierTest {
   }
 
   @Test
-  @DisplayName("accepts service+jwt typ, roles arrays, and space-delimited scopes")
+  @DisplayName(
+      "accepts service+jwt typ, roles arrays, and space-delimited scopes; rejects scalar role")
   void acceptsAlternativeTypAndScopeShapes() {
     Map<String, Object> serviceHeader = header();
     serviceHeader.put("typ", "service+jwt");
@@ -123,7 +124,7 @@ class SnapshotReaderVerifierTest {
     singleRole.remove("scope");
     singleRole.put("role", "SNAPSHOT_READER");
     assertThat(verify(verifier(), token(header(), singleRole)).status())
-        .isEqualTo(Status.AUTHENTICATED);
+        .isEqualTo(Status.FORBIDDEN);
   }
 
   @Test
@@ -251,8 +252,21 @@ class SnapshotReaderVerifierTest {
     assertThat(verify(verifier, token(header(), unknownIssuer)).status())
         .isEqualTo(Status.UNAUTHORIZED);
 
-    SnapshotReaderVerifier disabled = verifier(false, "", 60);
+    // A disabled reader with no configured keys cannot prove possession, so it stays 401.
+    assertThat(verify(verifier(false, "", 60), validToken()).status())
+        .isEqualTo(Status.UNAUTHORIZED);
+
+    SnapshotReaderVerifier disabled =
+        verifier(false, JwtTestSupport.publicKeysJson(KID, KEYS.getPublic()), 60);
     assertThat(verify(disabled, validToken()).status()).isEqualTo(Status.FORBIDDEN);
+    // Without proof of the reader key, a disabled reader is indistinguishable from a bad token.
+    String valid = validToken();
+    String forged = valid.substring(0, valid.lastIndexOf('.') + 1) + "AAAA";
+    assertThat(verify(disabled, forged).status()).isEqualTo(Status.UNAUTHORIZED);
+    Map<String, Object> wrongAudience = claims();
+    wrongAudience.put("aud", "casino-api");
+    assertThat(verify(disabled, token(header(), wrongAudience)).status())
+        .isEqualTo(Status.UNAUTHORIZED);
 
     Map<String, Object> noScope = claims();
     noScope.remove("scope");

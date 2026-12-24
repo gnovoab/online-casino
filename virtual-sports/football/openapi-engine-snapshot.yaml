@@ -40,8 +40,8 @@ info:
       (Slice 1: `virtual-football-sportsbook`), `sub == iss`, single-string
       `aud = virtual-football-engine-snapshot`, integer `iat`/`exp`/`nbf` with
       `exp > iat` and `exp - iat <=` configured max TTL (recommended `60s`, hard
-      cap `300s`), valid UUID `jti`, no `crit`. Required reader scope/role
-      `SNAPSHOT_READER` is checked by the reader allowlist. Unknown/disabled
+      cap `300s`), valid UUID `jti`, no `crit`. `SNAPSHOT_READER` in the
+      `scope` or `roles` claim is checked by the reader allowlist. Unknown/disabled
       reader fails closed `401`/`403`.
     - `casino` player JWTs (`aud=casino-api`) can never authenticate here; the
       Engine contains no `casino` player, wallet, self-exclusion, or currency
@@ -297,8 +297,8 @@ components:
           integer `iat`/`exp`/optional `nbf`, `exp > iat`, `exp - iat <=`
           configured max TTL (recommended `60s`, hard cap `300s`), valid UUID
           `jti`, no `crit`.
-        - Reader authorization requires scope/role `SNAPSHOT_READER` in the
-          configured reader allowlist; unknown/disabled reader or missing scope
+        - Reader authorization requires `SNAPSHOT_READER` in the `scope` or `roles`
+          claim and a configured reader allowlist entry; unknown/disabled reader or missing scope
           fails closed `401`/`403`. `engine.snapshot.enabled=false` denies all
           snapshot routes fail-closed.
         - `casino` player JWTs (`aud=casino-api`) are never accepted and the
@@ -699,7 +699,7 @@ components:
       description: |
         Missing, oversized (`> 4096` bytes), malformed, expired, wrong-`alg`/
         `typ`/`aud`/`iss`/`kid`, `crit`-bearing, invalid-signature, unknown-
-        reader, missing `SNAPSHOT_READER` scope/role, or otherwise unverifiable
+        reader, missing `SNAPSHOT_READER` in `scope`/`roles`, or otherwise unverifiable
         reader Service JWT — including any `casino` player JWT (`aud=casino-api`).
         Fail-closed `401 UNAUTHORIZED` with `Cache-Control: no-store`; also used
         when `engine.snapshot.enabled=false` deny-all is configured.
@@ -726,7 +726,7 @@ components:
       description: |
         Authenticated reader is not authorized for the Snapshot API: reader
         identity not in the enabled allowlist, disabled reader, or missing
-        `SNAPSHOT_READER` scope/role; fail-closed deny-all toggle as applicable.
+        `SNAPSHOT_READER` in `scope`/`roles`; fail-closed deny-all toggle as applicable.
       headers:
         Cache-Control:
           $ref: '#/components/headers/CacheControlNoStore'
