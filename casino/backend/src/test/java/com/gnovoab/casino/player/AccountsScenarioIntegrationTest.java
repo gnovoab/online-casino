@@ -186,8 +186,9 @@ class AccountsScenarioIntegrationTest {
           + " session")
   void newGamstopExclusionEndsEverySession() throws Exception {
     UUID playerId = UUID.fromString(register("Jane", "live_player").get("playerId").asText());
-    Session first = login("live_player");
-    Session second = login("live_player");
+    // Each session refreshes successfully first, so the 401s below come from the exclusion.
+    Session first = refresh(login("live_player"));
+    Session second = refresh(login("live_player"));
     gamstopAnswers(GamstopOutcome.EXCLUDED);
 
     accountLoginRateLimiter.reset();
@@ -200,7 +201,7 @@ class AccountsScenarioIntegrationTest {
         .map(Player::getStatus)
         .contains(PlayerStatus.SELF_EXCLUDED);
     assertThat(refreshTokenRepository.findAllByPlayerId(playerId))
-        .hasSize(2)
+        .hasSize(4)
         .allMatch(RefreshToken::isRevoked);
     for (Session session : new Session[] {first, second}) {
       mockMvc.perform(refreshRequest(session)).andExpect(status().isUnauthorized());
@@ -269,9 +270,18 @@ class AccountsScenarioIntegrationTest {
     SelfExclusion before = selfExclusionRepository.findAll().getFirst();
 
     String path = "/v1/players/me/self-exclusions";
-    mockMvc.perform(authorized(patch(path), session)).andExpect(status().isForbidden());
-    mockMvc.perform(authorized(put(path), session)).andExpect(status().isForbidden());
-    mockMvc.perform(authorized(delete(path), session)).andExpect(status().isForbidden());
+    mockMvc
+        .perform(authorized(patch(path), session))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
+    mockMvc
+        .perform(authorized(put(path), session))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
+    mockMvc
+        .perform(authorized(delete(path), session))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("SELF_EXCLUDED"));
 
     assertThat(selfExclusionRepository.findAll())
         .singleElement()
@@ -323,6 +333,17 @@ class AccountsScenarioIntegrationTest {
     accountLoginRateLimiter.reset();
     MvcResult result =
         mockMvc.perform(loginRequest(username, PASSWORD)).andExpect(status().isOk()).andReturn();
+    return sessionFrom(result);
+  }
+
+  /** Refreshes a live session and returns it with the new access token and rotated cookie. */
+  private Session refresh(Session session) throws Exception {
+    MvcResult result =
+        mockMvc.perform(refreshRequest(session)).andExpect(status().isOk()).andReturn();
+    return sessionFrom(result);
+  }
+
+  private Session sessionFrom(MvcResult result) throws Exception {
     JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
     Cookie cookie =
         Objects.requireNonNull(result.getResponse().getCookie(RefreshCookieSupport.COOKIE_NAME));
