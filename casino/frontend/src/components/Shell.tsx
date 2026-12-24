@@ -5,6 +5,7 @@ import { useAuth } from "../auth/authContext";
 import { getAuthGeneration, getSessionUsername, subscribeSession } from "../auth/sessionStore";
 import { Button } from "./Button";
 import { Skeleton } from "./Skeleton";
+import { useRoutePage } from "./useRoutePage";
 
 const BALANCE_FORMATTER = new Intl.NumberFormat("en-GB", {
   minimumFractionDigits: 2,
@@ -76,6 +77,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const [loggingOut, setLoggingOut] = useState(false);
   const inFlightRef = useRef(false);
   const headerRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  useRoutePage(mainRef, pathname);
 
   // Explicit logout suppresses the protected-route redirect until the Shell has
   // navigated to `/` and that location has committed; only then is the intent
@@ -153,7 +156,7 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
         </nav>
       </header>
-      <main id="main-content" tabIndex={-1}>
+      <main ref={mainRef} id="main-content" tabIndex={-1}>
         {children}
       </main>
       <footer className="site-footer">
