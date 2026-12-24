@@ -3,6 +3,7 @@ import {
   ApiError,
   createIdempotencyKey,
   depositFunds,
+  withdrawFunds,
   type WalletTransactionResponse,
 } from "../../api/client";
 import { getStoredSession, getTokenSubject } from "../../auth/sessionStore";
@@ -24,6 +25,7 @@ import { AMOUNT_HINT, formatPlay, validateAmount } from "./wallet";
 
 const SERVER_AMOUNT_ERROR =
   "Enter an amount between 1.00 and 10,000.00 PLAY with up to 2 decimal places.";
+const INSUFFICIENT_FUNDS_ERROR = "Insufficient play-money balance for this withdrawal.";
 
 type Operation = {
   id: string;
@@ -43,11 +45,21 @@ const DEPOSIT: Operation = {
   send: depositFunds,
 };
 
+const WITHDRAWAL: Operation = {
+  id: "withdraw",
+  title: "Simulated Withdrawal",
+  submitLabel: "Withdraw Play-Money",
+  noun: "Withdrawal",
+  verb: "withdraw",
+  send: withdrawFunds,
+};
+
 /** ui-spec §5.4: only these responses end the request and release its Idempotency-Key. */
 const KEY_RESET_STATUSES = new Set([400, 409, 422]);
 
 /** `null` for a lost or failed response: the unresolved warning covers it. */
-function problemOf(status: number): Problem | null {
+function problemOf({ status, errorCode }: ApiError): Problem | null {
+  if (status === 422 && errorCode === "INSUFFICIENT_FUNDS") return "insufficient";
   if (status === 400) return "validation";
   if (status === 409) return "conflict";
   if (status === 429) return "rateLimit";
@@ -61,6 +73,8 @@ function problemText(problem: Problem, cooldown: number): string {
       return "Please correct the highlighted fields and try again.";
     case "conflict":
       return "This request conflicted with an earlier transaction key. Please review your recent transactions before submitting a new request.";
+    case "insufficient":
+      return INSUFFICIENT_FUNDS_ERROR;
     case "rateLimit":
       return cooldown > 0
         ? `Too many requests. Please wait ${cooldown} ${cooldown === 1 ? "second" : "seconds"} before trying again.`
@@ -86,6 +100,10 @@ type FormProps = { onBalanceMayHaveChanged: () => void };
 
 export function DepositForm(props: FormProps) {
   return <MutationForm operation={DEPOSIT} {...props} />;
+}
+
+export function WithdrawForm(props: FormProps) {
+  return <MutationForm operation={WITHDRAWAL} {...props} />;
 }
 
 function MutationForm({
@@ -133,6 +151,7 @@ function MutationForm({
     if (isPending(playerId, operation.id) || cooldown > 0) return;
     setProblem(null);
     setSuccess(null);
+    setAmountError(null);
     const replay = unresolved?.amount === value && canRetry(unresolved) ? unresolved : null;
     const record = replay ?? {
       key: keyRef.current ?? createIdempotencyKey(),
@@ -157,12 +176,14 @@ function MutationForm({
       // A new request that was turned away (429, 403) is not unresolved, but keeps its key.
       const turnedAway = !replay && !lost && !terminal;
       keyRef.current = turnedAway ? record.key : null;
+      const problem = problemOf(apiError);
       settle(terminal || turnedAway ? (record.previous ?? null) : record, {
-        problem: problemOf(apiError.status),
+        problem,
         cooldown: apiError.status === 429 ? (apiError.retryAfterSeconds ?? 0) : 0,
       });
-      if (apiError.fieldErrors.some((field) => field.field === "amount")) {
-        setAmountError(SERVER_AMOUNT_ERROR);
+      const insufficient = problem === "insufficient";
+      if (insufficient || apiError.fieldErrors.some((field) => field.field === "amount")) {
+        setAmountError(insufficient ? INSUFFICIENT_FUNDS_ERROR : SERVER_AMOUNT_ERROR);
         focusId = amountId;
       }
       // Re-read the server balance when the ledger may differ from what is on screen.
@@ -204,7 +225,11 @@ function MutationForm({
         <div id={statusId} tabIndex={-1}>
           {(problem || unresolved) && (
             <Banner
-              tone={problem === "validation" || problem === "conflict" ? "danger" : "warning"}
+              tone={
+                problem === "validation" || problem === "conflict" || problem === "insufficient"
+                  ? "danger"
+                  : "warning"
+              }
               politeness="assertive"
             >
               {problem && <span>{problemText(problem, cooldown)} </span>}

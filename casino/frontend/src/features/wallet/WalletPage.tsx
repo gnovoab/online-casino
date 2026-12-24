@@ -4,7 +4,8 @@ import { useAuth } from "../../auth/authContext";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
 import { Skeleton } from "../../components/Skeleton";
-import { DepositForm } from "./DepositForm";
+import { DepositForm, WithdrawForm } from "./DepositForm";
+import { TransactionHistory } from "./TransactionHistory";
 import { formatLocalTime, formatPlay, formatUtcTime, isWalletResponse } from "./wallet";
 import "./wallet.css";
 
@@ -114,6 +115,8 @@ export function WalletPage() {
         ) : null}
       </section>
       <DepositForm onBalanceMayHaveChanged={refetchEverywhere} />
+      <WithdrawForm onBalanceMayHaveChanged={refetchEverywhere} />
+      <TransactionHistory />
     </div>
   );
 }

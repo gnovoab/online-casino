@@ -15,6 +15,8 @@ export type PlayerProfileResponse = components["schemas"]["PlayerProfileResponse
 export type WalletResponse = components["schemas"]["WalletResponse"];
 export type WalletMutationRequest = components["schemas"]["WalletMutationRequest"];
 export type WalletTransactionResponse = components["schemas"]["WalletTransactionResponse"];
+export type TransactionType = components["schemas"]["TransactionType"];
+export type TransactionPageResponse = components["schemas"]["TransactionPageResponse"];
 export type SelfExclusionDuration = components["schemas"]["SelfExclusionDuration"];
 export type SelfExclusionRequest = components["schemas"]["SelfExclusionRequest"];
 export type SelfExclusionResponse = components["schemas"]["SelfExclusionResponse"];
@@ -297,4 +299,28 @@ export function depositFunds(
     body: { amount } satisfies WalletMutationRequest,
     idempotencyKey,
   });
+}
+
+export function withdrawFunds(
+  amount: number,
+  idempotencyKey: string,
+): Promise<WalletTransactionResponse> {
+  return apiRequest<WalletTransactionResponse>("POST", "/v1/wallets/me/withdrawals", {
+    body: { amount } satisfies WalletMutationRequest,
+    idempotencyKey,
+  });
+}
+
+export interface TransactionQuery {
+  type: TransactionType | "";
+  from: string;
+  to: string;
+  page: number;
+}
+
+/** Newest-first ledger page; empty filters are omitted. */
+export function listMyTransactions({ page, ...filters }: TransactionQuery) {
+  const params = new URLSearchParams({ page: String(page), pageSize: "20" });
+  for (const [name, value] of Object.entries(filters)) if (value) params.set(name, value);
+  return apiRequest<TransactionPageResponse>("GET", `/v1/wallets/me/transactions?${params}`);
 }

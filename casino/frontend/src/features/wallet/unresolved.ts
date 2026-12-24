@@ -10,7 +10,7 @@ export type Unresolved = {
   previous?: Unresolved;
 };
 
-export type Problem = "validation" | "conflict" | "rateLimit" | "generic";
+export type Problem = "validation" | "conflict" | "insufficient" | "rateLimit" | "generic";
 
 type Notice = { success?: string; problem?: Problem | null; cooldown?: number };
 type Update = Notice & ({ pending: true } | { pending: false; record: Unresolved | null });
