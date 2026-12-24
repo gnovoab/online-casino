@@ -531,7 +531,8 @@ describe("LobbyPage", () => {
     ["missing", CLASSIC_3REEL_WITHOUT_LAUNCH_PATH],
     ["null", { ...CLASSIC_3REEL, launchPath: null }],
     ["non-slot /wallet", { ...CLASSIC_3REEL, launchPath: "/wallet" }],
-    ["non-slot /football", { ...CLASSIC_3REEL, launchPath: "/football" }],
+    ["non-exact /football/", { ...CLASSIC_3REEL, launchPath: "/football/" }],
+    ["alias route", { ...CLASSIC_3REEL, launchPath: "/virtual-sports/football" }],
     ["protocol-relative //host", { ...CLASSIC_3REEL, launchPath: "//host" }],
     [
       "absolute URL",
