@@ -31,7 +31,7 @@ sequenceDiagram
     alt Player status == SELF_EXCLUDED
         Service-->>Client: 403 Forbidden (SELF_EXCLUDED)
     else Player status == ACTIVE
-        Service->>DB: SELECT ledger_entries WHERE wallet_id = ? [AND type/from/to] ORDER BY created_at DESC LIMIT/OFFSET
+        Service->>DB: SELECT ledger_entries WHERE wallet_id = ? [AND type/from/to] ORDER BY created_at DESC, id DESC LIMIT/OFFSET
         DB-->>Service: Page<LedgerEntry>
         Service-->>Controller: TransactionPageResponse (items, page, pageSize, totalItems, totalPages)
         Controller-->>Client: 200 OK
