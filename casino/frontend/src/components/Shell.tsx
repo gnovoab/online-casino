@@ -144,6 +144,7 @@ export function Shell({ children }: { children: ReactNode }) {
                   {balance}
                 </Link>
               )}
+              <NavLink to="/football">Football</NavLink>
               <NavLink to="/wallet">Wallet</NavLink>
               <NavLink to="/profile">Profile</NavLink>
               <Button type="button" variant="secondary" loading={loggingOut} onClick={handleLogout}>

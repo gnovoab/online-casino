@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { safeSlotLaunchPath } from "./launchPath";
+import { safeLaunchPath } from "./launchPath";
 
-describe("safeSlotLaunchPath", () => {
-  it.each(["/games/slots/classic-3reel", "/games/slots/a-1", "/games/slots/0"])(
-    "accepts allowed slot launch path %s",
+describe("safeLaunchPath", () => {
+  it.each(["/games/slots/classic-3reel", "/games/slots/a-1", "/games/slots/0", "/football"])(
+    "accepts allowed launch path %s",
     (path) => {
-      expect(safeSlotLaunchPath(path)).toBe(path);
+      expect(safeLaunchPath(path)).toBe(path);
     },
   );
 
@@ -15,7 +15,25 @@ describe("safeSlotLaunchPath", () => {
     "",
     "/",
     "/wallet",
-    "/football",
+    // `/football` is exact-match only
+    "/football/",
+    "/football/bets",
+    "/footballx",
+    "/Football",
+    "/football?x=1",
+    "/football#x",
+    "/football/../wallet",
+    "/./football",
+    "//football",
+    "https://evil.example/football",
+    "/football\\",
+    "%2Ffootball",
+    "/football%2f",
+    "/football%00",
+    " /football",
+    "/football ",
+    "/football\n",
+    "/virtual-sports/football",
     "/games/slots/",
     "/games/slots/classic-3reel/extra",
     "/games/slots/Classic-3Reel",
@@ -43,6 +61,6 @@ describe("safeSlotLaunchPath", () => {
     "/games/slots/%0aclassic-3reel",
     "/games/slots/classic\t-3reel",
   ])("rejects disallowed launch path %s", (path) => {
-    expect(safeSlotLaunchPath(path)).toBeNull();
+    expect(safeLaunchPath(path)).toBeNull();
   });
 });
