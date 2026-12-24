@@ -1,6 +1,6 @@
 # Local stack (containers)
 
-CASINO core (Postgres, backend, built frontend) running on the local Docker daemon until stopped.
+CASINO core (Postgres, backend, built frontend) and slot-engine running on the local Docker daemon until stopped.
 `PLAY` credits and synthetic identities only. Agents operate it; the owner only opens the URL.
 
 **URL: http://127.0.0.1:14280** (`localhost:14280` redirects there). Register your own login on the
@@ -11,6 +11,7 @@ site: there are no seeded accounts.
 ./casino/scripts/localstack.sh redeploy  # rebuild from this checkout and recreate containers
 ./casino/scripts/localstack.sh recover   # remove and recreate containers (data kept)
 ./casino/scripts/localstack.sh stop      # stop; stays stopped until `up`
+./casino/scripts/localstack.sh rotate-keys  # new game service keys and game DB passwords
 ./casino/scripts/localstack.sh status
 ./casino/scripts/localstack.sh logs backend
 ```
@@ -18,8 +19,21 @@ site: there are no seeded accounts.
 ## Design
 
 - Compose project `casino-local`. `net` owns the network namespace and the only published port
-  (`127.0.0.1:14280`); `db`, `backend` and `web` join it and talk over loopback.
-- The backend runs the unchanged `preview` profile, so all of its startup checks apply.
+  (`127.0.0.1:14280`); the others join it and talk over loopback:
+
+| Port | Service | Profile |
+| --- | --- | --- |
+| 8080 | `web` (published as 14280) | |
+| 5432 | `db` (databases `casino`, `slot_engine`) | |
+| 18080 | `backend` | `preview,local-wallet` |
+| 18083 | `slot` | `test` |
+
+- `preview` keeps its startup checks. `local-wallet` (backend code, not part of this directory) lets
+  slot-engine call `/v1/internal/**`; **without that profile in the build, spins fail**. nginx
+  never routes `/v1/internal/`.
+- `secrets` (casino DB password, identity pepper) is never rotated. Service keys and slot DB
+  passwords are in `slot_secrets` and `wallet_public`; `rotate-keys` replaces them.
+- Play slots at http://127.0.0.1:14280/games/slots/classic-3reel.
 - Volumes `casino-local_pgdata` and `casino-local_secrets` survive `stop`, `redeploy` and `recover`.
   Secrets are generated on first start and never leave the volume. To discard all data (destroys
   every account), stop the stack and remove both volumes together. If a secret is missing while
@@ -41,13 +55,12 @@ site: there are no seeded accounts.
   same identity. That is intended.
 - All requests reach the backend from 127.0.0.1, so per-IP rate limits are shared (5 registrations
   and 5 logins per minute).
-- Slot and football routes are not part of this stack and their pages will show errors.
+- Football routes are not part of this stack and their pages will show errors. The lobby still
+  lists the slot game as coming soon, so use the direct address above.
 - The backend log shows a Spring-generated default password (existing app behaviour).
 - Restart after a VM or Mac reboot is not verified; run `up` if the URL does not answer.
 
-## Adding slot engine, football, sportsbook and Kafka
+## Adding football, sportsbook and Kafka
 
-New services join the same namespace (`network_mode: "service:net"`) on their own ports, with nginx
-routes added to `nginx.conf`. **Open decision first:** `preview` disables `/v1/internal/**`, so no
-game service can call the wallet under this profile. That needs a reviewed backend change (a local
-profile that enables internal services with locally generated service keys), not a config override.
+New services join the same namespace (`network_mode: "service:net"`) on their own ports, with their
+own database, roles and key volume, and nginx routes in `nginx.conf`.
