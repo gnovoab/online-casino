@@ -909,7 +909,7 @@ public class WalletTransactionService {
     Page<LedgerEntry> result =
         ledgerEntryRepository.findAll(
             specification,
-            PageRequest.of(page, pageSize, Sort.by(Sort.Direction.DESC, "createdAt")));
+            PageRequest.of(page, pageSize, Sort.by(Sort.Direction.DESC, "createdAt", "id")));
     return TransactionPageResponse.of(
         result.getContent(),
         result.getNumber(),
