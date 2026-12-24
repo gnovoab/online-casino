@@ -73,6 +73,15 @@ jobs:
         run: npm ci
       - name: Run frontend quality gate (api:check, format, lint, typecheck, coverage, build)
         run: npm run check
+      - name: Upload frontend test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frontend-test-results
+          path: casino/frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
       - name: Upload frontend coverage report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -413,3 +422,50 @@ jobs:
           scan-ref: casino-games/slot-engine/backend/gradle.lockfile
           severity: CRITICAL,HIGH
           exit-code: "1"
+
+  # Aggregate gate (ai-task-board#458 trial). Always runs, so a failed, cancelled or skipped job cannot
+  # pass by omission. A new job must be added to `needs` and REQUIRED_JOBS, or to EXCLUDED_JOBS, in quality_gate.py.
+  # Runs PR code: not tamper-proof until this check and its files are protected outside the PR.
+  quality-gate:
+    if: always()
+    needs: [backend, frontend, preview-harness, slot-engine, security, frontend-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gate self-tests
+        run: bash scripts/ci/quality-gate.test.sh
+      # Re-derived here rather than trusted from the slot-engine job: tells "not required" from "ran nothing".
+      - name: Determine whether slot-engine tests were required
+        id: slot_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/ci/detect-slot-engine-changes.sh
+      # A missing artifact is not an error here: the gate fails that suite for having no results.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: backend-reports
+          path: ${{ runner.temp }}/reports/backend
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: frontend-test-results
+          path: ${{ runner.temp }}/reports/frontend
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.slot_scope.outputs.changed == 'true'
+        continue-on-error: true
+        with:
+          name: slot-engine-reports
+          path: ${{ runner.temp }}/reports/slot-engine
+      - name: Evaluate quality gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          SLOT_REQUIRED: ${{ steps.slot_scope.outputs.changed }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          RESULTS_DIR: ${{ runner.temp }}/reports
+        run: python3 -B scripts/ci/quality_gate.py gate

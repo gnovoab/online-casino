@@ -17,29 +17,13 @@ if [[ -z "$build_dir" || ${#prefixes[@]} -eq 0 ]]; then
   echo "ERROR: --build-dir and at least one --package-prefix are required" >&2
   exit 2
 fi
-exec python3 - "${test_results_dir:-$build_dir/test-results/test}" "${jacoco_report:-$build_dir/reports/jacoco/test/jacocoTestReport.xml}" "${prefixes[@]}" <<'PY'
-import glob, sys, xml.etree.ElementTree as ET
+# JUnit rules live in quality_gate.py, shared with the aggregate quality gate.
+python3 -B "$(dirname "${BASH_SOURCE[0]}")/quality_gate.py" junit "${test_results_dir:-$build_dir/test-results/test}" 'TEST-*.xml'
+exec python3 - "${jacoco_report:-$build_dir/reports/jacoco/test/jacocoTestReport.xml}" "${prefixes[@]}" <<'PY'
+import sys, xml.etree.ElementTree as ET
 from pathlib import Path
-tr, jacoco, *prefixes = sys.argv[1:]
+jacoco, *prefixes = sys.argv[1:]
 def fail(message): print(f"ERROR: {message}", file=sys.stderr); raise SystemExit(1)
-files = sorted(glob.glob(str(Path(tr) / "TEST-*.xml")))
-if not files:
-    fail(f"no JUnit XML files found in {tr}")
-counts = dict.fromkeys(("tests", "failures", "errors", "skipped"), 0)
-for path in files:
-    try:
-        root = ET.parse(path).getroot()
-    except Exception as exc:
-        fail(f"cannot parse JUnit XML {path}: {exc}")
-    for key in counts:
-        counts[key] += int(root.attrib.get(key, "0"))
-if counts["tests"] <= 0:
-    fail(f"JUnit evidence is vacuous: tests={counts['tests']}")
-if counts["failures"] or counts["errors"]:
-    fail(f"JUnit evidence contains failing tests: failures={counts['failures']} errors={counts['errors']}")
-if counts["skipped"]:
-    fail(f"JUnit evidence contains skipped tests: skipped={counts['skipped']}")
-print(f"JUnit evidence PASS: files={len(files)} tests={counts['tests']} skipped=0 failures=0 errors=0")
 if not Path(jacoco).is_file():
     fail(f"JaCoCo XML report missing: {jacoco}")
 try:

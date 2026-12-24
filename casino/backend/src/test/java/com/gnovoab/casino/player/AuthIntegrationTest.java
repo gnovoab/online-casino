@@ -332,8 +332,9 @@ class AuthIntegrationTest {
   @Test
   @DisplayName("AC-LOG-6: GAMSTOP UNAVAILABLE fails closed with 503 COMPLIANCE_CHECK_UNAVAILABLE")
   void loginGamstopUnavailableReturns503() throws Exception {
-    savePlayer(
-        "gamstop-unavailable@example.com", "gs_unavail", "StrongPass123!", PlayerStatus.ACTIVE);
+    Player player =
+        savePlayer(
+            "gamstop-unavailable@example.com", "gs_unavail", "StrongPass123!", PlayerStatus.ACTIVE);
 
     mockMvc
         .perform(
@@ -342,7 +343,11 @@ class AuthIntegrationTest {
                 .content("{\"identifier\":\"gs_unavail\",\"password\":\"StrongPass123!\"}"))
         .andExpect(status().isServiceUnavailable())
         .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
-        .andExpect(jsonPath("$.errorCode").value("COMPLIANCE_CHECK_UNAVAILABLE"));
+        .andExpect(jsonPath("$.errorCode").value("COMPLIANCE_CHECK_UNAVAILABLE"))
+        .andExpect(jsonPath("$.accessToken").doesNotExist())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+
+    assertThat(refreshTokenRepository.findAllByPlayerId(player.getId())).isEmpty();
   }
 
   @Test
