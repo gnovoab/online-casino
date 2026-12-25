@@ -194,4 +194,4 @@ Copy this block into the PAR sheet (or a linked ceremony record) for each new `(
 
 | Math model / version | Issue | PAR sheet | `mathHash` | Status |
 | --- | --- | --- | --- | --- |
-| `classic-3reel` v1.0.0 | #110 (`WI-SE-005`) | [`docs/math/classic-3reel-1.0.0.md`](docs/math/classic-3reel-1.0.0.md) | `16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58` | Discovery + agent panel record complete; Java verification report / 10M Monte Carlo / golden fixtures pending #112 (`WI-SE-007`); human/reviewer PR sign-off pending |
+| `classic-3reel` v1.0.0 | #110 (`WI-SE-005`) | [`docs/math/classic-3reel-1.0.0.md`](docs/math/classic-3reel-1.0.0.md) | `16db0ba7ef4e7666d27c2a448b9c403060bff86400f23c112220d2e876931d58` | Discovery + agent panel record complete; Java verification report (`PASSED`) / 10M Monte Carlo / golden fixtures delivered in #112 (`WI-SE-007`); Enterprise Reviewer, independent reviewer and human code-owner sign-off lines remain Pending in the PAR sheet |

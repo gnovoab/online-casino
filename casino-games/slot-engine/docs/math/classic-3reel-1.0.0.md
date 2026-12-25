@@ -234,7 +234,7 @@ Winning line occurrences are counted across all 5 paylines, so each line's expec
 - **Game Descriptor raw file SHA-256 (informational; outside `mathHash`):**
   `87661debeda102256000e9baaf5f6b25d280ea0a5ac3770901ecd95db1f1ab66`
 
-`./gradlew check` and service startup (#112) must reject the pack if the loaded canonical `mathHash` differs from the committed math verification report's `mathHash`. The committed verification report from `./gradlew verifySlotMath` is **not yet produced**; #112 must record the exact hash above, and changes to the pack after that require a new version and re-verification.
+`./gradlew check` and service startup (#112) must reject the pack if the loaded canonical `mathHash` differs from the committed math verification report's `mathHash`. The committed verification report from `./gradlew verifySlotMath` was produced in #112 and records the exact hash above (see §8); any semantic change to the pack requires a new version and re-verification.
 
 ---
 
@@ -324,9 +324,9 @@ This record is the structured ceremony artifact required by `AC-MATH-12` before 
 
 ### Open items before verification / implementation merges
 
-- [ ] #112 (`WI-SE-007`): implement strict loader/validator + production Java kernel, run `./gradlew check` (golden spins, negative fixtures, fast smoke), run `./gradlew verifySlotMath` (exact proof + 10M deterministic sharded Monte Carlo), commit checksummed report with `mathHash` parity.
-- [ ] #112: confirm decision 6 schema field names in the Java loader exactly as recorded here (or explicitly re-version/re-sign the pack if names change); do not silently edit the immutable pack.
-- [ ] #112: produce golden spins covering losing, single-line, multi-line, highest-paying, and win-cap boundary boards (§8).
+- [x] #112 (`WI-SE-007`): implement strict loader/validator + production Java kernel, run `./gradlew check` (golden spins, negative fixtures, fast smoke), run `./gradlew verifySlotMath` (exact proof + 10M deterministic sharded Monte Carlo), commit checksummed report with `mathHash` parity.
+- [x] #112: confirm decision 6 schema field names in the Java loader exactly as recorded here (or explicitly re-version/re-sign the pack if names change); do not silently edit the immutable pack.
+- [x] #112: produce golden spins covering losing, single-line, multi-line, highest-paying, and win-cap boundary boards (§8).
 - [ ] PR review: independent SHA-bound reviewer verdict(s) per `workflows/pr-review-loop.md`; human code owner approval/merge authority.
 
 ### Sign-off lines
