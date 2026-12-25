@@ -31,4 +31,23 @@ Postgres names must match `^casino-preview-[a-z0-9][a-z0-9-]*$` (<=63 chars), Do
 - **Env (harness exports):** `CASINO_PREVIEW_ENABLED=true`, `CASINO_PREVIEW_LOCAL_ONLY=true`, `SPRING_PROFILES_ACTIVE=preview`, `PREVIEW_DIR`, `PREVIEW_VERSION`, `PREVIEW_SOURCE_SHA`, `PREVIEW_METADATA_FILE` (manifest path resolved by harness), `PREVIEW_DATASET_METADATA_FILE`, `PREVIEW_API_URL`, `PREVIEW_WEB_URL`, `DB_URL`, `DB_USER`, `DB_PASSWORD`, `IDENTITY_HASH_PEPPER`; ambient JWT PEM variables are unset.
 - **Guard:** #200 must refuse unless preview is enabled and local-only (`casino.preview.enabled=true`, `casino.preview.local-only=true`, active `preview` profile), never accept remote/production datasources (startup validator enforces loopback PostgreSQL URL), and never bypass compliance checks.
 - **Dataset metadata:** hook writes `{"datasetVersion":"...","seededAtUtc":"..."}` to `$PREVIEW_DATASET_METADATA_FILE` (`casino/.preview/state/dataset.json`); `status` shows `dataset:`.
-- **Tests:** `bash casino/tests/preview-harness.test.sh [--no-build] [--integration]`.
+- **Delivered by board #200:** `casino/scripts/preview-seed.sh` implements this contract (modes `seed`, `reset`, `recover`). It verifies, independently of `CASINO_PREVIEW_LOCAL_ONLY`, that the profile is exactly `preview`, the datasource is exactly `jdbc:postgresql://127.0.0.1:55432/casino`, the API/web URLs are the fixed loopback ones and no JWT key material is ambient; it fails closed (exit 2) otherwise.
+
+## Demo dataset (board #200, local-only, synthetic)
+`./casino/scripts/preview.sh seed` (backend must be running) creates three synthetic players **through the public API**, so the 18+ check, internal self-exclusion and the simulated GAMSTOP check run exactly as for any applicant; nothing is written with SQL and no compliance check is bypassed. The hook first proves the checks are live: a `gamstop-excluded-*` applicant must be refused (403) and an under-18 applicant refused (422), and neither creates an account. Re-running `seed` is idempotent: existing players are reused, and a wallet is credited only while its ledger is empty. A wallet whose ledger holds the full expected entry count (1, 4 and 1) is skipped; any other non-empty count, or an unreadable count, stops the hook with exit 1 and tells you to run `reset` then `seed`. Before any write the hook also checks that the process listening on `127.0.0.1:18080` is the preview backend recorded in `run/backend.pid`.
+
+Each `seed` run sends two compliance probes (a GAMSTOP-excluded and an under-18 applicant). The GAMSTOP-excluded probe makes the backend write one rejected-compliance audit row per run; these come from the probe, not from a real registration attempt, and no account is created.
+
+| Username (also login identifier) | Email | State |
+| --- | --- | --- |
+| `preview_fresh` | `preview_fresh@example.com` | ACTIVE, 500.00 PLAY from one deposit |
+| `preview_history` | `preview_history@example.com` | ACTIVE, ledger history: deposits 1000.00, 250.00, 75.50 and a withdrawal 120.00 (balance 1205.50 PLAY) |
+| `preview_excluded` | `preview_excluded@example.com` | Self-excluded for six months (300.00 PLAY deposited first); login is refused with 403 |
+
+**Demo password, all three accounts: `Preview-Demo-Only-2026!`.** This is a fixed, public, local-only demo credential for the loopback preview. It must never be reused anywhere else and is not referenced by any hosted, UAT or CI configuration (a test fails if it appears there). The hook never prints it, tokens or the generated database password/pepper, and writes only `{"datasetVersion":"preview-demo-v1","seededAtUtc":"...","players":[...]}` (mode 600) to `casino/.preview/state/dataset.json`.
+
+**Simulated GAMSTOP trigger values** (the preview uses the simulated adapter; register by hand in the UI or API with an email that starts with): `gamstop-excluded` (refused, 403), `gamstop-previous` (registration succeeds and the compliance audit records PREVIOUSLY_EXCLUDED), `gamstop-unavailable` (check unavailable, fails closed, 503). Any other email is NOT_EXCLUDED. Registering under-18 (date of birth less than 18 years ago) is refused with 422.
+
+**Reset and recover:** `reset` truncates application tables (migration history kept) inside the preview container only, after checking it carries `casino.preview=true` and this instance's `casino.preview.instance` label, then deletes `dataset.json`; run `seed` afterwards to repopulate. `recover` (harness) removes the preview-labelled container and volume, relaunches clean and then runs `seed`. The hook refuses foreign or unlabelled containers and never touches other Docker resources. If listing the tables fails, returns an empty list or returns an unexpected table name, `reset` exits 1 and truncates nothing.
+
+**Tests:** `bash casino/tests/preview-harness.test.sh [--no-build] [--integration]`.
