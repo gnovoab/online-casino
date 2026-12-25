@@ -161,6 +161,9 @@ describe("RegisterPage", () => {
     // these declarations are the regression guard for the CSS fix.
     expect(appCss).toMatch(/fieldset\s*\{[^}]*min-inline-size:\s*0;/);
     expect(appCss).toMatch(/\.field select[^{]*\{[^}]*max-width:\s*100%;/);
+    // The "Already have an account?" / "New here?" follow-up must not sit flush
+    // against the submit button.
+    expect(appCss).toMatch(/\.card form \+ p\s*\{[^}]*margin-top:\s*var\(--casino-spacing-4\);/);
   });
 
   it("fails closed on GAMSTOP outage and on network errors", async () => {

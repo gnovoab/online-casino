@@ -286,14 +286,23 @@ fieldset {
   font-weight: 600;
 }
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: var(--casino-spacing-11);
   min-width: var(--casino-spacing-11);
   padding: 0 var(--casino-spacing-5);
   font: inherit;
   font-weight: 600;
+  text-align: center;
+  text-decoration: none;
   border: 1px solid transparent;
   border-radius: var(--casino-radius-md);
   cursor: pointer;
+}
+/* Keep the secondary action/link under a form clear of the submit button. */
+.card form + p {
+  margin-top: var(--casino-spacing-4);
 }
 .btn-primary {
   background: var(--casino-color-brand-primary);

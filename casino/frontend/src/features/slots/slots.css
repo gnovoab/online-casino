@@ -48,3 +48,6 @@
   border: 3px solid var(--casino-color-brand-primary);
   background: var(--casino-color-brand-subtle);
 }
+.slot-back-link {
+  margin-top: var(--casino-spacing-4);
+}

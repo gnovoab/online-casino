@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,6 +65,11 @@ afterEach(() => {
 });
 
 describe("slot game route", () => {
+  it("spaces Back to Lobby away from the control above it", () => {
+    const slotsCss = readFileSync(join(process.cwd(), "src/features/slots/slots.css"), "utf8");
+    expect(slotsCss).toMatch(/\.slot-back-link\s*\{[^}]*margin-top:\s*var\(--casino-spacing-4\);/);
+  });
+
   it("sends a guest to login with the return path, then back after sign-in (AC-UI-2)", async () => {
     const fetchFn = serve({
       "/v1/auth/refresh": guest,
@@ -91,7 +98,10 @@ describe("slot game route", () => {
     await heading("Classic 3-Reel");
     expect(await screen.findByText("100.00 PLAY", { selector: "dd" })).toBeInTheDocument();
     expect(screen.getByText(/No Real Money/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to Lobby" })).toHaveAttribute("href", "/");
+    const back = screen.getByRole("link", { name: "Back to Lobby" });
+    expect(back).toHaveAttribute("href", "/");
+    expect(back).toHaveClass("btn", "btn-secondary");
+    expect(back.closest("p")).toHaveClass("slot-back-link");
     const configCall = fetchFn.mock.calls.find(([url]) => url === CONFIG);
     expect(configCall?.[1]?.headers).toMatchObject({
       Authorization: "Bearer access-1",
